@@ -1,5 +1,5 @@
-import { useEffect, useRef } from "react";
-import { createNote, openDailyNote } from "../actions";
+import { useEffect, useRef, useState } from "react";
+import { createNote, openDailyNote, sendToTerminalItem } from "../actions";
 import { Icon, UserIcon } from "../components/Icon";
 import { Spinner } from "../components/Spinner";
 import { modKey } from "../lib/bridge";
@@ -59,6 +59,7 @@ export function VaultWorkspace({ vaultId, initialFile }: { vaultId: string; init
         <PaneColumn pane={0} split={split} />
         {split && <SplitResizer />}
         {split && <PaneColumn pane={1} split={split} />}
+        <SideDropZones />
       </div>
       {rightOpen && <RightPanel />}
       <QuickSwitcher />
@@ -134,6 +135,12 @@ function TabBar({ pane, split }: { pane: Pane; split: boolean }) {
   const leftOpen = useWorkspace((s) => s.leftOpen);
   const rightOpen = useWorkspace((s) => s.rightOpen);
   const ws = useWorkspace.getState;
+  const [hint, setHint] = useState<{ id: string; after: boolean } | null>(null);
+  useEffect(() => {
+    const clear = () => setHint(null);
+    window.addEventListener("brain2:tab-drag-end", clear);
+    return () => window.removeEventListener("brain2:tab-drag-end", clear);
+  }, []);
 
   return (
     <div
@@ -142,10 +149,10 @@ function TabBar({ pane, split }: { pane: Pane; split: boolean }) {
       onDrop={(e) => {
         // Dropping on the empty part of a tab bar moves the tab to the end of that pane.
         const from = dragTabId;
-        dragTabId = null;
+        endTabDrag();
         if (!from) return;
         e.preventDefault();
-        ws().moveToPane(from, pane);
+        ws().placeTab(from, pane, null);
       }}
     >
       {pane === 0 && (
@@ -157,29 +164,31 @@ function TabBar({ pane, split }: { pane: Pane; split: boolean }) {
         {tabs.map((t) => (
           <div
             key={t.id}
-            className={`tab${t.id === activeId ? " active" : ""}${t.pinned ? " pinned" : ""}`}
+            className={`tab${t.id === activeId ? " active" : ""}${t.pinned ? " pinned" : ""}${hint?.id === t.id ? (hint.after ? " drop-after" : " drop-before") : ""}`}
             draggable
             onDragStart={(e) => {
-              dragTabId = t.id;
+              startTabDrag(t.id);
               e.dataTransfer.setData("application/x-brain2-tab", t.id);
               e.dataTransfer.effectAllowed = "move";
             }}
-            onDragEnd={() => (dragTabId = null)}
-            onDragOver={(e) => dragTabId && e.preventDefault()}
-            onDrop={(e) => {
-              const from = dragTabId;
-              dragTabId = null;
-              if (!from || from === t.id) return;
+            onDragEnd={endTabDrag}
+            onDragOver={(e) => {
+              if (!dragTabId) return;
               e.preventDefault();
               e.stopPropagation();
-              const list = [...ws().tabs];
-              const a = list.findIndex((x) => x.id === from);
-              const [moved] = list.splice(a, 1);
-              const b = list.findIndex((x) => x.id === t.id);
-              // Dropping on a tab of the other pane moves the tab there.
-              list.splice(b, 0, { ...moved, pane: pane === 1 ? 1 : undefined });
-              // Pinned tabs always stay grouped on the left.
-              ws().set({ tabs: [...list.filter((x) => x.pinned), ...list.filter((x) => !x.pinned)], activeId: from });
+              const r = e.currentTarget.getBoundingClientRect();
+              setHint({ id: t.id, after: e.clientX > r.left + r.width / 2 });
+            }}
+            onDragLeave={() => setHint((h) => (h?.id === t.id ? null : h))}
+            onDrop={(e) => {
+              const from = dragTabId;
+              const after = hint?.id === t.id ? hint.after : false;
+              endTabDrag();
+              setHint(null);
+              if (!from) return;
+              e.preventDefault();
+              e.stopPropagation();
+              if (from !== t.id) ws().placeTab(from, pane, t.id, after);
             }}
             onMouseDown={(e) => {
               if (e.button === 1) {
@@ -194,6 +203,7 @@ function TabBar({ pane, split }: { pane: Pane; split: boolean }) {
                 ...(t.type === "file"
                   ? [{ label: split ? "Open in other pane" : "Split right", icon: "splitscreen_right", action: () => ws().splitRight(t.id) }]
                   : []),
+                ...(t.type === "file" && /\.(md|markdown)$/i.test(t.path) ? [sendToTerminalItem(t.path)] : []),
                 ...(split
                   ? [
                       { label: "Move to other pane", icon: "move_group", action: () => ws().moveToPane(t.id, pane === 0 ? 1 : 0) },
@@ -279,6 +289,94 @@ function TabBar({ pane, split }: { pane: Pane; split: boolean }) {
 
 /** Tab being dragged (shared by both tab bars so tabs can move between panes). */
 let dragTabId: string | null = null;
+
+function startTabDrag(id: string) {
+  dragTabId = id;
+  window.dispatchEvent(new CustomEvent("brain2:tab-drag-start"));
+}
+
+function endTabDrag() {
+  dragTabId = null;
+  window.dispatchEvent(new CustomEvent("brain2:tab-drag-end"));
+}
+
+const FILE_TYPES = ["application/x-brain2-path", "application/x-brain2-paths"];
+
+/**
+ * While a tab (or a note from the document explorer) is dragged, the editor area shows two drop
+ * targets: drop on the left half to open it on the left, on the right half to open it side by side.
+ */
+function SideDropZones() {
+  // "tab": the two halves are targets. "file" (from the explorer): only the edges are, so dropping
+  // in the middle of a note still inserts a link to it.
+  const [dragging, setDragging] = useState<"tab" | "file" | null>(null);
+  const [side, setSide] = useState<Pane | null>(null);
+  useEffect(() => {
+    const start = (e: Event) => {
+      if (e.type === "brain2:tab-drag-start") return setDragging("tab");
+      const de = e as DragEvent;
+      if (!dragTabId && de.dataTransfer && FILE_TYPES.some((t) => de.dataTransfer!.types.includes(t))) setDragging("file");
+    };
+    const stop = () => {
+      setDragging(null);
+      setSide(null);
+    };
+    window.addEventListener("brain2:tab-drag-start", start);
+    window.addEventListener("brain2:tab-drag-end", stop);
+    window.addEventListener("dragstart", start);
+    window.addEventListener("dragend", stop);
+    window.addEventListener("drop", stop);
+    return () => {
+      window.removeEventListener("brain2:tab-drag-start", start);
+      window.removeEventListener("brain2:tab-drag-end", stop);
+      window.removeEventListener("dragstart", start);
+      window.removeEventListener("dragend", stop);
+      window.removeEventListener("drop", stop);
+    };
+  }, []);
+  if (!dragging) return null;
+  const zone = (pane: Pane) => (
+    <div
+      className={`side-drop-zone side-${pane === 0 ? "left" : "right"}${side === pane ? " over" : ""}`}
+      onDragOver={(e) => {
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "move";
+        setSide(pane);
+      }}
+      onDragLeave={() => setSide((s) => (s === pane ? null : s))}
+      onDrop={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const ws = useWorkspace.getState();
+        const tab = dragTabId;
+        endTabDrag();
+        setDragging(null);
+        setSide(null);
+        if (tab) return ws.placeTab(tab, pane, null);
+        let paths: string[] = [];
+        try {
+          paths = JSON.parse(e.dataTransfer.getData("application/x-brain2-paths") || "[]");
+        } catch {
+          /* single path below */
+        }
+        if (!paths.length) paths = [e.dataTransfer.getData("application/x-brain2-path")].filter(Boolean);
+        const files = paths.filter((p) => ws.files.some((f) => f.path === p));
+        for (const p of files) ws.openInPane(p, pane);
+      }}
+    >
+      <div className="side-drop-label">
+        <Icon name={pane === 0 ? "splitscreen_left" : "splitscreen_right"} size={22} />
+        {pane === 0 ? "Open on the left" : "Open on the right"}
+      </div>
+    </div>
+  );
+  return (
+    <div className={`side-drop-zones drag-${dragging}`}>
+      {zone(0)}
+      {zone(1)}
+    </div>
+  );
+}
 
 /** Close one side of the split: its tabs move to the other pane (unless they're already open there). */
 function closePane(pane: Pane) {

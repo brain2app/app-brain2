@@ -47,8 +47,9 @@ def _slug(text: str) -> str:
 
 
 class VaultGitSync:
-    def __init__(self, vaults: VaultService, terminals: TerminalManager, publish=None):
+    def __init__(self, vaults: VaultService, terminals: TerminalManager, publish=None, signing=None):
         self.vaults = vaults
+        self.signing = signing  # SigningKeys: passphrase-free signed commits
         self.terms = terminals
         self.publish = publish or (lambda ev: None)
         self._locks: dict[str, threading.Lock] = {}
@@ -69,7 +70,10 @@ class VaultGitSync:
         if not re.match(r"^(https?://\S+|git@[^\s:]+:\S+|ssh://\S+|file://\S+)$", url):
             raise SyncError("Enter a git repository URL (https://… or git@…)")
         term = self._terminal(vault_id)
-        res = term.run_wait(["git", "ls-remote", "--heads", url])
+        try:
+            res = term.run_wait(["git", "ls-remote", "--heads", url], timeout=90)
+        except TimeoutError:
+            raise SyncError("The repository check did not finish — see the vault's terminal.") from None
         if res["code"] != 0:
             raise SyncError("Could not reach the repository — check the URL and your access (see the terminal).")
         heads = re.findall(r"^[0-9a-f]{40}\s+refs/heads/(\S+)", res["output"], re.M)
@@ -127,8 +131,16 @@ class VaultGitSync:
             lock.release()
             self.publish({"type": "vault.sync", "vault_id": vault_id})
 
+    SIGNS = {"commit", "merge", "rebase", "cherry-pick"}
+
+    def _run(self, term, argv: list[str] | str) -> dict[str, Any]:
+        """Run in the vault terminal; commands that may sign a commit get the keychain passphrase helper."""
+        if self.signing and isinstance(argv, list) and argv[:1] == ["git"] and len(argv) > 1 and argv[1] in self.SIGNS:
+            argv = ["git", *self.signing.git_args(Path(term.cwd)), *argv[1:]]
+        return term.run_wait(argv)
+
     def _step(self, term, argv: list[str] | str, ok_codes=(0,)) -> dict[str, Any]:
-        res = term.run_wait(argv)
+        res = self._run(term, argv)
         if res["code"] not in ok_codes:
             tail = [l for l in res["output"].splitlines() if l.strip() and "b2done" not in l][-6:]
             raise SyncError("\n".join(tail) or f"Command failed (exit {res['code']})")
@@ -198,7 +210,7 @@ class VaultGitSync:
             self._step(term, ["git", "push", "-u", "origin", "main"])
             return self._done(vault_id, term, pushed=True)
 
-        res = term.run_wait(["git", "merge", "--no-edit", "origin/main"])
+        res = self._run(term, ["git", "merge", "--no-edit", "origin/main"])
         if res["code"] != 0:
             conflicts = self._conflicts(root)
             if conflicts:
@@ -223,7 +235,7 @@ class VaultGitSync:
             if res["code"] != 0:
                 # Somebody pushed in the meantime: integrate once more and retry.
                 self._step(term, ["git", "fetch", "origin"])
-                merge = term.run_wait(["git", "rebase", "origin/main"])
+                merge = self._run(term, ["git", "rebase", "origin/main"])
                 if merge["code"] != 0:
                     term.run_wait(["git", "rebase", "--abort"])
                     raise SyncError("The remote changed while syncing and the changes overlap. Sync again.")

@@ -31,6 +31,10 @@ def main(argv: list[str] | None = None) -> None:
 
     sub.add_parser("mcp", help="Run the MCP server over stdio")
     sub.add_parser("vaults", help="List vaults")
+    nprobe = sub.add_parser("notion-probe", help="Save raw samples of the Notion tools BRAIN2 uses (diagnostics)")
+    nprobe.add_argument("out", help="JSON file to write")
+    askpass = sub.add_parser("askpass", help="(internal) SSH_ASKPASS helper: prints the stored SSH key passphrase")
+    askpass.add_argument("prompt", nargs="*", help="the prompt ssh-keygen shows (ignored)")
     reindex = sub.add_parser("reindex", help="Rebuild a vault index")
     reindex.add_argument("vault", help="Vault id or name")
 
@@ -59,6 +63,27 @@ def main(argv: list[str] | None = None) -> None:
             _exit_with_parent()
         uvicorn.run(create_app(config, token=token, static_dir=ui), host=args.host, port=args.port,
                     log_level="warning", timeout_graceful_shutdown=3)
+    elif args.cmd == "askpass":
+        from .accounts.secrets import default_secrets
+        from .config import load_config
+        from .sshsign import askpass_main
+
+        sys.exit(askpass_main(default_secrets(load_config().config_dir)))
+    elif args.cmd == "notion-probe":
+        from .accounts.secrets import default_secrets
+        from .accounts.service import AccountService
+        from .config import load_config
+        from .db import Database
+        from .notion.sync import probe
+
+        config = load_config()
+        svc = AccountService(Database(config.db_path, config.settings_path), default_secrets(config.config_dir))
+        acc = next((a for a in svc.list_accounts() if a["provider"] == "notion"), None)
+        if not acc:
+            sys.exit("No Notion account connected")
+        with svc.notion(acc["id"]) as mcp:
+            Path(args.out).write_text(json.dumps(probe(mcp), indent=1, ensure_ascii=False), "utf-8")
+        print(f"Wrote {args.out}")
     elif args.cmd == "mcp":
         from .mcp_server import run_stdio
 

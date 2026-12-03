@@ -9,7 +9,7 @@ import type { CalEvent, Calendar } from "../lib/calTypes";
 import { type MenuItem, confirmDialog, lastMenuPos, promptDialog, reportError, useApp } from "../store";
 import { addDays, addMonths, fmt, isoLocal, sameDay, span, startOfDay, startOfMonth, startOfWeek } from "./dates";
 import { ConnectSourcesDialog, EventDialog, type EventDraft, EventPopover, draftFromEvent, newDraftAt } from "./dialogs";
-import { CALENDAR_COLORS, type CalView, useCalendars } from "./store";
+import { CALENDAR_COLORS, type CalView, calColor, useCalendars } from "./store";
 import { AGENDA_DAYS, AgendaView, MonthView, TimeGridView } from "./views";
 
 function visibleDays(view: CalView, cursor: Date): Date[] {
@@ -84,7 +84,8 @@ function ColorPalette({ value, onPick }: { value: string; onPick: (c: string) =>
   return (
     <div className="cal-palette">
       {CALENDAR_COLORS.map((c) => (
-        <button key={c} className={`cal-swatch${c === value ? " active" : ""}`} style={{ background: c }} title={c} onClick={() => onPick(c)} />
+        <button key={c} className={`cal-swatch${c === value ? " active" : ""}${c === "accent" ? " accent" : ""}`} style={{ background: calColor(c) }}
+          title={c === "accent" ? "Theme accent (changes with the theme)" : c} onClick={() => onPick(c)} />
       ))}
     </div>
   );
@@ -170,7 +171,7 @@ export function CalendarsHome() {
             <button
               key={c.id}
               className="card cal-card"
-              style={{ "--cal": c.color } as React.CSSProperties}
+              style={{ "--cal": calColor(c.color) } as React.CSSProperties}
               onClick={() => navigate({ module: "calendar", calendarId: c.id })}
               onContextMenu={(e) => (e.preventDefault(), showMenu(e, menu(c)))}
             >
@@ -361,7 +362,7 @@ export function CalendarPage({ calendarId }: { calendarId: string }) {
               className="cal-list-item"
               onContextMenu={(e) => (e.preventDefault(), showMenu(e, calendarMenu(c)))}
             >
-              <label className="cal-check" style={{ "--cal": c.color } as React.CSSProperties}>
+              <label className="cal-check" style={{ "--cal": calColor(c.color) } as React.CSSProperties}>
                 <input type="checkbox" checked={c.visible} onChange={(e) => patchCalendar(c, { visible: e.target.checked })} />
                 <span className="cal-check-box" />
               </label>
@@ -467,12 +468,12 @@ function CalendarSourcesList({ calendar, onManage }: { calendar: Calendar; onMan
       </div>
       <div className="cal-list">
         <div className="cal-list-item">
-          <span className="cal-dot" style={{ background: calendar.color }} />
+          <span className="cal-dot" style={{ background: calColor(calendar.color) }} />
           <span className="cal-list-name">Local events</span>
         </div>
         {calendar.sources.map((s) => (
           <div key={s.id} className="cal-list-item" title={s.error ?? `${s.remote_name} — ${s.account_label}`}>
-            <label className="cal-check" style={{ "--cal": s.color ?? calendar.color } as React.CSSProperties}>
+            <label className="cal-check" style={{ "--cal": calColor(s.color ?? calendar.color) } as React.CSSProperties}>
               <input type="checkbox" checked={s.enabled} onChange={(e) => toggle(s.id, e.target.checked)} />
               <span className="cal-check-box" />
             </label>

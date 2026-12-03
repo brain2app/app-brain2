@@ -7,8 +7,10 @@ import { RepoSidebar } from "../repos/RepoView";
 import { useRepos } from "../repos/store";
 import { useCalendars } from "../calendars/store";
 import { useBoards } from "../boards/store";
+import { useEchoes } from "../echoes/store";
+import { useWorkflows } from "../workflows/store";
 import { useTerminals } from "../terminal/store";
-import { startVaultSync } from "../vaultSync";
+import { canSync, startVaultSync } from "../vaultSync";
 import { Icon, UserIcon } from "./Icon";
 import { Resizer } from "./Resizer";
 
@@ -19,7 +21,7 @@ export const MODULES = [
   { id: "calendars", label: "Calendars", icon: "calendar_month", unit: "calendars" },
   { id: "boards", label: "Boards", icon: "view_kanban", unit: "boards" },
   { id: "echoes", label: "Echoes", icon: "graphic_eq", unit: "echoes" },
-  { id: "workflows", label: "Workflow", icon: "conversion_path", unit: "workflows", soon: true },
+  { id: "workflows", label: "Workflow", icon: "conversion_path", unit: "workflows" },
 ] as const;
 
 export function Sidebar() {
@@ -49,6 +51,8 @@ function ModuleList() {
   const repoCount = useRepos((s) => s.repos.length);
   const calendarCount = useCalendars((s) => s.calendars.length);
   const boardCount = useBoards((s) => s.boards.length);
+  const echoCount = useEchoes((s) => s.echoes.length);
+  const workflowCount = useWorkflows((s) => s.workflows.length);
   const navigate = useApp((s) => s.navigate);
   const route = useApp((s) => s.route);
   return (
@@ -58,8 +62,8 @@ function ModuleList() {
       </button>
       <nav className="module-list">
         {MODULES.map((m) => {
-          const count = m.id === "vaults" ? vaults.length : m.id === "repos" ? repoCount : m.id === "calendars" ? calendarCount : m.id === "boards" ? boardCount : 0;
-          const active = route.module === "coming" ? route.name === m.id : route.module === m.id || (m.id === "calendars" && route.module === "calendar") || (m.id === "boards" && route.module === "board");
+          const count = m.id === "vaults" ? vaults.length : m.id === "repos" ? repoCount : m.id === "calendars" ? calendarCount : m.id === "boards" ? boardCount : m.id === "echoes" ? echoCount : m.id === "workflows" ? workflowCount : 0;
+          const active = route.module === "coming" ? route.name === m.id : route.module === m.id || (m.id === "calendars" && route.module === "calendar") || (m.id === "boards" && route.module === "board") || (m.id === "echoes" && route.module === "echo") || (m.id === "workflows" && route.module === "workflow");
           return (
             <button
               key={m.id}
@@ -73,6 +77,10 @@ function ModuleList() {
                       ? navigate({ module: "calendars" })
                       : m.id === "boards"
                         ? navigate({ module: "boards" })
+                        : m.id === "echoes"
+                          ? navigate({ module: "echoes" })
+                          : m.id === "workflows"
+                            ? navigate({ module: "workflows" })
                         : navigate({ module: "coming", name: m.id })
               }
             >
@@ -80,7 +88,7 @@ function ModuleList() {
               <span className="module-text">
                 <span className="module-label">{m.label}</span>
                 <span className="module-count">
-                  {"soon" in m ? "Coming soon" : `${count} local ${m.unit}`}
+                  {`${count} local ${m.unit}`}
                 </span>
               </span>
               <Icon name="chevron_right" size={18} className="module-arrow" />
@@ -127,11 +135,11 @@ function VaultList() {
                 {v.exists ? `${v.note_count} notes · ${v.file_count} files` : "Folder not found"}
               </span>
             </span>
-            {v.connections?.git?.length ? (
+            {canSync(v) ? (
               <span
                 role="button"
                 className="icon-button vault-item-sync"
-                title="Sync with git"
+                title={v.connections?.notion?.length ? "Sync with Notion" : "Sync with git"}
                 onClick={(e) => {
                   e.stopPropagation();
                   startVaultSync(v.id);

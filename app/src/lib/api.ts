@@ -12,10 +12,12 @@ import type {
   Vault,
 } from "./types";
 import type {
-  Blob, Branch, CommandResult, Commit, CommitDetail, PullList, PushEvent, Refs, Repo, RepoInspect, RepoTree, SyncResult,
-  Tag, TerminalInfo, VaultGitStatus,
+  Blob, Branch, CommandResult, GitSigning, Commit, CommitDetail, PullList, PushEvent, Refs, Repo, RepoInspect, RepoTree, SyncResult,
+  Tag, TerminalInfo, VaultGitStatus, NotionStatus,
 } from "./repoTypes";
 import type { BoardInfo, BoardTemplate, GhBoard, GhProjectRef, VaultKanban } from "./boardTypes";
+import type { EchoCliInfo, EchoInfo, EchoModelOptions, EchoRunResult } from "./echoTypes";
+import type { WfEdge, WfNode, WfRun, Workflow } from "./workflowTypes";
 import type { Account, CalEvent, Calendar, CalendarSource, Connectors, DetectedProvider, EventInput, OAuthFlow, OAuthStatus, RemoteCalendar } from "./calTypes";
 
 export class ApiError extends Error {
@@ -103,6 +105,24 @@ export const api = {
   // vault git sync
   vaultGit: (id: string) => request<VaultGitStatus>("GET", `${v(id)}/git`),
   attachVaultGit: (id: string, url: string | null) => request<{ ok: boolean; empty?: boolean }>("PUT", `${v(id)}/git`, { url }),
+  gitSigning: () => request<GitSigning>("GET", "/api/git/signing"),
+  rememberSigningPassphrase: (passphrase: string) => request<GitSigning>("PUT", "/api/git/signing/passphrase", { passphrase }),
+  forgetSigningPassphrase: () => request<GitSigning>("DELETE", "/api/git/signing/passphrase"),
+  // repos shown in the vault explorer
+  vaultRepos: (id: string) => request<string[]>("GET", `${v(id)}/repos`),
+  setVaultRepos: (id: string, repoIds: string[]) => request<string[]>("PUT", `${v(id)}/repos`, { repo_ids: repoIds }),
+  vaultRepoTree: (id: string, repoId: string) =>
+    request<TreeFolder & { truncated?: boolean }>("GET", `${v(id)}/repos/${encodeURIComponent(repoId)}/tree`),
+  transferRepoPaths: (id: string, body: { paths: string[]; src_repo?: string | null; dst_repo?: string | null; folder?: string }) =>
+    request<{ moved: { from: string; to: string }[] }>("POST", `${v(id)}/repos/transfer`, body),
+  // Notion as a vault
+  notionAccounts: () => request<{ id: string; nickname: string; email: string | null }[]>("GET", "/api/notion/accounts"),
+  notionPages: (accountId: string) =>
+    request<{ url: string; title: string; kind: string }[]>("GET", `/api/notion/${encodeURIComponent(accountId)}/pages`),
+  notionStatus: (id: string) => request<NotionStatus>("GET", `${v(id)}/notion`),
+  attachNotion: (id: string, accountId: string | null, root?: string | null) =>
+    request<NotionStatus>("PUT", `${v(id)}/notion`, { account_id: accountId, root: root || null }),
+  syncNotion: (id: string) => request<{ started: boolean }>("POST", `${v(id)}/notion/sync`),
   syncVault: (id: string) => request<SyncResult>("POST", `${v(id)}/git/sync`),
   resolveVault: (id: string, choices: Record<string, string>) =>
     request<SyncResult>("POST", `${v(id)}/git/resolve`, { choices }),
@@ -188,6 +208,39 @@ export const calendarApi = {
   createEvent: (calendarId: string, body: EventInput) => request<CalEvent>("POST", `${c(calendarId)}/events`, body),
   updateEvent: (eventId: string, body: Partial<EventInput>) => request<CalEvent>("PATCH", `/api/events/${encodeURIComponent(eventId)}`, body),
   deleteEvent: (eventId: string) => request<{ ok: true }>("DELETE", `/api/events/${encodeURIComponent(eventId)}`),
+};
+
+const w = (id: string) => `/api/workflows/${encodeURIComponent(id)}`;
+
+export const workflowApi = {
+  list: () => request<Workflow[]>("GET", "/api/workflows"),
+  create: (body: { name: string; nodes?: WfNode[]; edges?: WfEdge[] }) => request<Workflow>("POST", "/api/workflows", body),
+  get: (id: string) => request<Workflow>("GET", w(id)),
+  update: (id: string, body: Partial<Pick<Workflow, "name" | "enabled" | "nodes" | "edges" | "viewport" | "sort_order">>) =>
+    request<Workflow>("PATCH", w(id), body),
+  remove: (id: string) => request<{ ok: true }>("DELETE", w(id)),
+  duplicate: (id: string) => request<Workflow>("POST", `${w(id)}/duplicate`),
+  run: (id: string, trigger_id?: string, input = "") => request<WfRun>("POST", `${w(id)}/run`, { trigger_id, input }),
+  runs: (id: string) => request<WfRun[]>("GET", `${w(id)}/runs`),
+};
+
+const e = (id: string) => `/api/echoes/${encodeURIComponent(id)}`;
+
+type EchoBody = Partial<Pick<EchoInfo, "name" | "kind" | "model" | "effort" | "base_url" | "cli" | "icon" | "purpose" | "personality" | "guidelines" | "sort_order">> & {
+  api_key?: string;
+};
+
+export const echoApi = {
+  list: () => request<EchoInfo[]>("GET", "/api/echoes"),
+  clis: () => request<EchoCliInfo[]>("GET", "/api/echoes/clis"),
+  validate: (base_url: string, api_key?: string) => request<{ models: string[] }>("POST", "/api/echoes/validate", { base_url, api_key }),
+  create: (body: EchoBody) => request<EchoInfo>("POST", "/api/echoes", body),
+  get: (id: string) => request<EchoInfo>("GET", e(id)),
+  update: (id: string, body: EchoBody) => request<EchoInfo>("PATCH", e(id), body),
+  copy: (id: string) => request<EchoInfo>("POST", `${e(id)}/copy`),
+  remove: (id: string) => request<{ ok: true }>("DELETE", e(id)),
+  models: (id: string) => request<EchoModelOptions>("GET", `${e(id)}/models`),
+  run: (id: string, prompt: string, cwd?: string) => request<EchoRunResult>("POST", `${e(id)}/run`, { prompt, cwd }),
 };
 
 const b = (id: string) => `/api/boards/${encodeURIComponent(id)}`;

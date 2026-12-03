@@ -164,6 +164,31 @@ export interface CommandResult {
   terminal_id: string;
 }
 
+/** The SSH key git signs commits with, and whether BRAIN2 keeps its passphrase in the system keychain. */
+export interface GitSigning {
+  enabled: boolean;
+  key: string | null;
+  encrypted: boolean;
+  remembered: boolean;
+  store: string;
+  supported: boolean;
+}
+
+/** A vault mirrored from Notion (see backend brain2/notion/sync.py). */
+export interface NotionStatus {
+  connection: { account_id: string; root: string | null } | null;
+  last_sync: string | null;
+  pages: number;
+  state: "idle" | "running" | "done" | "error";
+  fetched?: number;
+  error?: string;
+  created?: number;
+  updated?: number;
+  kept_local?: number;
+  conflicts?: number;
+  moved?: number;
+}
+
 export interface VaultGitStatus {
   url: string | null;
   is_repo: boolean;

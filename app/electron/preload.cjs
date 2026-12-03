@@ -11,6 +11,9 @@ contextBridge.exposeInMainWorld("brain2", {
   openPath: (fullPath) => ipcRenderer.invoke("brain2:open-path", fullPath),
   openExternal: (url) => ipcRenderer.invoke("brain2:open-external", url),
   trashItem: (fullPath) => ipcRenderer.invoke("brain2:trash", fullPath),
+  setIcon: (pngDataUrl) => ipcRenderer.send("brain2:set-icon", pngDataUrl),
+  renderPdf: (html, options) => ipcRenderer.invoke("brain2:pdf-render", html, options),
+  savePdf: (bytes, defaultName) => ipcRenderer.invoke("brain2:pdf-save", bytes, defaultName),
   onMenu: (callback) => {
     const listener = (_event, action, payload) => callback(action, payload);
     ipcRenderer.on("brain2:menu", listener);

@@ -59,6 +59,12 @@ PROVIDERS: list[dict[str, Any]] = [
             "email and that password. Your real Apple ID password is never needed."
         ),
     },
+    {
+        "id": "notion", "kind": "notes", "name": "Notion", "icon": "description", "connect": "oauth",
+        "needs_setup": False, "usable": True, "config_fields": [],
+        "help": ("Sign in with Notion in your browser and choose what BRAIN2 can see — the same official connection "
+                 "ChatGPT and Claude use. No Notion app or key to create."),
+    },
     {"id": "openai", "kind": "llm", "name": "ChatGPT (OpenAI)", "icon": "smart_toy", "connect": "apikey",
      "needs_setup": False, "usable": False, "config_fields": [], "help": "API key from platform.openai.com."},
     {"id": "anthropic", "kind": "llm", "name": "Claude (Anthropic)", "icon": "smart_toy", "connect": "apikey",

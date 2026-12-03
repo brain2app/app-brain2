@@ -20,17 +20,32 @@ from ..config import Config, load_config
 from ..db import Database
 from ..accounts.providers import ProviderError
 from ..accounts.secrets import default_secrets
+from ..sshsign import SigningError, SigningKeys
+from ..notion.mcp import NotionAuthError, NotionError
+from ..notion.sync import NotionSyncError, NotionVaultSync
 from ..accounts.service import AccountError, AccountService
 from ..boards.service import BoardError, BoardService
+from ..echoes.service import EchoError, EchoService
+from ..workflows.service import WorkflowError, WorkflowService
 from ..calendars.service import CalendarError, CalendarService
 from ..gitcli import GitError
 from ..repos.service import RepoError, RepoService
+from ..vaults.repolinks import VaultRepos
 from ..terminals import TerminalError, TerminalManager
 from ..vaults.gitsync import VaultGitSync
 from ..vaults.service import EventBus, VaultError, VaultService
 
 
 # --------------------------------------------------------------------------- models
+class NotionAttach(BaseModel):
+    account_id: str | None = None
+    root: str | None = None
+
+
+class SigningPassphrase(BaseModel):
+    passphrase: str
+
+
 class VaultCreate(BaseModel):
     name: str
     path: str | None = None
@@ -61,6 +76,17 @@ class FileCreate(BaseModel):
 class FolderCreate(BaseModel):
     parent: str = ""
     name: str | None = None
+
+
+class VaultReposSet(BaseModel):
+    repo_ids: list[str]
+
+
+class RepoTransfer(BaseModel):
+    paths: list[str]
+    src_repo: str | None = None  # None = the vault
+    dst_repo: str | None = None
+    folder: str = ""
 
 
 class MoveRequest(BaseModel):
@@ -179,6 +205,45 @@ class CalendarUpdate(BaseModel):
     sort_order: int | None = None
 
 
+class EchoBody(BaseModel):
+    name: str | None = None
+    kind: str | None = None
+    model: str | None = None
+    effort: str | None = None
+    base_url: str | None = None
+    cli: str | None = None
+    icon: str | None = None
+    purpose: str | None = None
+    personality: str | None = None
+    guidelines: str | None = None
+    api_key: str | None = None
+    sort_order: int | None = None
+
+
+class WorkflowBody(BaseModel):
+    name: str | None = None
+    enabled: bool | None = None
+    nodes: list[dict[str, Any]] | None = None
+    edges: list[dict[str, Any]] | None = None
+    viewport: dict[str, Any] | None = None
+    sort_order: int | None = None
+
+
+class WorkflowRun(BaseModel):
+    trigger_id: str | None = None
+    input: str = ""
+
+
+class EchoValidate(BaseModel):
+    base_url: str
+    api_key: str | None = None
+
+
+class EchoRun(BaseModel):
+    prompt: str
+    cwd: str | None = None
+
+
 class BoardCreate(BaseModel):
     name: str
     kind: str = "local"
@@ -276,10 +341,17 @@ def create_app(
     vaults = VaultService(db, config, bus)
     terminals = TerminalManager(bus.publish)
     repos = RepoService(db, terminals, bus.publish)
-    gitsync = VaultGitSync(vaults, terminals, bus.publish)
-    accounts = AccountService(db, secret_store or default_secrets(config.config_dir), bus.publish, http)
+    keychain = secret_store or default_secrets(config.config_dir)
+    signing = SigningKeys(keychain, config.config_dir)
+    gitsync = VaultGitSync(vaults, terminals, bus.publish, signing)
+    accounts = AccountService(db, keychain, bus.publish, http)
+    notion = NotionVaultSync(vaults, accounts, bus.publish)
+    vault_repos = VaultRepos(vaults, repos, bus.publish)
     calendars = CalendarService(db, accounts, bus.publish)
     boards = BoardService(db, config.home, bus.publish, gh)
+    echoes = EchoService(config.home, terminals, keychain, bus.publish, http)
+    workflows = WorkflowService(config.home, bus.publish, vaults=vaults, repos=repos, echoes=echoes, calendars=calendars)
+    bus.subscribe(workflows.on_event)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -287,7 +359,9 @@ def create_app(
             await asyncio.to_thread(vaults.start_watching)
             calendars.start_background_sync()
             repos.start_watching()
+            workflows.start_scheduler()
         yield
+        workflows.stop()
         repos.stop_watching()
         calendars.stop()
         vaults.stop_watching()
@@ -305,6 +379,8 @@ def create_app(
     app.state.accounts = accounts
     app.state.calendars = calendars
     app.state.boards = boards
+    app.state.echoes = echoes
+    app.state.workflows = workflows
 
     app.add_middleware(
         CORSMiddleware,
@@ -329,6 +405,14 @@ def create_app(
     async def account_error(_: Request, exc: AccountError):
         return JSONResponse({"detail": str(exc)}, status_code=exc.status)
 
+    @app.exception_handler(WorkflowError)
+    async def workflow_error(_: Request, exc: WorkflowError):
+        return JSONResponse({"detail": str(exc)}, status_code=exc.status)
+
+    @app.exception_handler(EchoError)
+    async def echo_error(_: Request, exc: EchoError):
+        return JSONResponse({"detail": str(exc)}, status_code=exc.status)
+
     @app.exception_handler(BoardError)
     async def board_error(_: Request, exc: BoardError):
         body = {"detail": str(exc)}
@@ -343,6 +427,12 @@ def create_app(
     @app.exception_handler(ProviderError)
     async def provider_error(_: Request, exc: ProviderError):
         return JSONResponse({"detail": str(exc)}, status_code=400)
+
+    @app.exception_handler(NotionSyncError)
+    @app.exception_handler(NotionError)
+    async def notion_error(_: Request, exc: Exception):
+        status = 401 if isinstance(exc, NotionAuthError) else getattr(exc, "status", 400)
+        return JSONResponse({"detail": str(exc)}, status_code=status)
 
     @app.exception_handler(GitError)
     async def git_error(_: Request, exc: GitError):
@@ -507,6 +597,59 @@ def create_app(
     @app.put("/api/vaults/{vault_id}/git", dependencies=[api])
     def vault_git_attach(vault_id: str, body: VaultGitAttach):
         return gitsync.attach(vault_id, body.url)
+
+    # Passphrase of the SSH key git signs commits with, kept in the system keychain.
+    @app.get("/api/git/signing", dependencies=[api])
+    def git_signing():
+        return signing.info()
+
+    @app.put("/api/git/signing/passphrase", dependencies=[api])
+    def git_signing_remember(body: SigningPassphrase):
+        try:
+            return signing.remember(body.passphrase)
+        except SigningError as e:
+            raise HTTPException(400, str(e)) from None
+
+    @app.delete("/api/git/signing/passphrase", dependencies=[api])
+    def git_signing_forget():
+        return signing.forget()
+
+    # ---------------------------------------------------------------- Notion as a vault
+    @app.get("/api/notion/accounts", dependencies=[api])
+    def notion_accounts():
+        return [a for a in accounts.list_accounts() if a["provider"] == "notion"]
+
+    @app.get("/api/notion/{account_id}/pages", dependencies=[api])
+    def notion_pages(account_id: str):
+        return notion.top_pages(account_id)
+
+    @app.get("/api/vaults/{vault_id}/repos", dependencies=[api])
+    def vault_repos_list(vault_id: str):
+        return vault_repos.ids(vault_id)
+
+    @app.put("/api/vaults/{vault_id}/repos", dependencies=[api])
+    def vault_repos_set(vault_id: str, body: VaultReposSet):
+        return vault_repos.set_ids(vault_id, body.repo_ids)
+
+    @app.get("/api/vaults/{vault_id}/repos/{repo_id}/tree", dependencies=[api])
+    def vault_repo_tree(vault_id: str, repo_id: str):
+        return vault_repos.tree(vault_id, repo_id)
+
+    @app.post("/api/vaults/{vault_id}/repos/transfer", dependencies=[api])
+    def vault_repo_transfer(vault_id: str, body: RepoTransfer):
+        return vault_repos.transfer(vault_id, body.paths, body.src_repo, body.dst_repo, body.folder)
+
+    @app.get("/api/vaults/{vault_id}/notion", dependencies=[api])
+    def vault_notion_status(vault_id: str):
+        return notion.status(vault_id)
+
+    @app.put("/api/vaults/{vault_id}/notion", dependencies=[api])
+    def vault_notion_attach(vault_id: str, body: NotionAttach):
+        return notion.attach(vault_id, body.account_id, body.root)
+
+    @app.post("/api/vaults/{vault_id}/notion/sync", dependencies=[api])
+    def vault_notion_sync(vault_id: str):
+        return notion.start(vault_id)
 
     @app.post("/api/vaults/{vault_id}/git/sync", dependencies=[api])
     def vault_git_sync(vault_id: str):
@@ -760,6 +903,82 @@ def create_app(
     @app.post("/api/calendars/{cid}/events", dependencies=[api], status_code=201)
     def create_event(cid: str, body: EventBody):
         return calendars.create_event(cid, body.model_dump())
+
+    # ---------------------------------------------------------------- workflows
+    @app.get("/api/workflows", dependencies=[api])
+    def list_workflows():
+        return workflows.list()
+
+    @app.post("/api/workflows", dependencies=[api], status_code=201)
+    def create_workflow(body: WorkflowBody):
+        return workflows.create(body.model_dump(exclude_none=True))
+
+    @app.get("/api/workflows/{wid}", dependencies=[api])
+    def get_workflow(wid: str):
+        return workflows.get(wid)
+
+    @app.patch("/api/workflows/{wid}", dependencies=[api])
+    def update_workflow(wid: str, body: WorkflowBody):
+        return workflows.update(wid, body.model_dump(exclude_none=True))
+
+    @app.delete("/api/workflows/{wid}", dependencies=[api])
+    def delete_workflow(wid: str):
+        workflows.delete(wid)
+        return {"ok": True}
+
+    @app.post("/api/workflows/{wid}/duplicate", dependencies=[api], status_code=201)
+    def duplicate_workflow(wid: str):
+        return workflows.duplicate(wid)
+
+    @app.post("/api/workflows/{wid}/run", dependencies=[api])
+    def run_workflow(wid: str, body: WorkflowRun):
+        return workflows.start(wid, body.trigger_id, body.input)
+
+    @app.get("/api/workflows/{wid}/runs", dependencies=[api])
+    def workflow_runs(wid: str):
+        return workflows.runs(wid)
+
+    # ---------------------------------------------------------------- echoes
+    @app.get("/api/echoes", dependencies=[api])
+    def list_echoes():
+        return echoes.list()
+
+    @app.get("/api/echoes/clis", dependencies=[api])
+    def echo_clis():
+        return echoes.clis()
+
+    @app.post("/api/echoes/validate", dependencies=[api])
+    def validate_echo_api(body: EchoValidate):
+        return {"models": echoes.models(body.base_url, body.api_key)}
+
+    @app.post("/api/echoes", dependencies=[api], status_code=201)
+    def create_echo(body: EchoBody):
+        return echoes.create(body.model_dump(exclude_none=True))
+
+    @app.get("/api/echoes/{echo_id}", dependencies=[api])
+    def get_echo(echo_id: str):
+        return echoes.get(echo_id)
+
+    @app.patch("/api/echoes/{echo_id}", dependencies=[api])
+    def update_echo(echo_id: str, body: EchoBody):
+        return echoes.update(echo_id, body.model_dump(exclude_none=True))
+
+    @app.post("/api/echoes/{echo_id}/copy", dependencies=[api], status_code=201)
+    def copy_echo(echo_id: str):
+        return echoes.copy(echo_id)
+
+    @app.delete("/api/echoes/{echo_id}", dependencies=[api])
+    def delete_echo(echo_id: str):
+        echoes.delete(echo_id)
+        return {"ok": True}
+
+    @app.get("/api/echoes/{echo_id}/models", dependencies=[api])
+    def echo_models(echo_id: str):
+        return echoes.echo_models(echo_id)
+
+    @app.post("/api/echoes/{echo_id}/run", dependencies=[api])
+    def run_echo(echo_id: str, body: EchoRun):
+        return echoes.run(echo_id, body.prompt, body.cwd)
 
     # ---------------------------------------------------------------- boards
     @app.get("/api/boards", dependencies=[api])

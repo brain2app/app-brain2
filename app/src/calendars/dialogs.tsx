@@ -8,7 +8,7 @@ import { bridge } from "../lib/bridge";
 import type { Account, CalEvent, Calendar, RemoteCalendar } from "../lib/calTypes";
 import { confirmDialog, reportError, useApp } from "../store";
 import { addDays, eventTimeLabel, hm, isoLocal, parseWhen, span, ymd } from "./dates";
-import { useCalendars } from "./store";
+import { calColor, useCalendars } from "./store";
 
 export const PROVIDER_ICON: Record<string, string> = { google: "mail", microsoft: "window", apple: "phone_iphone" };
 export const PROVIDER_NAME: Record<string, string> = { google: "Google", microsoft: "Microsoft", apple: "Apple" };
@@ -177,7 +177,7 @@ export function EventPopover({ ev, at, onClose, onEdit }: {
   return (
     <div className="event-popover" ref={ref} style={{ left: pos.x, top: pos.y }} role="dialog">
       <div className="event-popover-head">
-        <span className="event-dot" style={{ background: ev.color }} />
+        <span className="event-dot" style={{ background: calColor(ev.color) }} />
         <strong className="event-popover-title">{ev.title || "(no title)"}</strong>
         {ev.editable && (
           <>
@@ -220,7 +220,7 @@ function AccountCalendars({ account, calendar }: { account: Account; calendar: C
     try {
       const src = linked(rc.id);
       if (src) await calendarApi.removeSource(calendar.id, src.id);
-      else await calendarApi.addSource(calendar.id, { account_id: account.id, remote_id: rc.id, remote_name: rc.name, color: rc.color });
+      else await calendarApi.addSource(calendar.id, { account_id: account.id, remote_id: rc.id, remote_name: rc.name });
       await useCalendars.getState().load();
       useCalendars.getState().bump();
     } catch (e) {
@@ -302,7 +302,7 @@ export function ConnectSourcesDialog({ calendarId, onClose }: { calendarId: stri
       {calendar.sources.map((s) => (
         <div key={s.id} className="source-row">
           <Icon name={PROVIDER_ICON[s.provider] ?? "cloud"} size={18} />
-          <span className="event-dot" style={{ background: s.color ?? calendar.color }} />
+          <span className="event-dot" style={{ background: calColor(s.color ?? calendar.color) }} />
           <div className="source-text">
             <span>{s.remote_name}</span>
             <span className="muted tiny">

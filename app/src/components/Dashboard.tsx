@@ -1,12 +1,21 @@
 import { BrandIcon } from "./BrandIcon";
 import { vaultMenu } from "../vaultActions";
-import { modKey } from "../lib/bridge";
-import { useApp } from "../store";
+import { bridge, modKey } from "../lib/bridge";
+import { type Route, useApp } from "../store";
 import { useRepos } from "../repos/store";
 import { useCalendars } from "../calendars/store";
-import { startVaultSync } from "../vaultSync";
+import { canSync, startVaultSync } from "../vaultSync";
 import { Icon, UserIcon } from "./Icon";
 import { MODULES } from "./Sidebar";
+
+const BUILT: Record<string, Route> = {
+  vaults: { module: "vaults" },
+  repos: { module: "repos" },
+  calendars: { module: "calendars" },
+  boards: { module: "boards" },
+  echoes: { module: "echoes" },
+  workflows: { module: "workflows" },
+};
 
 export function Dashboard() {
   const vaults = useApp((s) => s.vaults);
@@ -24,20 +33,13 @@ export function Dashboard() {
           {MODULES.map((m) => (
             <button
               key={m.id}
-              className={`card${m.id === "vaults" || m.id === "repos" || m.id === "calendars" ? "" : " card-disabled"}`}
-              onClick={() =>
-                navigate(
-                  m.id === "vaults" ? { module: "vaults" }
-                  : m.id === "repos" ? { module: "repos" }
-                  : m.id === "calendars" ? { module: "calendars" }
-                  : { module: "coming", name: m.id },
-                )
-              }
+              className={`card${m.id in BUILT ? "" : " card-disabled"}`}
+              onClick={() => navigate(BUILT[m.id] ?? { module: "coming", name: m.id })}
             >
               <Icon name={m.icon} size={26} />
               <strong>{m.label}</strong>
               <span className="muted small">
-                {m.id === "vaults" ? `${vaults.length} local vaults` : m.id === "repos" ? `${repoCount} local repos` : m.id === "calendars" ? `${calendarCount} calendars` : "Coming in a next wave"}
+                {m.id === "vaults" ? `${vaults.length} local vaults` : m.id === "repos" ? `${repoCount} local repos` : m.id === "calendars" ? `${calendarCount} calendars` : m.id in BUILT ? m.label : "Coming in a next wave"}
               </span>
             </button>
           ))}
@@ -86,10 +88,13 @@ export function VaultsHome() {
         </div>
         <div className="card-grid">
           {vaults.map((v) => (
-            <button
+            <div
               key={v.id}
-              className="card"
+              className="card vault-card"
+              role="button"
+              tabIndex={0}
               onClick={() => navigate({ module: "vault", vaultId: v.id })}
+              onKeyDown={(e) => e.key === "Enter" && e.target === e.currentTarget && navigate({ module: "vault", vaultId: v.id })}
               onContextMenu={(e) => {
                 e.preventDefault();
                 showMenu(e, vaultMenu(v));
@@ -99,11 +104,11 @@ export function VaultsHome() {
               <strong>{v.name}</strong>
               <span className="muted small">{v.exists ? `${v.note_count} notes · ${v.file_count} files` : "Folder not found"}</span>
               <span className="muted tiny path">{v.path}</span>
-              {v.connections?.git?.length ? (
+              {canSync(v) ? (
                 <span
                   role="button"
                   className="btn btn-small card-sync"
-                  title="Sync with git"
+                  title={v.connections?.notion?.length ? "Sync with Notion" : "Sync with git"}
                   onClick={(e) => {
                     e.stopPropagation();
                     startVaultSync(v.id);
@@ -112,7 +117,29 @@ export function VaultsHome() {
                   <Icon name="sync" size={16} /> Sync
                 </span>
               ) : null}
-            </button>
+              <div className="vault-card-actions">
+                <button
+                  className="btn btn-small"
+                  title="Open the vault here"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    navigate({ module: "vault", vaultId: v.id });
+                  }}
+                >
+                  <Icon name="open_in_browser" size={16} /> Open
+                </button>
+                <button
+                  className="btn btn-small"
+                  title="Open the vault in a new window (as many as you like)"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    bridge.openWindow({ vault: v.id });
+                  }}
+                >
+                  <Icon name="open_in_new" size={16} /> New window
+                </button>
+              </div>
+            </div>
           ))}
         </div>
       </div>
@@ -127,7 +154,7 @@ export function ComingSoon({ name }: { name: string }) {
       <div className="hero">
         <Icon name={m?.icon ?? "construction"} size={56} />
         <h2>{m?.label ?? name}</h2>
-        <p className="muted">{m && "soon" in m ? "Coming soon" : "This module arrives in a next wave."}</p>
+        <p className="muted">This module arrives in a next wave.</p>
       </div>
     </div>
   );

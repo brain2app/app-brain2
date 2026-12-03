@@ -14,6 +14,7 @@
 #   Windows signing:              WINDOWS_CERTIFICATE_PFX (base64), WINDOWS_CERTIFICATE_PASSWORD
 #   Built-in Google sign-in:      GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET
 #                                 (without them users must enter their own Google app credentials)
+#   Built-in Microsoft sign-in:   MICROSOFT_OAUTH_CLIENT_ID (Entra "Application (client) ID")
 #   Android signing:              ANDROID_KEYSTORE (base64), ANDROID_KEYSTORE_PASSWORD,
 #                                 ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD
 name: Release
@@ -131,10 +132,11 @@ jobs:
       - name: Stamp version
         run: node scripts/set-version.mjs "${{ needs.prepare.outputs.version }}"
 
-      - name: Built-in Google sign-in client
+      - name: Built-in Google and Microsoft sign-in clients
         env:
           BRAIN2_GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_OAUTH_CLIENT_ID }}
           BRAIN2_GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_OAUTH_CLIENT_SECRET }}
+          BRAIN2_MICROSOFT_CLIENT_ID: ${{ secrets.MICROSOFT_OAUTH_CLIENT_ID }}
         run: python scripts/set-oauth-client.py --from-env
 
       - name: Build the backend (self-contained, no Python needed by users)

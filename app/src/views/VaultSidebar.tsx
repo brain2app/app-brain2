@@ -1,4 +1,5 @@
-import { startVaultSync, useVaultSync } from "../vaultSync";
+import { canSync, startVaultSync, useVaultSync } from "../vaultSync";
+import { exportToPdf } from "../export/pdfExport";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   changeIcon,
@@ -14,6 +15,7 @@ import {
   revealInOS,
   openTerminalAt,
   saveAttachments,
+  sendToTerminalItem,
 } from "../actions";
 import { Icon, UserIcon } from "../components/Icon";
 import { api } from "../lib/api";
@@ -22,6 +24,9 @@ import { basename, dirname, displayName, splitExt } from "../lib/links";
 import type { SearchHit, TreeFile, TreeFolder, TreeNode } from "../lib/types";
 import { type MenuItem, reportError, useApp, useWorkspace } from "../store";
 import { vaultMenu } from "../vaultActions";
+import { useRepos } from "../repos/store";
+import { useTerminals } from "../terminal/store";
+import { REPO_PATHS_TYPE, RepoSection, chooseVaultRepos, dropIntoRepoOrVault } from "./VaultRepos";
 
 const DRAG_TYPE = "application/x-brain2-path";
 /** JSON list of every dragged path (a multi-selection drag). */
@@ -106,11 +111,56 @@ function dragGhost(e: React.DragEvent, count: number) {
 }
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 
+/** Terminal at the vault root. */
+function VaultTerminalButton({ vaultId }: { vaultId: string }) {
+  const vault = useApp((s) => s.vaults.find((v) => v.id === vaultId));
+  if (!vault) return null;
+  return (
+    <button
+      className="icon-button"
+      title="Open in a new terminal (vault root)"
+      onClick={() => useTerminals.getState().create({ cwd: vault.path, title: vault.name }).catch(reportError)}
+    >
+      <Icon name="terminal" size={18} />
+    </button>
+  );
+}
+
+/** Terminal at the root of one of the repos cloned in the app (picked from a menu). */
+function RepoTerminalButton() {
+  const pick = async (e: React.MouseEvent) => {
+    const anchor = { clientX: e.clientX, clientY: e.clientY, preventDefault() {}, stopPropagation() {} } as React.MouseEvent;
+    const repos = useRepos.getState();
+    if (!repos.loaded) await repos.load().catch(reportError);
+    const list = [...useRepos.getState().repos].sort((a, b) => a.name.localeCompare(b.name));
+    const app = useApp.getState();
+    app.showMenu(
+      anchor,
+      list.length
+        ? list.map((r) => ({
+            label: r.name,
+            icon: "folder_code",
+            // Always a new terminal at the repo root.
+            action: () => useTerminals.getState().create({ cwd: r.path, title: r.name }).catch(reportError),
+          }))
+        : [{ label: "No repos yet — add one in Repos", icon: "add", action: () => app.navigate({ module: "repos" }) }],
+    );
+  };
+  return (
+    <button className="icon-button" title="Open a new terminal in a repo…" onClick={pick}>
+      <Icon name="folder_code" size={18} />
+    </button>
+  );
+}
+
+/** Force a git sync of the vault (explorer toolbar). Only shown when the vault has a repository. */
 function VaultSyncButton({ vaultId }: { vaultId: string }) {
   const busy = useVaultSync((s) => !!s.busy[vaultId]);
+  const connected = useApp((s) => canSync(s.vaults.find((v) => v.id === vaultId)));
+  if (!connected) return null;
   return (
-    <button className="icon-button" title="Sync with git" disabled={busy} onClick={() => startVaultSync(vaultId)}>
-      <Icon name="sync" size={19} className={busy ? "spin" : ""} />
+    <button className="icon-button" title={busy ? "Syncing…" : "Sync now"} disabled={busy} onClick={() => startVaultSync(vaultId)}>
+      <Icon name="sync" size={18} className={busy ? "spin" : ""} />
     </button>
   );
 }
@@ -139,7 +189,6 @@ export function VaultSidebar({ vaultId }: { vaultId: string }) {
           <span className="sidebar-title">{vault?.name ?? "Vault"}</span>
           <Icon name="unfold_more" size={16} />
         </button>
-        {vault?.connections?.git?.length ? <VaultSyncButton vaultId={vault.id} /> : null}
       </div>
       <div className="panel-tabs">
         {(
@@ -183,6 +232,7 @@ function sortChildren(children: TreeNode[]): TreeNode[] {
 }
 
 function FileExplorer() {
+  const vaultId = useWorkspace((s) => s.vaultId);
   const tree = useWorkspace((s) => s.tree);
   const set = useWorkspace((s) => s.set);
   const [dropRoot, setDropRoot] = useState(false);
@@ -225,6 +275,9 @@ function FileExplorer() {
         <button className="icon-button" title="Collapse all" onClick={() => set({ expanded: {} })}>
           <Icon name="unfold_less" size={18} />
         </button>
+        {vaultId && <VaultTerminalButton vaultId={vaultId} />}
+        <RepoTerminalButton />
+        {vaultId && <VaultSyncButton vaultId={vaultId} />}
       </div>
       <div
         className={`panel-body tree${dropRoot ? " drop-target" : ""}`}
@@ -252,11 +305,16 @@ function FileExplorer() {
           </div>
         )}
       </div>
+      {vaultId && <RepoSection vaultId={vaultId} />}
     </>
   );
 }
 
 async function handleDrop(e: React.DragEvent, folder: string) {
+  if (e.dataTransfer.types.includes(REPO_PATHS_TYPE)) {
+    await dropIntoRepoOrVault(e, null, folder);
+    return;
+  }
   let paths: string[] = [];
   try {
     paths = JSON.parse(e.dataTransfer.getData(PATHS_TYPE) || "[]");
@@ -289,7 +347,10 @@ function folderMenu(path: string): MenuItem[] {
         ]
       : []),
     { label: "Reveal in file manager", icon: "folder_open", action: () => revealInOS(path) },
-    { label: "Open in terminal", icon: "terminal", action: () => openTerminalAt(path, true) },
+    { label: "Open in a new terminal", icon: "terminal", action: () => openTerminalAt(path, true) },
+    ...(!path
+      ? [{ label: "Repos in explorer…", icon: "folder_code", action: () => chooseVaultRepos(useWorkspace.getState().vaultId ?? "") }]
+      : []),
     ...(path ? [{ separator: true }, { label: "Delete", icon: "delete", danger: true, action: () => deletePath(path, true) }] : []),
   ];
 }
@@ -309,7 +370,7 @@ function fileMenu(file: TreeFile): MenuItem[] {
     { label: "Rename…", icon: "edit", action: () => renamePath(file.path, false) },
     { label: "Change icon…", icon: "mood", action: () => changeIcon(file.path) },
     {
-      label: "Make a copy",
+      label: "Duplicate",
       icon: "file_copy",
       action: async () => {
         try {
@@ -323,10 +384,14 @@ function fileMenu(file: TreeFile): MenuItem[] {
         }
       },
     },
+    ...(/\.(md|markdown)$/i.test(file.path)
+      ? [{ label: "Export to PDF…", icon: "picture_as_pdf", action: () => exportToPdf(file.path) }]
+      : []),
     { label: "Copy path", icon: "content_copy", action: () => copyText(file.path) },
     { label: "Copy wikilink", icon: "link", action: () => copyText(`[[${link}]]`) },
     { label: "Reveal in file manager", icon: "folder_open", action: () => revealInOS(file.path) },
-    { label: "Open folder in terminal", icon: "terminal", action: () => openTerminalAt(file.path, false) },
+    { label: "Open folder in a new terminal", icon: "terminal", action: () => openTerminalAt(file.path, false) },
+    ...(/\.(md|markdown)$/i.test(file.path) ? [sendToTerminalItem(file.path)] : []),
     { separator: true },
     { label: "Delete", icon: "delete", danger: true, action: () => deletePath(file.path, false) },
   ];

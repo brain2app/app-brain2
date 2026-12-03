@@ -1,0 +1,48 @@
+/* Echoes (agents) */
+.echo-card { position: relative; text-align: left; cursor: pointer; }
+.echo-card > .icon, .echo-card > .emoji-icon { color: var(--accent); }
+.echo-card .kind-badge { margin: 4px 0 0; align-self: flex-start; }
+.echo-card-actions { position: absolute; top: 8px; right: 8px; display: flex; gap: 2px; opacity: 0; transition: opacity 0.12s; }
+.echo-card:hover .echo-card-actions, .echo-card:focus-within .echo-card-actions { opacity: 1; }
+.icon-button.danger:hover { color: var(--danger); }
+
+.chip-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { border: 1px solid var(--border); background: var(--bg-primary); color: var(--text-muted); border-radius: 999px; padding: 3px 10px; font-size: 12px; cursor: pointer; }
+.chip:hover { color: var(--text-normal); border-color: var(--text-faint); }
+.chip.active { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
+.model-select { gap: 8px; }
+.model-select .select { min-width: 0; flex: 1; }
+
+.echo-page .page-inner { max-width: 920px; }
+.echo-head { border-bottom: none; padding: 0 0 12px; flex-wrap: wrap; }
+.echo-head .board-head-text { flex: 1; min-width: 160px; }
+.echo-head .kind-badge { margin: 0; font-weight: 600; letter-spacing: 0.04em; }
+.echo-type-api { background: color-mix(in srgb, var(--accent) 14%, transparent) !important; color: var(--accent) !important; }
+.echo-type-terminal { background: color-mix(in srgb, var(--success) 15%, transparent) !important; color: var(--success) !important; }
+.echo-model { display: inline-flex; align-items: center; gap: 6px; color: var(--text-muted); }
+.echo-model .select { max-width: 260px; }
+.echo-head .save-state { min-width: 48px; text-align: right; }
+
+.echo-form { display: flex; flex-direction: column; gap: 6px; padding-bottom: 48px; }
+.echo-form > .input { max-width: 520px; }
+.echo-field { display: flex; flex-direction: column; gap: 6px; margin-top: 14px; }
+
+/* A markdown field that edits like a document: resizable by its bottom edge. */
+.markdown-block {
+  border: 1px solid var(--border); border-radius: var(--radius-m, 8px); background: var(--bg-primary); color: var(--text-normal);
+  resize: vertical; overflow: auto; height: 180px; padding: 4px 14px;
+}
+.markdown-block:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.markdown-block .cm-editor { min-height: 100%; background: transparent; }
+.markdown-block .cm-editor.cm-focused { outline: none; }
+.markdown-block .cm-scroller { overflow: visible; }
+
+.echo-try .row { align-items: flex-start; gap: 8px; }
+.echo-try textarea { flex: 1; resize: vertical; min-height: 44px; }
+.echo-output { border: 1px solid var(--border); border-radius: var(--radius-m, 8px); padding: 10px 14px; background: var(--bg-secondary); max-height: 360px; overflow: auto; }
+.model-picker { gap: 6px; flex-wrap: nowrap; }
+.model-picker .select, .model-picker .input { min-width: 0; flex: 1; }
+.echo-model .model-picker { flex: 0 1 auto; }
+.echo-model .model-picker .select { max-width: 180px; }
+.effort-select { max-width: 150px; }
+.echo-model .effort-select { max-width: 140px; }

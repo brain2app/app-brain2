@@ -1,4 +1,5 @@
 import { useTerminals } from "./terminal/store";
+import { getSession } from "./terminal/sessions";
 // User-level vault actions shared by the explorer, menus, command palette and editor.
 import { api } from "./lib/api";
 import { bridge } from "./lib/bridge";
@@ -7,7 +8,7 @@ import { pickIcon } from "./components/IconPicker";
 import { emptyDrawingMarkdown } from "./excalidraw/format";
 import { emptyBoardMarkdown } from "./kanban/format";
 import { flushSaves } from "./lib/editorRegistry";
-import { confirmDialog, lastMenuPos, promptDialog, reportError, useApp, useWorkspace } from "./store";
+import { type MenuItem, confirmDialog, lastMenuPos, promptDialog, reportError, useApp, useWorkspace } from "./store";
 
 const ws = () => useWorkspace.getState();
 const app = () => useApp.getState();
@@ -278,4 +279,45 @@ export async function copyText(text: string) {
   } catch (e) {
     reportError(e);
   }
+}
+
+// ---------------------------------------------------------------- send a note to the terminal
+/** The terminal that "Send to terminal" writes to: the active one, if it is still running. */
+function targetTerminal() {
+  const t = useTerminals.getState();
+  return t.terminals.find((x) => x.id === t.activeId && x.alive) ?? null;
+}
+
+/** Paste a whole note into the active terminal (as a bracketed paste: shells and agent CLIs
+ *  receive it as one block, nothing runs until you press Enter). */
+export async function sendFileToTerminal(path: string) {
+  const term = targetTerminal();
+  if (!term) return;
+  try {
+    await flushSaves();
+    const file = await api.readFile(vaultId(), path);
+    if (file.content === undefined) throw new Error("Only text files can be sent to the terminal");
+    const session = getSession(term.id);
+    session.term.paste(file.content.replace(/\r\n?/g, "\n"));
+    useTerminals.getState().activate(term.id);
+    setTimeout(() => session.term.focus(), 50);
+    app().toast(`Sent "${displayNameOf(path)}" to ${term.title}`);
+  } catch (e) {
+    reportError(e);
+  }
+}
+
+function displayNameOf(path: string) {
+  return splitExt(basename(path))[0];
+}
+
+/** Menu entry (grayed out when no terminal is open). */
+export function sendToTerminalItem(path: string): MenuItem {
+  const term = targetTerminal();
+  return {
+    label: "Send to terminal",
+    icon: "send",
+    disabled: !term,
+    action: () => sendFileToTerminal(path),
+  };
 }

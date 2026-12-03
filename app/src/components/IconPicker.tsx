@@ -124,7 +124,7 @@ export function IconPickerHost() {
         {tab === "icons" && !icons.length && !custom && <div className="muted small">No match.</div>}
       </div>
       <div className="muted tiny">
-        Any name from fonts.google.com/icons works. In notes: <code>:mi-name:</code> for icons, <code>:name:</code> for emoji.
+        Any name from fonts.google.com/icons works. In notes: <code>:material(name):</code> for icons, <code>:name:</code> for emoji.
       </div>
     </div>,
     document.body,

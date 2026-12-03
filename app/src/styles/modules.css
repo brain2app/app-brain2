@@ -267,3 +267,41 @@
 .provider-choice-text { gap: 2px; }
 .provider-choice-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .provider-choice-text .kind-badge { align-self: flex-start; margin: 4px 0 0; }
+
+/* ========================================================================== export to PDF */
+.modal-pdf { width: min(980px, 94vw); }
+.pdf-export { display: grid; grid-template-columns: 260px 1fr; gap: 18px; min-height: 0; }
+.pdf-options { display: flex; flex-direction: column; gap: 12px; }
+.pdf-opt { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--text-normal); }
+.pdf-opt b { font-weight: 600; color: var(--text-muted); }
+.pdf-opt-check { flex-direction: row; align-items: flex-start; gap: 8px; cursor: pointer; }
+.pdf-opt-check input { margin-top: 2px; }
+.pdf-opt-check span { display: flex; flex-direction: column; gap: 2px; }
+.pdf-opt small { color: var(--text-faint); font-size: 11.5px; }
+.pdf-opt input[type="range"] { accent-color: var(--accent); width: 100%; }
+.pdf-preview { height: min(64vh, 620px); border: 1px solid var(--border); border-radius: var(--radius-m); overflow: hidden; background: var(--bg-secondary); display: flex; }
+.pdf-preview iframe { flex: 1; border: 0; width: 100%; height: 100%; }
+.pdf-preview .empty { margin: auto; display: flex; gap: 8px; align-items: center; }
+@media (max-width: 720px) { .pdf-export { grid-template-columns: 1fr; } .pdf-preview { height: 50vh; } }
+
+/* Vault cards: open here or in a new window */
+.vault-card { cursor: pointer; }
+.vault-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* Full card width (the card aligns children to the start, which shrank this row and wrapped it). */
+.vault-card-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; padding-top: 6px; align-self: stretch; }
+.vault-card-actions .btn { flex: 1 1 auto; justify-content: center; white-space: nowrap; padding-left: 8px; padding-right: 8px; gap: 4px; }
+.card-grid:has(.vault-card) { grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
+
+/* Create vault → Notion as a vault */
+.notion-source { display: flex; flex-direction: column; gap: 8px; }
+.notion-source .segmented { align-self: flex-start; }
+.terminal-preview { border-radius: var(--radius-m); border: 1px solid var(--border); padding: 12px 14px; margin: 4px 0 8px; white-space: pre; overflow: hidden; }
+.terminal-preview-cursor { display: inline-block; width: 0.6em; }
+/* Side-by-side terminal columns */
+.terminal-columns { position: absolute; inset: 0; display: flex; }
+.terminal-pane { position: relative; flex: 1 1 0; min-width: 0; }
+.terminal-pane + .terminal-pane { border-left: 1px solid #2f2f2f; }
+.terminal-pane.focused { box-shadow: inset 0 2px 0 var(--accent); }
+.terminal-panel .terminal-tab.col-start { margin-left: 6px; position: relative; }
+.terminal-panel .terminal-tab.col-start::before { content: ""; position: absolute; left: -5px; top: 8px; bottom: 8px; width: 1px; background: #4a4a4a; }
+.terminal-panel .terminal-tab.shown:not(.active) { color: #cfcfcf; border-bottom-color: color-mix(in srgb, var(--accent) 40%, transparent); }

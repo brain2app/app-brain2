@@ -63,7 +63,7 @@ export function repoMenu(repo: Repo, onRemove: () => void) {
   return [
     { label: "Open this repo", icon: "arrow_circle_right", action: () => app.navigate({ module: "repo", repoId: repo.id, page: "files" }) },
     { label: "Open location", icon: "folder_data", action: () => bridge.reveal(repo.path) },
-    { label: "Open terminal here", icon: "terminal", action: () => showRepoTerminal(repo).catch(reportError) },
+    { label: "Open in a new terminal", icon: "terminal", action: () => useTerminals.getState().create({ cwd: repo.path, title: repo.name }).catch(reportError) },
     ...(repo.web_url ? [{ label: "Open on the web", icon: "open_in_new", action: () => bridge.openExternal(repo.web_url!) }] : []),
     { separator: true },
     {

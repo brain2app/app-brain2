@@ -9,6 +9,17 @@ import { pruneSessions } from "./sessions";
 
 const HEIGHT_KEY = "brain2.terminal.height";
 const OPEN_KEY = "brain2.terminal.open";
+const COLS_KEY = "brain2.terminal.cols";
+const MAX_COLS = 4;
+
+function storedCols(): Record<string, number> {
+  try {
+    const v = JSON.parse(stored(COLS_KEY, "{}"));
+    return v && typeof v === "object" ? v : {};
+  } catch {
+    return {};
+  }
+}
 
 function stored(key: string, fallback: string) {
   try {
@@ -27,7 +38,12 @@ function store(key: string, value: string) {
 
 interface TerminalState {
   terminals: TerminalInfo[];
+  /** The focused terminal (in whichever column). */
   activeId: string | null;
+  /** Side-by-side columns: terminal id -> column index (missing = 0). */
+  cols: Record<string, number>;
+  /** The terminal shown in each column. */
+  shown: Record<number, string>;
   open: boolean;
   maximized: boolean;
   height: number;
@@ -47,11 +63,39 @@ interface TerminalState {
   openAt(folder: string, title?: string): Promise<void>;
   /** Activate the terminal with this id once it is known (after an action created it). */
   reveal(id: string): Promise<void>;
+  /** Move a terminal one column left (-1) or right (+1), opening a new column at the edge. */
+  move(id: string, dir: -1 | 1): void;
+  canMove(id: string, dir: -1 | 1): boolean;
+  /** A new terminal in the same folder, next to this one. */
+  duplicate(id: string): Promise<void>;
+}
+
+const colOf = (cols: Record<string, number>, id: string) => cols[id] ?? 0;
+
+/** Columns renumbered 0..n-1 (no gaps) and a shown terminal for each. */
+function layout(terminals: TerminalInfo[], cols: Record<string, number>, shown: Record<number, string>, activeId: string | null) {
+  const used = [...new Set(terminals.map((t) => colOf(cols, t.id)))].sort((a, b) => a - b);
+  const remap = new Map(used.map((c, i) => [c, i]));
+  const nextCols: Record<string, number> = {};
+  for (const t of terminals) {
+    const c = remap.get(colOf(cols, t.id))!;
+    if (c) nextCols[t.id] = c;
+  }
+  const nextShown: Record<number, string> = {};
+  used.forEach((old, i) => {
+    const inCol = terminals.filter((t) => colOf(nextCols, t.id) === i);
+    nextShown[i] = inCol.find((t) => t.id === shown[old])?.id ?? inCol.at(-1)!.id;
+  });
+  if (activeId && terminals.some((t) => t.id === activeId)) nextShown[colOf(nextCols, activeId)] = activeId;
+  store(COLS_KEY, JSON.stringify(nextCols));
+  return { cols: nextCols, shown: nextShown };
 }
 
 export const useTerminals = create<TerminalState>((set, get) => ({
   terminals: [],
   activeId: null,
+  cols: storedCols(),
+  shown: {},
   open: stored(OPEN_KEY, "0") === "1",
   maximized: false,
   height: Number(stored(HEIGHT_KEY, "260")) || 260,
@@ -60,7 +104,7 @@ export const useTerminals = create<TerminalState>((set, get) => ({
     const terminals = await api.terminals();
     pruneSessions(new Set(terminals.map((t) => t.id)));
     const activeId = terminals.some((t) => t.id === get().activeId) ? get().activeId : terminals.at(-1)?.id ?? null;
-    set({ terminals, activeId });
+    set({ terminals, activeId, ...layout(terminals, get().cols, get().shown, activeId) });
   },
   setOpen(open) {
     store(OPEN_KEY, open ? "1" : "0");
@@ -70,7 +114,10 @@ export const useTerminals = create<TerminalState>((set, get) => ({
     // Opening the panel shows a terminal in the folder you're looking at (the focused note's folder,
     // the vault, the repo), reusing one that is already there.
     const folder = contextFolder();
-    if (folder) get().openAt(folder).catch(reportError);
+    const same = (a: string) => !!folder && a.replace(/[\\/]+$/, "") === folder.replace(/[\\/]+$/, "");
+    const existing = get().terminals.find((t) => t.alive && same(t.cwd));
+    if (existing) get().activate(existing.id);
+    else if (folder) get().openAt(folder).catch(reportError);
     else if (!get().terminals.length) get().create().catch(reportError);
   },
   toggle() {
@@ -85,12 +132,15 @@ export const useTerminals = create<TerminalState>((set, get) => ({
     set({ maximized });
   },
   activate(id) {
-    set({ activeId: id, open: true });
+    set({ activeId: id, open: true, shown: { ...get().shown, [colOf(get().cols, id)]: id } });
     store(OPEN_KEY, "1");
   },
   async create(opts = {}) {
     try {
       const info = await api.createTerminal(opts);
+      // New terminals open in the focused column.
+      const col = get().activeId ? colOf(get().cols, get().activeId!) : 0;
+      if (col) set({ cols: { ...get().cols, [info.id]: col } });
       await get().refresh();
       get().activate(info.id);
       return info;
@@ -120,19 +170,38 @@ export const useTerminals = create<TerminalState>((set, get) => ({
     return get().create({ key, title, cwd });
   },
   async openAt(folder, title) {
-    const key = `dir:${folder}`;
-    const same = (a: string) => a.replace(/[\\/]+$/, "") === folder.replace(/[\\/]+$/, "");
-    const existing =
-      get().terminals.find((t) => t.key === key && t.alive) ?? get().terminals.find((t) => !t.key && t.alive && same(t.cwd));
-    if (existing) {
-      get().activate(existing.id);
-      return;
-    }
-    await get().create({ cwd: folder, key, title: title ?? (folder.split(/[\\/]/).filter(Boolean).pop() || folder) });
+    // Always a new terminal, so the user can open as many as they want at the same place.
+    await get().create({ cwd: folder, title: title ?? (folder.split(/[\\/]/).filter(Boolean).pop() || folder) });
   },
   async reveal(id) {
     if (!get().terminals.some((t) => t.id === id)) await get().refresh();
     get().activate(id);
+  },
+  canMove(id, dir) {
+    const { terminals, cols } = get();
+    const c = colOf(cols, id);
+    const last = Math.max(0, ...terminals.map((t) => colOf(cols, t.id)));
+    const alone = terminals.filter((t) => colOf(cols, t.id) === c).length === 1;
+    if (dir < 0) return c > 0 || (!alone && last + 1 < MAX_COLS);
+    return c < last || (!alone && last + 1 < MAX_COLS);
+  },
+  move(id, dir) {
+    if (!get().canMove(id, dir)) return;
+    const { terminals } = get();
+    let cols = { ...get().cols };
+    const target = colOf(cols, id) + dir;
+    if (target < 0) {
+      // A new column on the left: everything else shifts right.
+      cols = Object.fromEntries(terminals.map((t) => [t.id, colOf(cols, t.id) + 1]));
+      cols[id] = 0;
+    } else cols[id] = target;
+    set({ activeId: id, ...layout(terminals, cols, get().shown, id) });
+  },
+  async duplicate(id) {
+    const src = get().terminals.find((t) => t.id === id);
+    if (!src) return;
+    get().activate(id); // so the copy opens in the same column
+    await get().create({ cwd: src.cwd, title: `${src.title} copy` });
   },
 }));
 

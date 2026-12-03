@@ -183,7 +183,16 @@ kbd {
 
 /* ========================================================================== workspace */
 .workspace { flex: 1; display: flex; min-height: 0; }
-.workspace-main { flex: 1; min-width: 0; display: flex; flex-direction: row; }
+.workspace-main { flex: 1; min-width: 0; display: flex; flex-direction: row; position: relative; }
+/* Tab drag and drop: insertion marker in the tab bar, and side targets over the editor area. */
+.tab.drop-before { box-shadow: inset 2px 0 0 var(--accent); }
+.tab.drop-after { box-shadow: inset -2px 0 0 var(--accent); }
+.side-drop-zones { position: absolute; inset: 41px 0 0 0; display: flex; justify-content: space-between; z-index: 30; pointer-events: none; }
+.side-drop-zone { pointer-events: auto; flex: 0 0 50%; display: flex; align-items: center; justify-content: center; border-radius: var(--radius-m, 8px); transition: background 0.12s; }
+.side-drop-zones.drag-file .side-drop-zone { flex-basis: 18%; }
+.side-drop-zone.over { background: color-mix(in srgb, var(--accent) 16%, transparent); box-shadow: inset 0 0 0 2px var(--accent); }
+.side-drop-label { display: none; align-items: center; gap: 8px; padding: 8px 12px; border-radius: 8px; background: var(--bg-secondary); color: var(--text-normal); box-shadow: var(--shadow-s, 0 2px 8px rgba(0,0,0,.2)); font-size: 13px; }
+.side-drop-zone.over .side-drop-label { display: flex; }
 /* Split view: two pane columns side by side (Obsidian's "Split right"). */
 .pane-column { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; }
 .workspace-main.split .pane-column { min-width: 240px; }
@@ -195,10 +204,11 @@ kbd {
 body.resizing-col, body.resizing-col * { cursor: col-resize !important; user-select: none; }
 .tab-bar { display: flex; align-items: center; gap: 4px; height: 40px; padding: 6px 8px 0; background: var(--bg-secondary); border-bottom: 1px solid var(--border); -webkit-app-region: drag; flex-shrink: 0; }
 .tab-bar > * { -webkit-app-region: no-drag; }
-.tabs { flex: 1; display: flex; align-items: flex-end; gap: 2px; overflow-x: auto; height: 100%; min-width: 0; }
-/* Empty space in the tab strip moves the window (macOS has no title bar); tabs and buttons stay clickable. */
-.tab-bar > .tabs { -webkit-app-region: drag; }
-.tab-bar-drag { flex: 0 0 40px; align-self: stretch; -webkit-app-region: drag !important; }
+.tabs { flex: 0 1 auto; display: flex; align-items: flex-end; gap: 2px; overflow-x: auto; height: 100%; min-width: 0; }
+/* Empty space after the tabs moves the window (macOS has no title bar). It must live outside the scrolling
+   .tabs strip: Chromium ignores drag regions inside a scroller while the window has focus. */
+.tab-bar > .tabs { -webkit-app-region: no-drag; }
+.tab-bar-drag { flex: 1 0 40px; align-self: stretch; -webkit-app-region: drag !important; }
 .tabs::-webkit-scrollbar { height: 0; }
 .tab {
   -webkit-app-region: no-drag; display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 6px 0 10px;
@@ -512,3 +522,24 @@ input[type="range"].slider::-moz-range-track { height: 4px; border-radius: 2px; 
 input[type="range"].slider::-moz-range-progress { height: 4px; border-radius: 2px; background: var(--accent); }
 input[type="range"].slider::-moz-range-thumb { width: 12px; height: 12px; border-radius: 50%; background: var(--accent); border: 2px solid var(--bg-primary); }
 .graph-slider input[type="range"].slider { width: 100%; }
+
+/* repos in the vault explorer, below a resizable divider */
+.explorer-divider { flex: 0 0 9px; position: relative; cursor: row-resize; margin: 0 8px; }
+.explorer-divider::before { content: ""; position: absolute; left: 0; right: 0; top: 4px; border-top: 1px solid var(--border); }
+.explorer-divider:hover::before, body.resizing-row .explorer-divider::before { border-top: 2px solid var(--accent); top: 3px; }
+body.resizing-row, body.resizing-row * { cursor: row-resize !important; user-select: none; }
+.repo-pane { flex: 0 0 auto; min-height: 60px; display: flex; flex-direction: column; }
+.repo-pane-title { padding: 2px 6px 2px 12px; }
+.repo-pane-title .spacer { flex: 1; }
+.repo-pane-title .icon-button { padding: 2px; }
+.repo-tree { padding-bottom: 8px; }
+.repo-note, .repo-missing { padding: 4px 8px 4px 28px; }
+.vault-repos-list { display: flex; flex-direction: column; gap: 2px; margin-top: 10px; max-height: 50vh; overflow: auto; }
+.vault-repos-row { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: var(--radius-s); }
+.vault-repos-row:hover { background: var(--bg-hover); }
+.vault-repos-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.repo-empty { padding: 10px 8px; gap: 8px; }
+.vault-repos-picker { margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--border); }
+.vault-repos-heading { display: flex; align-items: center; gap: 6px; font-weight: 600; color: var(--text-muted); }
+.vault-repos-picker .vault-repos-list { margin-top: 4px; max-height: 220px; }
+.vault-repos-picker .vault-repos-row { padding: 3px 6px; }

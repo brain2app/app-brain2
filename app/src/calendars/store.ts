@@ -59,7 +59,10 @@ export const useCalendars = create<CalendarsState>((set, get) => ({
   },
 }));
 
+/** A calendar color as CSS: ``"accent"`` (and no color) follow the theme's accent. */
+export const calColor = (c?: string | null) => (!c || c === "accent" ? "var(--accent)" : c);
+
 export const CALENDAR_COLORS = [
-  "#4f8ff7", "#2bb3a3", "#30a46c", "#8bc34a", "#e5a50a", "#f08c3a",
+  "accent", "#4f8ff7", "#2bb3a3", "#30a46c", "#8bc34a", "#e5a50a", "#f08c3a",
   "#e5484d", "#d6409f", "#8e4ec6", "#6e56cf", "#7b8794", "#a1887f",
 ];

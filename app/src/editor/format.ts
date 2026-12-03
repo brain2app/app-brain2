@@ -99,7 +99,37 @@ export function insertBlock(view: EditorView, template: string): boolean {
   return true;
 }
 
-export const TABLE_TEMPLATE = "| |CURSOR|Column 1 | Column 2 | Column 3 |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |\n";
+export const TABLE_TEMPLATE = "| Column 1 | Column 2 | Column 3 |\n| -------- | -------- | -------- |\n|          |          |          |\n|          |          |          |\n";
+
+/**
+ * Inserts a table that appears already formatted (the cursor goes after it, so the markdown stays
+ * hidden) and puts the caret in the first header cell with its text selected, ready to type.
+ */
+export function insertTable(view: EditorView): boolean {
+  insertBlock(view, `${TABLE_TEMPLATE}|CURSOR|`);
+  const start = view.state.selection.main.head - TABLE_TEMPLATE.length;
+  requestAnimationFrame(() => {
+    for (const w of view.dom.querySelectorAll<HTMLElement>(".cm-table-widget")) {
+      let at = -1;
+      try {
+        at = view.posAtDOM(w);
+      } catch {
+        continue;
+      }
+      if (Math.abs(at - start) > 2) continue;
+      const cell = w.querySelector<HTMLElement>('[data-r="-1"][data-c="0"]');
+      if (!cell) return;
+      cell.focus();
+      const range = document.createRange();
+      range.selectNodeContents(cell);
+      const sel = window.getSelection();
+      sel?.removeAllRanges();
+      sel?.addRange(range);
+      return;
+    }
+  });
+  return true;
+}
 export const CODE_TEMPLATE = "```|CURSOR|\n{sel}\n```\n";
 export const HR_TEMPLATE = "\n---\n|CURSOR|";
 

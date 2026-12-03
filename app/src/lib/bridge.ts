@@ -8,6 +8,9 @@ interface Bridge {
   openPath(fullPath: string): Promise<void>;
   openExternal(url: string): Promise<void>;
   trashItem?(fullPath: string): Promise<void>;
+  setIcon?(pngDataUrl: string): void;
+  renderPdf?(html: string, options: Record<string, unknown>): Promise<Uint8Array>;
+  savePdf?(bytes: Uint8Array, defaultName: string): Promise<string | null>;
   onMenu(cb: (action: string, payload?: string) => void): () => void;
 }
 

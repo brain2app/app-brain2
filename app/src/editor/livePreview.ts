@@ -15,7 +15,30 @@ import type { SyntaxNode } from "@lezer/common";
 import emojiData from "markdown-it-emoji/lib/data/full.mjs";
 import { IMAGE_EXTS, type LinkResolver, displayName, extOf, parseLinkText } from "../lib/links";
 import { CUSTOM_CALLOUT_RE, TAG_CHARS } from "../markdown/render";
-import { type TableModel, addColumn, addRow, cleanCell, parseTable, serializeTable } from "./table";
+import {
+  type Align,
+  type TableModel,
+  addColumn,
+  addRow,
+  cleanCell,
+  deleteColumn,
+  deleteRow,
+  editableCell,
+  moveColumn,
+  moveRow,
+  parseTable,
+  serializeTable,
+  setAlign,
+} from "./table";
+
+export interface EditorMenuItem {
+  label?: string;
+  icon?: string;
+  danger?: boolean;
+  disabled?: boolean;
+  separator?: boolean;
+  action?: () => void;
+}
 
 export interface LivePreviewOptions {
   resolver: () => LinkResolver;
@@ -28,6 +51,8 @@ export interface LivePreviewOptions {
   render: (markdown: string) => string;
   propertiesMode: () => "visible" | "hidden" | "source";
   drawingSvg: (vaultPath: string) => Promise<Element>;
+  /** Shows a context menu (used by tables). */
+  menu: (e: MouseEvent, items: EditorMenuItem[]) => void;
 }
 
 /** Dispatch this to force decorations to be rebuilt (e.g. file list changed). */
@@ -160,17 +185,16 @@ class HrWidget extends WidgetType {
 const hide = Decoration.replace({});
 const WIKI_RE = /(!?)\[\[([^\[\]\n]+?)\]\]/g;
 const TAG_RE = new RegExp(String.raw`(^|\s)#(${TAG_CHARS}+)`, "g");
-const MI_RE = /:mi-([a-z0-9_]+):/g;
+const MI_RE = /:(?:material\(([a-z0-9_]+)\)|mi-([a-z0-9_]+)):/g;
 const EMOJI_RE = /:([a-z0-9_+-]+):/g;
 const HIGHLIGHT_RE = /==([^=\n]+)==/g;
 
 const LIST_PREFIX_RE = /^([ \t]*)([-*+]|\d+[.)])([ \t]+|$)(\[[ xX\-/]\][ \t]+)?/;
 
-/** Width (em) of a list item's prefix box: indentation + marker (+ checkbox). */
-function listPrefixWidth(m: RegExpExecArray): number {
-  const cols = [...m[1]].reduce((n, ch) => n + (ch === "\t" ? 4 : 1), 0);
-  const marker = m[4] ? 1.85 : /\d/.test(m[2]) ? 0.6 * m[2].length + 0.55 : 1.5;
-  return Math.round((cols * 0.75 + marker) * 100) / 100;
+/** Width (em) of a list item's marker box (bullet, number, or bullet + checkbox), without indentation. */
+function markerWidth(m: RegExpExecArray): number {
+  if (m[4]) return 1.75;
+  return /\d/.test(m[2]) ? Math.round((0.55 * m[2].length + 0.75) * 100) / 100 : 1.35;
 }
 
 function activeLines(state: EditorState, focused: boolean): Set<number> {
@@ -204,16 +228,39 @@ function build(view: EditorView, opts: LivePreviewOptions): DecorationSet {
   const lineClass = (pos: number, cls: string) => decos.push(Decoration.line({ class: cls }).range(doc.lineAt(pos).from));
   const tree = syntaxTree(state);
 
-  // Hanging indent for list items (Obsidian style): the marker sits in a fixed-width box and wrapped
-  // or continuation lines line up with the item's text, not with the line start.
+  // List layout (Obsidian style). The raw indentation is hidden and every level is laid out from the
+  // syntax tree: a child's marker sits exactly under its parent's text, and wrapped or continuation
+  // lines line up with the item's text (hanging indent). Tabs, 2 or 4 spaces all look the same.
+  const markerAt = (item: SyntaxNode) => LIST_PREFIX_RE.exec(doc.lineAt(item.from).text);
   const listIndent = (item: SyntaxNode) => {
     const first = doc.lineAt(item.from);
     const m = LIST_PREFIX_RE.exec(first.text);
     if (!m) return;
-    const w = listPrefixWidth(m);
-    const style = (indent: boolean) => `padding-left: ${w}em;${indent ? ` text-indent: -${w}em;` : ""}`;
-    decos.push(Decoration.line({ class: "cm-list-line", attributes: { style: style(true) } }).range(first.from));
-    decos.push(Decoration.mark({ class: "cm-list-prefix", inclusive: true, attributes: { style: `min-width: ${w}em` } }).range(first.from, first.from + m[0].length));
+    const widths: number[] = [];
+    for (let p = item.parent?.parent; p && p.name === "ListItem"; p = p.parent?.parent) {
+      const pm = markerAt(p);
+      widths.unshift(pm ? markerWidth(pm) : 0);
+    }
+    // Indent guides: a thin vertical line under every ancestor's marker.
+    let offset = 0;
+    const xs: number[] = [];
+    for (const pw of widths) {
+      xs.push(Math.round((offset + pw / 2 - 0.03) * 100) / 100);
+      offset += pw;
+    }
+    const w = markerWidth(m);
+    const pad = Math.round((offset + w) * 100) / 100;
+    const guides = xs.length
+      ? ` background-image: ${xs.map(() => "linear-gradient(var(--list-guide), var(--list-guide))").join(", ")}; background-position: ${xs.map((x) => `${x}em 0`).join(", ")}; background-size: ${xs.map(() => "1px 100%").join(", ")}; background-repeat: no-repeat;`
+      : "";
+    decos.push(Decoration.line({ class: "cm-list-line", attributes: { style: `padding-left: ${pad}em; text-indent: -${w}em;${guides}` } }).range(first.from));
+    if (m[1]) decos.push(hide.range(first.from, first.from + m[1].length));
+    decos.push(
+      Decoration.mark({ class: "cm-list-prefix", inclusive: true, attributes: { style: `min-width: ${w}em` } }).range(
+        first.from + m[1].length,
+        first.from + m[0].length,
+      ),
+    );
     // Continuation lines of the same item (not nested lists or code blocks).
     const last = doc.lineAt(item.to).number;
     if (last === first.number) return;
@@ -225,8 +272,11 @@ function build(view: EditorView, opts: LivePreviewOptions): DecorationSet {
       const line = doc.line(l);
       if (!line.text.trim()) continue;
       const lead = /^[ \t]*/.exec(line.text)![0].length;
-      decos.push(Decoration.line({ class: "cm-list-line", attributes: { style: style(lead > 0) } }).range(line.from));
-      if (lead) decos.push(Decoration.mark({ class: "cm-list-prefix", inclusive: true, attributes: { style: `min-width: ${w}em` } }).range(line.from, line.from + lead));
+      // An unindented line right after an item is a plain line visually (Obsidian), even though
+      // markdown reads it as a "lazy" continuation of the item.
+      if (!lead) continue;
+      decos.push(Decoration.line({ class: "cm-list-line cm-list-cont", attributes: { style: `padding-left: ${pad}em;${guides}` } }).range(line.from));
+      if (lead) decos.push(hide.range(line.from, line.from + lead));
     }
   };
 
@@ -439,7 +489,7 @@ function build(view: EditorView, opts: LivePreviewOptions): DecorationSet {
       const start = from + m.index;
       const end = start + m[0].length;
       if (inCode(start, end) || spanActive(start, end)) continue;
-      decos.push(Decoration.replace({ widget: new TextWidget(m[1], "material-symbols-outlined mi-inline") }).range(start, end));
+      decos.push(Decoration.replace({ widget: new TextWidget(m[1] ?? m[2], "material-symbols-outlined mi-inline") }).range(start, end));
     }
 
     EMOJI_RE.lastIndex = 0;
@@ -603,7 +653,8 @@ class BlockWidget extends WidgetType {
 
 // ------------------------------------------------------------------ editable tables
 // Tables stay rendered while you edit them: every cell is editable in place and edits are
-// written back to the markdown. Double-clicking the header row shows the raw markdown.
+// written back to the markdown. Rows and columns are added, moved, aligned and deleted from the
+// right-click menu, which also offers "Edit as markdown" (the only way to see the raw table).
 
 /** Line range of the table block containing `pos` (contiguous non-blank lines with a pipe). */
 function tableBounds(state: EditorState, pos: number): { from: number; to: number } {
@@ -705,13 +756,13 @@ class TableWidget extends WidgetType {
       if (focusNext) this.build(el, view, focusNext);
       view.dispatch({ changes: { from, to: from + old.length, insert: text }, userEvent: "input.table" });
     };
-    const focusCell = (r: number, c: number, caret: "end" | "start" = "end") => {
+    const focusCell = (r: number, c: number, caret: "end" | "start" | "all" = "end") => {
       const cell = cellAt(r, c);
       if (!cell) return;
       cell.focus();
       const range = document.createRange();
       range.selectNodeContents(cell);
-      range.collapse(caret === "start");
+      if (caret !== "all") range.collapse(caret === "start");
       const sel = window.getSelection();
       sel?.removeAllRanges();
       sel?.addRange(range);
@@ -747,7 +798,7 @@ class TableWidget extends WidgetType {
         }
       });
       cell.addEventListener("focus", () => {
-        const raw = r < 0 ? st.model.header[c] : st.model.rows[r]?.[c] ?? "";
+        const raw = editableCell(r < 0 ? st.model.header[c] : st.model.rows[r]?.[c] ?? "");
         if (cell.textContent !== raw || cell.childElementCount) {
           cell.textContent = raw;
           focusCell(r, c);
@@ -790,7 +841,24 @@ class TableWidget extends WidgetType {
           if (nc < 0) (nc = cols - 1), nr--;
           if (nr < -1) return;
           if (nr > last) return commit(addRow(st.model), { r: nr, c: nc });
-          return focusCell(nr, nc);
+          return focusCell(nr, nc, "all");
+        }
+        if (mod && e.key.toLowerCase() === "a") {
+          // Select the cell's text only (not the whole note).
+          e.preventDefault();
+          e.stopPropagation();
+          const range = document.createRange();
+          range.selectNodeContents(cell);
+          const sel = window.getSelection();
+          sel?.removeAllRanges();
+          sel?.addRange(range);
+          return;
+        }
+        if (e.key === "Enter" && e.shiftKey) {
+          // Line break inside the cell (saved as <br>).
+          e.preventDefault();
+          document.execCommand("insertText", false, "\n");
+          return;
         }
         if (e.key === "Enter") {
           e.preventDefault();
@@ -827,14 +895,6 @@ class TableWidget extends WidgetType {
     const thead = document.createElement("thead");
     const hr = document.createElement("tr");
     m.header.forEach((h, c) => hr.append(makeCell("th", -1, c, h)));
-    hr.title = "Double-click to edit the table as markdown";
-    hr.addEventListener("dblclick", (e) => {
-      e.preventDefault();
-      const from = view.posAtDOM(el);
-      (document.activeElement as HTMLElement | null)?.blur();
-      view.focus();
-      view.dispatch({ effects: revealTable.of(from), selection: { anchor: from } });
-    });
     thead.append(hr);
     const tbody = document.createElement("tbody");
     m.rows.forEach((row, r) => {
@@ -861,6 +921,60 @@ class TableWidget extends WidgetType {
     });
     wrap.append(table, addC, addR);
     el.append(wrap);
+
+    // Right-click: row / column / table actions (Obsidian style).
+    table.addEventListener("contextmenu", (e) => {
+      const t = (e.target as HTMLElement).closest<HTMLElement>("[data-r]");
+      if (!t) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const r = Number(t.dataset.r);
+      const c = Number(t.dataset.c);
+      const cur = st.model;
+      const cols = cur.header.length;
+      const header = r < 0;
+      const align = (a: Align) => () => commit(setAlign(st.model, c, a), { r, c });
+      opts.menu(e, [
+        { label: "Insert row above", icon: "add_row_above", disabled: header, action: () => commit(addRow(st.model, r), { r, c }) },
+        { label: "Insert row below", icon: "add_row_below", action: () => commit(addRow(st.model, r + 1), { r: r + 1, c }) },
+        { label: "Move row up", icon: "arrow_upward", disabled: header || r === 0, action: () => commit(moveRow(st.model, r, r - 1), { r: r - 1, c }) },
+        { label: "Move row down", icon: "arrow_downward", disabled: header || r >= cur.rows.length - 1, action: () => commit(moveRow(st.model, r, r + 1), { r: r + 1, c }) },
+        { label: "Delete row", icon: "delete", danger: true, disabled: header, action: () => commit(deleteRow(st.model, r), { r: Math.min(r, st.model.rows.length - 2), c }) },
+        { separator: true },
+        { label: "Insert column left", icon: "add_column_left", action: () => commit(addColumn(st.model, c), { r, c }) },
+        { label: "Insert column right", icon: "add_column_right", action: () => commit(addColumn(st.model, c + 1), { r, c: c + 1 }) },
+        { label: "Move column left", icon: "arrow_back", disabled: c === 0, action: () => commit(moveColumn(st.model, c, c - 1), { r, c: c - 1 }) },
+        { label: "Move column right", icon: "arrow_forward", disabled: c >= cols - 1, action: () => commit(moveColumn(st.model, c, c + 1), { r, c: c + 1 }) },
+        { label: "Delete column", icon: "delete", danger: true, disabled: cols <= 1, action: () => commit(deleteColumn(st.model, c), { r, c: Math.min(c, cols - 2) }) },
+        { separator: true },
+        { label: "Align left", icon: "format_align_left", action: align("left") },
+        { label: "Align center", icon: "format_align_center", action: align("center") },
+        { label: "Align right", icon: "format_align_right", action: align("right") },
+        { separator: true },
+        {
+          label: "Edit as markdown",
+          icon: "code",
+          action: () => {
+            const from = view.posAtDOM(el);
+            (document.activeElement as HTMLElement | null)?.blur();
+            view.focus();
+            view.dispatch({ effects: revealTable.of(from), selection: { anchor: from } });
+          },
+        },
+        { label: "Copy as markdown", icon: "content_copy", action: () => navigator.clipboard.writeText(st.source).catch(() => undefined) },
+        {
+          label: "Delete table",
+          icon: "delete_forever",
+          danger: true,
+          action: () => {
+            const from = view.posAtDOM(el);
+            const to = Math.min(view.state.doc.length, from + st.source.length + 1);
+            view.focus();
+            view.dispatch({ changes: { from, to }, selection: { anchor: from }, userEvent: "delete" });
+          },
+        },
+      ]);
+    });
     if (focus) {
       const r = Math.min(focus.r, st.model.rows.length - 1);
       const c = Math.min(focus.c, st.model.header.length - 1);

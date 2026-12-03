@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { CalEvent } from "../lib/calTypes";
 import { DAY_MS, type Span, fmt, isLong, layoutDay, overlapsDay, sameDay, startOfDay } from "./dates";
 import { type EventDraft, newDraftAt } from "./dialogs";
+import { calColor } from "./store";
 
 export interface ViewProps {
   days: Date[];
@@ -23,7 +24,7 @@ function Chip({ s, day, onOpen }: { s: Span; day: Date; onOpen: ViewProps["onOpe
   return (
     <button
       className={`cal-chip${long ? " long" : ""}${long && !startsHere ? " cont-left" : ""}${long && !endsHere ? " cont-right" : ""}`}
-      style={{ "--ev": s.ev.color } as React.CSSProperties}
+      style={{ "--ev": calColor(s.ev.color) } as React.CSSProperties}
       title={s.ev.title}
       onClick={(e) => {
         e.stopPropagation();
@@ -145,7 +146,7 @@ export function TimeGridView({ days, spans, onOpen, onCreate, onPickDay }: ViewP
                     <button
                       key={s.ev.id}
                       className={`cal-tg-event${h < 36 ? " short" : ""}`}
-                      style={{ top, height: h, left: `calc(${(col / n) * 100}% + 2px)`, width: `calc(${100 / n}% - 4px)`, "--ev": s.ev.color } as React.CSSProperties}
+                      style={{ top, height: h, left: `calc(${(col / n) * 100}% + 2px)`, width: `calc(${100 / n}% - 4px)`, "--ev": calColor(s.ev.color) } as React.CSSProperties}
                       title={s.ev.title}
                       onClick={(e) => {
                         e.stopPropagation();
@@ -189,7 +190,7 @@ export function AgendaView({ days, spans, onOpen, onPickDay }: ViewProps) {
           <div className="cal-agenda-items">
             {items.map((s) => (
               <button key={s.ev.id} className="cal-agenda-item" onClick={(e) => onOpen(s.ev, { x: e.clientX + 8, y: e.clientY + 8 })}>
-                <span className="event-dot" style={{ background: s.ev.color }} />
+                <span className="event-dot" style={{ background: calColor(s.ev.color) }} />
                 <span className="cal-agenda-time">
                   {isLong(s) ? "All day" : `${fmt.time(s.start)} – ${fmt.time(s.end)}`}
                 </span>

@@ -10,6 +10,7 @@ import { Sidebar } from "./components/Sidebar";
 import { subscribeEvents } from "./lib/api";
 import { bridge, isElectron, isMac } from "./lib/bridge";
 import { emitFilesChanged } from "./lib/events";
+import { syncAppIcon } from "./lib/appIcon";
 import { applyAppearance } from "./lib/theme";
 import { renderDefaults } from "./markdown/render";
 import { reportError, useApp, useWorkspace } from "./store";
@@ -19,10 +20,17 @@ import { RepoView } from "./repos/RepoView";
 import { useRepos } from "./repos/store";
 import { CalendarPage, CalendarsHome } from "./calendars/CalendarsPage";
 import { BoardPage, BoardsHome } from "./boards/BoardsPage";
+import { EchoPage, EchoesHome } from "./echoes/EchoesPage";
+import { useEchoes } from "./echoes/store";
+import { WorkflowPage, WorkflowsHome } from "./workflows/WorkflowsPage";
+import { useWorkflows } from "./workflows/store";
+import type { WfRun } from "./lib/workflowTypes";
 import { SOURCE_CHANGED, useBoards } from "./boards/store";
 import { useCalendars } from "./calendars/store";
 import { TerminalPanel } from "./terminal/TerminalPanel";
 import { SyncConflictDialog } from "./vaultSync";
+import { PdfExportDialog } from "./export/pdfExport";
+import { VaultReposDialog } from "./views/VaultRepos";
 import { openTerminalHere, useTerminals } from "./terminal/store";
 
 const params = new URLSearchParams(location.search);
@@ -44,6 +52,7 @@ function useTheme() {
     // macOS desktop window uses an inset title bar: content must avoid the traffic-light buttons.
     document.documentElement.toggleAttribute("data-traffic-lights", isElectron && isMac);
     applyAppearance(settings, dark);
+    syncAppIcon();
     renderDefaults.strictLineBreaks = settings.strictLineBreaks;
     renderDefaults.properties = settings.propertiesInDocument;
     document.documentElement.toggleAttribute("data-active-line", settings.highlightActiveLine);
@@ -125,6 +134,8 @@ export function App() {
     useRepos.getState().load().catch(() => undefined);
     useCalendars.getState().load().catch(() => undefined);
     useBoards.getState().load().catch(() => undefined);
+    useEchoes.getState().load().catch(() => undefined);
+    useWorkflows.getState().load().catch(() => undefined);
     useTerminals.getState().refresh().catch(() => undefined);
     Promise.all([app.loadSettings(), app.loadVaults()])
       .then(() => {
@@ -156,6 +167,18 @@ export function App() {
       if (ev.type === "calendars.changed") {
         useCalendars.getState().load().catch(() => undefined);
         useCalendars.getState().bump();
+        return;
+      }
+      if (ev.type === "workflows.changed") {
+        useWorkflows.getState().load().catch(() => undefined);
+        return;
+      }
+      if (ev.type === "workflow.run" && ev.run) {
+        useWorkflows.getState().setRun(ev.run as WfRun);
+        return;
+      }
+      if (ev.type === "echoes.changed") {
+        useEchoes.getState().load().catch(() => undefined);
         return;
       }
       if (ev.type === "boards.changed") {
@@ -239,6 +262,10 @@ export function App() {
         {route.module === "repos" && <ReposHome />}
         {route.module === "calendars" && <CalendarsHome />}
         {route.module === "boards" && <BoardsHome />}
+        {route.module === "echoes" && <EchoesHome />}
+        {route.module === "echo" && <EchoPage echoId={route.echoId} />}
+        {route.module === "workflows" && <WorkflowsHome />}
+        {route.module === "workflow" && <WorkflowPage workflowId={route.workflowId} />}
         {route.module === "board" && <BoardPage key={route.boardId} boardId={route.boardId} />}
         {route.module === "calendar" && <CalendarPage key={route.calendarId} calendarId={route.calendarId} />}
         {route.module === "repo" && <RepoView repoId={route.repoId} page={route.page ?? "files"} arg={route.arg} />}
@@ -251,6 +278,8 @@ export function App() {
       <ContextMenu />
       <IconPickerHost />
       <SyncConflictDialog />
+      <PdfExportDialog />
+      <VaultReposDialog />
       <Toasts />
     </div>
   );
