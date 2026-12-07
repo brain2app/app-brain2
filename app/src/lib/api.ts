@@ -17,7 +17,7 @@ import type {
 } from "./repoTypes";
 import type { BoardInfo, BoardTemplate, GhBoard, GhProjectRef, VaultKanban } from "./boardTypes";
 import type { EchoCliInfo, EchoInfo, EchoModelOptions, EchoRunResult } from "./echoTypes";
-import type { WfEdge, WfNode, WfRun, Workflow } from "./workflowTypes";
+import type { WfEdge, WfNode, WfRun, Workflow, WfMonitorDay } from "./workflowTypes";
 import type { Account, CalEvent, Calendar, CalendarSource, Connectors, DetectedProvider, EventInput, OAuthFlow, OAuthStatus, RemoteCalendar } from "./calTypes";
 
 export class ApiError extends Error {
@@ -222,12 +222,16 @@ export const workflowApi = {
   duplicate: (id: string) => request<Workflow>("POST", `${w(id)}/duplicate`),
   run: (id: string, trigger_id?: string, input = "") => request<WfRun>("POST", `${w(id)}/run`, { trigger_id, input }),
   runs: (id: string) => request<WfRun[]>("GET", `${w(id)}/runs`),
+  /** One local day (YYYY-MM-DD): runs that happened and runs planned. */
+  monitor: (day: string) => request<WfMonitorDay>("GET", `/api/workflows/monitor?day=${encodeURIComponent(day)}`),
 };
 
 const e = (id: string) => `/api/echoes/${encodeURIComponent(id)}`;
 
-type EchoBody = Partial<Pick<EchoInfo, "name" | "kind" | "model" | "effort" | "base_url" | "cli" | "icon" | "purpose" | "personality" | "guidelines" | "sort_order">> & {
+type EchoBody = Partial<Pick<EchoInfo, "name" | "kind" | "model" | "effort" | "base_url" | "cli" | "icon" | "purpose" | "personality" | "guidelines" | "sort_order" | "files">> & {
   api_key?: string;
+  /** "" = back to the home folder. */
+  cwd?: string;
 };
 
 export const echoApi = {

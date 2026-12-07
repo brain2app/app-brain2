@@ -49,3 +49,33 @@ export interface Workflow {
   updated_at: string;
   last_run?: WfRun | null;
 }
+
+/** A finished (or running) run, as the monitor lists it. */
+export interface WfRunSummary {
+  id: string;
+  workflow_id: string;
+  workflow: string;
+  trigger: string;
+  status: WfRun["status"];
+  started_at: string;
+  finished_at: string | null;
+  steps: number;
+  error: string | null;
+}
+
+export interface WfPlanned {
+  workflow_id: string;
+  workflow: string;
+  node_id: string;
+  at: string;
+  label: string;
+  repeat?: { minutes: number; count: number };
+}
+
+export interface WfMonitorDay {
+  day: string;
+  today: string;
+  runs: WfRunSummary[];
+  planned: WfPlanned[];
+  listening: { workflow_id: string; workflow: string; node_id: string; label: string }[];
+}

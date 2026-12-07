@@ -72,7 +72,7 @@ export function ModelPicker({ families, value, onChange, custom, id }: {
   );
 }
 
-const EFFORT_LABEL: Record<string, string> = { minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max" };
+const EFFORT_LABEL: Record<string, string> = { minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max", ultra: "Ultra" };
 
 /** Thinking / reasoning effort, when the tool has one. Empty = the tool's default. */
 export function EffortPicker({ efforts, value, onChange, id }: { efforts: string[]; value: string | null | undefined; onChange: (e: string | null) => void; id?: string }) {

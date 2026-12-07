@@ -218,6 +218,10 @@ class EchoBody(BaseModel):
     guidelines: str | None = None
     api_key: str | None = None
     sort_order: int | None = None
+    #: Boxes linked to a file: {"purpose" | "personality" | "guidelines": path}.
+    files: dict[str, str] | None = None
+    #: Folder terminal agents run in ("" = the user's home folder).
+    cwd: str | None = None
 
 
 class WorkflowBody(BaseModel):
@@ -908,6 +912,10 @@ def create_app(
     @app.get("/api/workflows", dependencies=[api])
     def list_workflows():
         return workflows.list()
+
+    @app.get("/api/workflows/monitor", dependencies=[api])
+    def workflows_monitor(day: str):
+        return workflows.monitor(day)
 
     @app.post("/api/workflows", dependencies=[api], status_code=201)
     def create_workflow(body: WorkflowBody):

@@ -105,3 +105,31 @@ def test_versions_and_effort(env):
     assert cmd.endswith("--model claude-opus-4-8 --effort max")
     codex = svc.cli_command({"cli": "codex", "model": "default", "effort": "high"}, "/p", "/s", "posix")
     assert "-c model_reasoning_effort=high" in codex
+
+
+def test_prompt_files_and_folder(env, tmp_path):
+    guide = tmp_path / "guide.md"
+    guide.write_text("Always cite sources")
+    e = env.post("/api/echoes", json={"name": "Coder", "kind": "terminal", "cli": "claude",
+                                      "guidelines": "typed text", "files": {"guidelines": str(guide)}, "cwd": str(tmp_path)}).json()
+    assert e["files"] == {"guidelines": str(guide)} and e["cwd"] == str(tmp_path)
+    assert e["file_text"] == {"guidelines": "Always cite sources"}
+    echo = env.app.state.echoes.get(e["id"])
+    assert "Always cite sources" in E.system_prompt(echo) and "typed text" not in E.system_prompt(echo)
+    guide.write_text("Changed")  # read fresh every time
+    assert "Changed" in E.system_prompt(echo)
+    # missing files / folders are refused; clearing works
+    assert env.patch(f"/api/echoes/{e['id']}", json={"files": {"purpose": str(tmp_path / "nope.md")}}).status_code == 400
+    assert env.patch(f"/api/echoes/{e['id']}", json={"cwd": str(tmp_path / "nope")}).status_code == 400
+    cleared = env.patch(f"/api/echoes/{e['id']}", json={"files": {}, "cwd": ""}).json()
+    assert cleared["files"] == {} and cleared["cwd"] is None and cleared["guidelines"] == "typed text"
+
+
+def test_codex_models_from_its_cache(tmp_path, monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    assert E.codex_families() == []
+    (tmp_path / "models_cache.json").write_text(json.dumps({"models": [
+        {"slug": "b-model", "display_name": "B", "visibility": "list", "priority": 2},
+        {"slug": "hidden", "visibility": "hide", "priority": 0},
+        {"slug": "a-model", "display_name": "A", "visibility": "list", "priority": 1}]}))
+    assert E.codex_families() == [{"family": "Models", "versions": [{"id": "a-model", "label": "A"}, {"id": "b-model", "label": "B"}]}]

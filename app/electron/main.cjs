@@ -100,7 +100,10 @@ function createWindow(query = {}) {
     minWidth: 720,
     minHeight: 480,
     title: "BRAIN2",
-    backgroundColor: "#1e1e1e",
+    // See-through window: the app paints itself opaque, except the terminal (its opacity setting).
+    // Windows only supports transparency on frameless windows, so it gets a blurred acrylic backdrop.
+    backgroundColor: "#00000000",
+    ...(isWin ? { backgroundMaterial: "acrylic" } : { transparent: true }),
     ...(!isMac && fs.existsSync(ICON_PNG) ? { icon: ICON_PNG } : {}),
     titleBarStyle: isMac ? "hiddenInset" : "default",
     trafficLightPosition: { x: 14, y: 14 },
@@ -273,6 +276,15 @@ ipcMain.on("brain2:set-icon", (_e, dataUrl) => {
 ipcMain.handle("brain2:pick-folder", async (event) => {
   const win = BrowserWindow.fromWebContents(event.sender);
   const r = await dialog.showOpenDialog(win, { properties: ["openDirectory", "createDirectory"] });
+  return r.canceled ? null : r.filePaths[0];
+});
+ipcMain.handle("brain2:pick-file", async (event, opts) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  const r = await dialog.showOpenDialog(win, {
+    properties: ["openFile"],
+    ...(opts && opts.defaultPath ? { defaultPath: opts.defaultPath } : {}),
+    ...(opts && opts.filters ? { filters: opts.filters } : {}),
+  });
   return r.canceled ? null : r.filePaths[0];
 });
 ipcMain.handle("brain2:open-window", (_e, query) => {

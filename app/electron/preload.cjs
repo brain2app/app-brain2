@@ -6,6 +6,7 @@ const config = ipcRenderer.sendSync("brain2:config");
 contextBridge.exposeInMainWorld("brain2", {
   config,
   pickFolder: () => ipcRenderer.invoke("brain2:pick-folder"),
+  pickFile: (opts) => ipcRenderer.invoke("brain2:pick-file", opts),
   openWindow: (query) => ipcRenderer.invoke("brain2:open-window", query),
   reveal: (fullPath) => ipcRenderer.invoke("brain2:reveal", fullPath),
   openPath: (fullPath) => ipcRenderer.invoke("brain2:open-path", fullPath),

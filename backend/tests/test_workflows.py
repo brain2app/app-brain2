@@ -122,3 +122,28 @@ def test_schedules(env):
 
 def test_render():
     assert W.render("Hi {{ input }} on {{date}} {{nope}}", {"input": "x", "date": "d"}) == "Hi x on d {{nope}}"
+
+
+def test_monitor_past_runs_and_planned(env):
+    wf = env.post("/api/workflows", json={"name": "Daily", "nodes": [
+        {"id": "t1", "type": "trigger.manual", "x": 0, "y": 0},
+        {"id": "t2", "type": "trigger.schedule", "data": {"every": "daily", "time": "23:59"}},
+        {"id": "t3", "type": "trigger.schedule", "data": {"every": "minutes", "minutes": 30}},
+        {"id": "t4", "type": "trigger.vault", "data": {"vault_id": env.vault["id"]}}]}).json()
+    env.patch(f"/api/workflows/{wf['id']}", json={"enabled": True})
+    run = env.wf.start(wf["id"], wait=True)
+    assert run["status"] == "done"
+    today = datetime.now().astimezone().strftime("%Y-%m-%d")
+    m = env.get("/api/workflows/monitor", params={"day": today}).json()
+    assert m["today"] == today
+    assert [r["id"] for r in m["runs"]] == [run["id"]] and m["runs"][0]["workflow"] == "Daily"
+    # the finished run was written to the day's history file once
+    hist = (env.wf.root / "history" / f"{today}.jsonl").read_text().splitlines()
+    assert len(hist) == 1
+    labels = [p["label"] for p in m["planned"]]
+    assert "Every 30 min" in labels
+    assert [x["label"] for x in m["listening"]] == ["When a note changes"]
+    # a past day has no plans; a bad day is rejected
+    past = env.get("/api/workflows/monitor", params={"day": "2020-01-01"}).json()
+    assert past["runs"] == [] and past["planned"] == [] and past["listening"] == []
+    assert env.get("/api/workflows/monitor", params={"day": "nope"}).status_code == 400

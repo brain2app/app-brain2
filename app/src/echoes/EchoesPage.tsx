@@ -7,7 +7,7 @@ import { Modal } from "../components/Modal";
 import { Spinner } from "../components/Spinner";
 import { echoApi } from "../lib/api";
 import { bridge } from "../lib/bridge";
-import type { EchoCli, EchoCliInfo, EchoInfo, EchoKind, EchoModelOptions } from "../lib/echoTypes";
+import type { EchoCli, EchoCliInfo, EchoInfo, EchoKind, EchoModelOptions, EchoText } from "../lib/echoTypes";
 import { renderMarkdown } from "../markdown/render";
 import { LinkResolver } from "../lib/links";
 import { type MenuItem, confirmDialog, promptDialog, reportError, useApp } from "../store";
@@ -363,6 +363,22 @@ export function EchoPage({ echoId }: { echoId: string }) {
 
 type Draft = Pick<EchoInfo, "name" | "purpose" | "personality" | "guidelines" | "model" | "effort">;
 
+/** Pick a file (desktop: the OS dialog; browser: type a path). */
+async function pickPromptFile(current?: string): Promise<string | null> {
+  if (bridge.pickFile && window.brain2?.pickFile) {
+    return bridge.pickFile({
+      defaultPath: current,
+      filters: [{ name: "Text and markdown", extensions: ["md", "markdown", "txt", "mdx", "json", "yaml", "yml", "toml"] }, { name: "All files", extensions: ["*"] }],
+    });
+  }
+  return promptDialog("File path", { value: current ?? "", okLabel: "Use file" });
+}
+
+async function pickRunFolder(current?: string | null): Promise<string | null> {
+  if (window.brain2) return bridge.pickFolder();
+  return promptDialog("Folder path", { value: current ?? "", okLabel: "Use folder" });
+}
+
 function EchoEditor({ echo }: { echo: EchoInfo }) {
   const navigate = useApp((s) => s.navigate);
   const [draft, setDraft] = useState<Draft>({ name: echo.name, purpose: echo.purpose, personality: echo.personality, guidelines: echo.guidelines, model: echo.model, effort: echo.effort ?? null });
@@ -408,6 +424,31 @@ function EchoEditor({ echo }: { echo: EchoInfo }) {
       if (d.name.trim()) echoApi.update(echo.id, { ...d, name: d.name.trim(), effort: d.effort ?? "" }).then(() => useEchoes.getState().load()).catch(reportError);
     }
   }, [echo.id]);
+
+  // Linking a file / choosing a folder saves right away (the server checks the path exists).
+  const setLinks = async (patch: { files?: Partial<Record<EchoText, string>>; cwd?: string }) => {
+    try {
+      await save();
+      await echoApi.update(echo.id, patch);
+      await useEchoes.getState().load();
+    } catch (e) {
+      reportError(e);
+    }
+  };
+  const linkFile = async (key: EchoText) => {
+    const path = await pickPromptFile(echo.files?.[key]);
+    if (path) await setLinks({ files: { ...(echo.files ?? {}), [key]: path } });
+  };
+  const unlinkFile = async (key: EchoText) => {
+    const files = { ...(echo.files ?? {}) };
+    delete files[key];
+    await setLinks({ files });
+  };
+  const textField = (key: EchoText, label: string, hint: string) => (
+    <EchoTextField label={label} hint={hint} docKey={`${echo.id}:${key}`} value={draft[key]} onChange={(t) => change({ [key]: t })}
+      file={echo.files?.[key]} fileText={echo.file_text?.[key]} fileError={echo.file_error?.[key]}
+      onLink={() => linkFile(key)} onUnlink={() => unlinkFile(key)} />
+  );
 
   const menu: MenuItem[] = [
     { label: "Copy", icon: "content_copy", action: () => copyEcho(echo, true) },
@@ -462,12 +503,35 @@ function EchoEditor({ echo }: { echo: EchoInfo }) {
           <input id="echo-name-edit" className="input" maxLength={NAME_MAX} value={draft.name} onChange={(e) => change({ name: e.target.value })} />
           {!draft.name.trim() && <p className="danger-text small">The agent needs a name.</p>}
 
-          <EchoTextField label="Purpose / description" hint="Why this agent exists and what it should do" docKey={`${echo.id}:purpose`}
-            value={draft.purpose} onChange={(t) => change({ purpose: t })} />
-          <EchoTextField label="Personality" hint="How it talks and behaves" docKey={`${echo.id}:personality`}
-            value={draft.personality} onChange={(t) => change({ personality: t })} />
-          <EchoTextField label="Guidelines" hint="Rules it must follow" docKey={`${echo.id}:guidelines`}
-            value={draft.guidelines} onChange={(t) => change({ guidelines: t })} />
+          {textField("purpose", "Purpose / description", "Why this agent exists and what it should do")}
+          {textField("personality", "Personality", "How it talks and behaves")}
+          {textField("guidelines", "Guidelines", "Rules it must follow")}
+
+          {echo.kind === "terminal" && (
+            <div className="echo-field">
+              <span className="field-label">
+                Run folder <span className="muted tiny">where the agent works · pick a folder it has permission to use</span>
+              </span>
+              <div className="echo-folder">
+                <Icon name="folder" size={18} />
+                <span className={`echo-folder-path${echo.cwd ? "" : " muted"}`} title={echo.cwd ?? undefined}>
+                  {echo.cwd ?? "Your home folder (default)"}
+                </span>
+                <button className="btn btn-small" onClick={async () => {
+                  const p = await pickRunFolder(echo.cwd);
+                  if (p) await setLinks({ cwd: p });
+                }}>
+                  <Icon name="folder_open" size={16} /> Choose…
+                </button>
+                {echo.cwd && (
+                  <button className="btn btn-small" title="Use your home folder" onClick={() => setLinks({ cwd: "" })}>
+                    Reset
+                  </button>
+                )}
+              </div>
+              <span className="muted tiny">A workflow step that sets its own folder runs there instead.</span>
+            </div>
+          )}
 
           <TryEcho echo={echo} beforeRun={save} />
         </div>
@@ -476,13 +540,52 @@ function EchoEditor({ echo }: { echo: EchoInfo }) {
   );
 }
 
-function EchoTextField({ label, hint, docKey, value, onChange }: { label: string; hint: string; docKey: string; value: string; onChange: (t: string) => void }) {
+function EchoTextField({ label, hint, docKey, value, onChange, file, fileText, fileError, onLink, onUnlink }: {
+  label: string;
+  hint: string;
+  docKey: string;
+  value: string;
+  onChange: (t: string) => void;
+  /** A linked file replaces the typed text: the box shows the file (read-only), loaded at every run. */
+  file?: string;
+  fileText?: string;
+  fileError?: string;
+  onLink: () => void;
+  onUnlink: () => void;
+}) {
   return (
     <div className="echo-field">
-      <span className="field-label">
-        {label} <span className="muted tiny">optional · {hint}</span>
+      <span className="field-label echo-field-head">
+        <span>
+          {label} <span className="muted tiny">optional · {hint}</span>
+        </span>
+        <span className="spacer" />
+        <button className="btn btn-small" title={file ? "Link a different file" : "Use a file as this prompt (loaded every time the agent runs)"} onClick={onLink}>
+          <Icon name="attach_file" size={15} /> {file ? "Change file…" : "Use a file…"}
+        </button>
       </span>
-      <MarkdownBlock docKey={docKey} value={value} onChange={onChange} placeholder={hint} />
+      {file ? (
+        <div className="echo-file">
+          <div className="echo-file-bar">
+            <Icon name="description" size={16} />
+            <span className="echo-file-path" title={file}><bdi>{file}</bdi></span>
+            <span className="muted tiny">read-only · loaded at every run</span>
+            <button className="icon-button" title="Reveal in file manager" onClick={() => bridge.reveal(file)}>
+              <Icon name="folder_open" size={16} />
+            </button>
+            <button className="icon-button" title="Stop using the file (go back to the typed text)" onClick={onUnlink}>
+              <Icon name="link_off" size={16} />
+            </button>
+          </div>
+          {fileError ? (
+            <p className="danger-text small echo-file-body">{fileError}</p>
+          ) : (
+            <div className="markdown-rendered echo-file-body" dangerouslySetInnerHTML={{ __html: renderMarkdown(fileText || "*(empty file)*", { resolver: NO_LINKS, path: "" }).html }} />
+          )}
+        </div>
+      ) : (
+        <MarkdownBlock docKey={docKey} value={value} onChange={onChange} placeholder={hint} />
+      )}
     </div>
   );
 }

@@ -68,7 +68,7 @@ CLIS: dict[str, dict[str, Any]] = {
                "install": "https://claude.com/claude-code"},
     "codex": {"name": "Codex", "program": "codex",
               "families": [{"family": "Default", "versions": [_v("default", "Codex's choice")]}],
-              "efforts": ["minimal", "low", "medium", "high"],
+              "efforts": ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"],
               "install": "https://developers.openai.com/codex/cli"},
     "opencode": {"name": "OpenCode", "program": "opencode",
                  "families": [{"family": "Default", "versions": [_v("default", "OpenCode's choice")]}],
@@ -101,12 +101,46 @@ def clean_base_url(url: str) -> str:
     return url
 
 
+#: A prompt file larger than this is cut (it goes into every run's context).
+FILE_MAX = 400_000
+
+
+def read_prompt_file(path: str) -> str:
+    """The text of a prompt file the user linked to a box (read fresh at every run)."""
+    p = Path(path).expanduser()
+    try:
+        with p.open("r", encoding="utf-8", errors="replace") as f:
+            return f.read(FILE_MAX)
+    except OSError as e:
+        raise EchoError(f"Could not read the prompt file {p}: {e.strerror or e}") from e
+
+
+def prompt_text(echo: dict[str, Any], key: str) -> str:
+    """A box's text: its linked file when one is set, else what was typed in the box."""
+    path = (echo.get("files") or {}).get(key)
+    return read_prompt_file(path) if path else (echo.get(key) or "")
+
+
+def codex_families() -> list[dict[str, Any]]:
+    """The models Codex itself offers, from the list it caches (``$CODEX_HOME/models_cache.json``),
+    newest first, as Codex's own picker shows them."""
+    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    try:
+        data = json.loads((home / "models_cache.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    items = data.get("models") if isinstance(data, dict) else data
+    models = [m for m in items or [] if isinstance(m, dict) and m.get("slug") and m.get("visibility", "list") == "list"]
+    models.sort(key=lambda m: m.get("priority", 999))
+    return [{"family": "Models", "versions": [_v(m["slug"], m.get("display_name") or m["slug"]) for m in models]}] if models else []
+
+
 def system_prompt(echo: dict[str, Any], extra: str | None = None) -> str:
     """The agent's standing instructions: who it is, why it exists, how it behaves."""
     parts = [f"You are {echo['name']}, an agent (an \"echo\") in BRAIN2, the user's personal assistant harness."]
     titles = {"purpose": "Purpose", "personality": "Personality", "guidelines": "Guidelines"}
     for key in TEXTS:
-        text = (echo.get(key) or "").strip()
+        text = prompt_text(echo, key).strip()
         if text:
             parts.append(f"## {titles[key]}\n\n{text}")
     if extra and extra.strip():
@@ -138,12 +172,22 @@ class EchoService:
         for key in TEXTS:
             f = d / f"{key}.md"
             meta[key] = f.read_text(encoding="utf-8") if f.is_file() else ""
+        # Boxes linked to a file show the file's current text (read-only in the app).
+        file_text: dict[str, str] = {}
+        file_error: dict[str, str] = {}
+        for key, path in (meta.get("files") or {}).items():
+            try:
+                file_text[key] = read_prompt_file(path)
+            except EchoError as e:
+                file_error[key] = str(e)
+        meta["file_text"] = file_text
+        meta["file_error"] = file_error
         meta["has_key"] = bool(self.secrets.get(self._key_name(meta["id"])))
         return meta
 
     def _write(self, d: Path, echo: dict[str, Any]) -> None:
         d.mkdir(parents=True, exist_ok=True)
-        meta = {k: v for k, v in echo.items() if k not in TEXTS and k not in ("has_key", "api_key")}
+        meta = {k: v for k, v in echo.items() if k not in TEXTS and k not in ("has_key", "api_key", "file_text", "file_error")}
         _atomic(d / "echo.json", json.dumps(meta, indent=2, ensure_ascii=False) + "\n")
         for key in TEXTS:
             _atomic(d / f"{key}.md", echo.get(key) or "")
@@ -189,9 +233,27 @@ class EchoService:
         if effort and effort not in allowed:
             raise EchoError(f"Effort must be one of: {', '.join(allowed) or 'none for this tool'}")
         echo["effort"] = effort or None
+        files = echo.get("files") or {}
+        if not isinstance(files, dict):
+            raise EchoError("files must map a box (purpose, personality, guidelines) to a file path")
+        clean: dict[str, str] = {}
+        for key, path in files.items():
+            if key not in TEXTS:
+                raise EchoError(f"Unknown box: {key}")
+            path = (path or "").strip()
+            if not path:
+                continue
+            if not Path(path).expanduser().is_file():
+                raise EchoError(f"No such file: {path}")
+            clean[key] = str(Path(path).expanduser())
+        echo["files"] = clean
+        cwd = (echo.get("cwd") or "").strip()
+        if cwd and not Path(cwd).expanduser().is_dir():
+            raise EchoError(f"No such folder: {cwd}")
+        echo["cwd"] = str(Path(cwd).expanduser()) if cwd else None
 
     def create(self, data: dict[str, Any]) -> dict[str, Any]:
-        echo = {k: data.get(k) for k in ("name", "kind", "model", "effort", "base_url", "cli", "icon", *TEXTS) if data.get(k) is not None}
+        echo = {k: data.get(k) for k in ("name", "kind", "model", "effort", "base_url", "cli", "icon", "files", "cwd", *TEXTS) if data.get(k) is not None}
         self._check(echo)
         with self._lock:
             echo["id"] = uuid.uuid4().hex[:12]
@@ -207,7 +269,7 @@ class EchoService:
         with self._lock:
             d = self._dir(echo_id)
             echo = self._read(d)
-            for k in ("name", "kind", "model", "effort", "base_url", "cli", "icon", "sort_order", *TEXTS):
+            for k in ("name", "kind", "model", "effort", "base_url", "cli", "icon", "sort_order", "files", "cwd", *TEXTS):
                 if k in data and data[k] is not None:
                     echo[k] = data[k]
             self._check(echo)
@@ -220,7 +282,7 @@ class EchoService:
 
     def copy(self, echo_id: str) -> dict[str, Any]:
         src = self.get(echo_id)
-        data = {k: v for k, v in src.items() if k not in ("id", "created_at", "updated_at", "has_key", "sort_order")}
+        data = {k: v for k, v in src.items() if k not in ("id", "created_at", "updated_at", "has_key", "sort_order", "file_text", "file_error")}
         data["name"] = f"{src['name']} copy"[:NAME_MAX]
         key = self.secrets.get(self._key_name(echo_id))
         if key:
@@ -319,6 +381,8 @@ class EchoService:
                     provider, _, model = ln.partition("/")
                     by_provider.setdefault(provider, []).append(_v(ln, model))
             families += [{"family": p, "versions": v} for p, v in sorted(by_provider.items())]
+        if cli == "codex":
+            families += codex_families()
         return families
 
     def cli_models(self, cli: str) -> list[str]:
@@ -369,9 +433,12 @@ class EchoService:
             return {"kind": "api", "output": self._chat(echo, prompt, extra)}
         if not which(CLIS[echo["cli"]]["program"]):
             raise EchoError(f"{CLIS[echo['cli']]['name']} is not installed. Install it from {CLIS[echo['cli']]['install']}")
+        # Where the agent works: the caller's folder (a workflow step), else the agent's own folder,
+        # else the user's home folder.
+        cwd = cwd or echo.get("cwd") or str(Path.home())
+        system = system_prompt(echo, extra)  # before the terminal opens: a missing prompt file fails early
         term = self.terms.create(cwd=cwd, title=echo["name"], key=f"echo:{echo_id}")
         work = Path(tempfile.mkdtemp(prefix="brain2-echo-"))
-        system = system_prompt(echo, extra)
         task = prompt if echo["cli"] == "claude" else f"{system}\n\n---\n\n{prompt}"
         (work / "prompt.md").write_text(task, encoding="utf-8")
         (work / "system.md").write_text(system, encoding="utf-8")

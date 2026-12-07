@@ -16,9 +16,9 @@ import { SCHEMES, type TerminalLook, imageToDataUrl, lookOf, panelBackground, xt
 
 const SECTIONS: { id: string; label: string; icon: string; group: string }[] = [
   { id: "general", label: "Appearance", icon: "palette", group: "System settings" },
+  { id: "terminal", label: "Terminal", icon: "terminal", group: "System settings" },
   { id: "editor", label: "Editor", icon: "edit_note", group: "System settings" },
   { id: "files", label: "Files & links", icon: "folder", group: "System settings" },
-  { id: "terminal", label: "Terminal", icon: "terminal", group: "System settings" },
   { id: "vaults", label: "Vault settings", icon: "inventory_2", group: "System settings" },
   { id: "about", label: "About", icon: "info", group: "System settings" },
   { id: "connectors", label: "Account connectors", icon: "hub", group: "Options" },

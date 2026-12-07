@@ -46,3 +46,12 @@
 .echo-model .model-picker .select { max-width: 180px; }
 .effort-select { max-width: 150px; }
 .echo-model .effort-select { max-width: 140px; }
+
+/* Prompt boxes linked to a file, and the run folder */
+.echo-field-head { display: flex; align-items: center; gap: 8px; }
+.echo-file { border: 1px solid var(--border); border-radius: var(--radius-m, 8px); overflow: hidden; }
+.echo-file-bar { display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 10px; background: var(--bg-secondary); border-bottom: 1px solid var(--border); }
+.echo-file-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: 12px; direction: rtl; text-align: left; }
+.echo-file-body { padding: 10px 14px; max-height: 280px; overflow: auto; margin: 0; opacity: 0.85; }
+.echo-folder { display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 10px; border: 1px solid var(--border); border-radius: var(--radius-m, 8px); max-width: 720px; }
+.echo-folder-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: 12px; }

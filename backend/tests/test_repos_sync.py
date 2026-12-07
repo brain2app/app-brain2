@@ -1,6 +1,5 @@
 """Terminal jobs, the repos module and vault git sync, against throwaway local repositories."""
 
-import os
 import subprocess
 from pathlib import Path
 

@@ -1,8 +1,11 @@
 /* ========================================================================== base */
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; margin: 0; }
+/* The window itself is transparent; the app paints its own panels so only the terminal (at its
+   opacity setting) shows what is behind the window. Anything outside the main layout stays opaque. */
+#root:not(:has(> .app)) { background: var(--bg-primary); }
 body {
-  background: var(--bg-primary);
+  background: transparent;
   color: var(--text-normal);
   font-family: var(--font-interface);
   font-size: 14px;
@@ -76,7 +79,7 @@ kbd {
 
 /* ========================================================================== layout */
 .app { display: flex; height: 100%; }
-.main { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--bg-primary); }
+.main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 
 .sidebar {
   width: var(--left-width, 268px); flex-shrink: 0; background: var(--bg-secondary);

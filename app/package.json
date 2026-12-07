@@ -1,7 +1,7 @@
 {
   "name": "brain2",
   "productName": "BRAIN2",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "BRAIN2 — Personal Assistant Harness",
   "private": true,
   "main": "electron/main.cjs",
@@ -110,16 +110,12 @@
       "icon": "../res/brain2-icon.icns",
       "category": "public.app-category.productivity",
       "target": [
-        "dmg",
         "zip"
       ],
       "hardenedRuntime": true,
       "entitlements": "build/entitlements.mac.plist",
       "entitlementsInherit": "build/entitlements.mac.plist",
       "notarize": false
-    },
-    "dmg": {
-      "title": "BRAIN2 ${version}"
     },
     "win": {
       "icon": "../res/brain2-icon.ico",
@@ -138,8 +134,7 @@
       "icon": "build/icons",
       "category": "Office",
       "target": [
-        "AppImage",
-        "tar.gz"
+        "AppImage"
       ],
       "synopsis": "Personal Assistant Harness — vaults, repos, calendars"
     }

@@ -1,0 +1,42 @@
+# Checks every pull request and push to develop / main: backend tests, UI typecheck, UI tests and build.
+# Releases are separate: see release.yml (triggered by a version tag on main).
+name: CI
+
+on:
+  pull_request:
+    branches: [develop, main]
+  push:
+    branches: [develop, main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Tests and build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - name: Backend tests
+        working-directory: backend
+        run: |
+          python -m pip install -e '.[dev]'
+          python -m pytest -q
+      - name: UI typecheck, tests and build
+        working-directory: app
+        run: |
+          npm ci
+          npm test
+          npm run build

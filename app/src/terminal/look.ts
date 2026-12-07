@@ -105,6 +105,16 @@ export function xtermTheme(look: TerminalLook, accent: string): ITheme {
   };
 }
 
+/** The terminal's text color (scheme or override): used for the header text. */
+export function foregroundOf(look: TerminalLook): string {
+  return look.foreground || (SCHEMES[look.scheme] ?? SCHEMES.brain2).foreground;
+}
+
+/** The background color at the chosen opacity (no image): used for the tab bar. */
+export function headerBackground(look: TerminalLook): string {
+  return hexToRgba(solidBackground(look), look.opacity);
+}
+
 /** Panel background layers: the color at `opacity` over the image (or the app behind it). */
 export function panelBackground(look: TerminalLook): CSSProperties {
   const color = hexToRgba(solidBackground(look), look.opacity);

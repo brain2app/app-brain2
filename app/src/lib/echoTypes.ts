@@ -1,5 +1,6 @@
 export type EchoKind = "api" | "terminal";
 export type EchoCli = "claude" | "codex" | "opencode";
+export type EchoText = "purpose" | "personality" | "guidelines";
 
 export interface EchoInfo {
   id: string;
@@ -14,6 +15,13 @@ export interface EchoInfo {
   purpose: string;
   personality: string;
   guidelines: string;
+  /** Boxes linked to a file (read at every run instead of the typed text). */
+  files?: Partial<Record<EchoText, string>>;
+  /** The linked files' current text, and read errors. */
+  file_text?: Partial<Record<EchoText, string>>;
+  file_error?: Partial<Record<EchoText, string>>;
+  /** Folder terminal agents run in; null = the user's home folder. */
+  cwd?: string | null;
   has_key: boolean;
   sort_order: number;
   created_at: string;

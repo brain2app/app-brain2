@@ -8,6 +8,11 @@ A workflow is a JSON file in ``<home>/internal-workflows/<id>.json``::
 Triggers start a run; every other node receives the previous node's output as ``{{input}}`` and
 passes its own output on along its outgoing edges. A workflow can have as many triggers as the user
 wants. Runs are kept (last 50) in ``<id>.runs.json`` and streamed to the UI as ``workflow.run``.
+Every finished run also leaves a one-line summary in ``history/<YYYY-MM-DD>.jsonl`` (the local day
+it started), which the monitor reads to show any past day.
+
+Triggers fire only while BRAIN2 runs: a scheduler thread checks schedules and calendar events every
+20 s, and vault/repo triggers react to the app's own change events.
 
 Trigger types   trigger.manual · trigger.schedule · trigger.vault · trigger.repo · trigger.calendar
 Step types      agent · vault.write · repo.command · filter
@@ -243,6 +248,121 @@ class WorkflowService:
         run["status"] = "error" if failed else ("stopped" if queue else "done")
         run["finished_at"] = now_iso()
         self._store_run(run)
+        self._record_history(wf, run)
+
+    # ------------------------------------------------------------ history + monitor
+    def _history_file(self, day: str) -> Path:
+        return self.root / "history" / f"{day}.jsonl"
+
+    @staticmethod
+    def _local(iso: str) -> datetime:
+        return datetime.fromisoformat(iso).astimezone()
+
+    def _summary(self, wf_name: str, run: dict[str, Any]) -> dict[str, Any]:
+        err = next((st.get("error") for st in run.get("steps", []) if st.get("error")), None)
+        return {"id": run["id"], "workflow_id": run["workflow_id"], "workflow": wf_name, "trigger": run.get("trigger"),
+                "status": run["status"], "started_at": run["started_at"], "finished_at": run.get("finished_at"),
+                "steps": max(0, len(run.get("steps", [])) - 1), "error": err}
+
+    def _record_history(self, wf: dict[str, Any], run: dict[str, Any]) -> None:
+        try:
+            f = self._history_file(self._local(run["started_at"]).strftime("%Y-%m-%d"))
+            f.parent.mkdir(parents=True, exist_ok=True)
+            with self._runs_lock, f.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(self._summary(wf["name"], run), ensure_ascii=False) + "\n")
+        except (OSError, ValueError):
+            pass  # the monitor is a convenience; the run itself is stored
+
+    def monitor(self, day: str) -> dict[str, Any]:
+        """One local day: the runs that happened (or are running) and what is planned to run.
+        Vault and repo triggers can't be predicted: they're listed as "listening"."""
+        try:
+            d0 = datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=self.clock().tzinfo)
+        except ValueError as e:
+            raise WorkflowError("day must be YYYY-MM-DD") from e
+        d1 = d0 + timedelta(days=1)
+        now = self.clock()
+        wfs = self.list()
+        names = {w["id"]: w["name"] for w in wfs}
+        runs: dict[str, dict[str, Any]] = {}
+        try:
+            for ln in self._history_file(day).read_text(encoding="utf-8").splitlines():
+                try:
+                    r = json.loads(ln)
+                    runs[r["id"]] = r
+                except (ValueError, KeyError):
+                    continue
+        except OSError:
+            pass
+        # Runs still going (or from before the history existed) come from the per-workflow run lists.
+        for w in wfs:
+            for r in self.runs(w["id"]):
+                try:
+                    started = self._local(r["started_at"])
+                except (KeyError, ValueError):
+                    continue
+                if d0 <= started < d1 and (r["id"] not in runs or r["status"] == "running"):
+                    runs[r["id"]] = self._summary(w["name"], r)
+        for r in runs.values():
+            r["workflow"] = names.get(r["workflow_id"], r.get("workflow"))
+        planned: list[dict[str, Any]] = []
+        listening: list[dict[str, Any]] = []
+        if d1 > now:
+            start = max(d0, now)
+            for w in wfs:
+                if not w.get("enabled"):
+                    continue
+                for n in w["nodes"]:
+                    nd = n.get("data") or {}
+                    base = {"workflow_id": w["id"], "workflow": w["name"], "node_id": n["id"]}
+                    if n["type"] == "trigger.schedule":
+                        every = nd.get("every") or "daily"
+                        if every == "minutes":
+                            minutes = max(1, int(nd.get("minutes") or 60))
+                            k = self._fired.get(f"{w['id']}:{n['id']}:sched")
+                            nxt = (k + timedelta(minutes=minutes)) if isinstance(k, datetime) else start + timedelta(minutes=minutes)
+                            while nxt < start:
+                                nxt += timedelta(minutes=minutes)
+                            if nxt < d1:
+                                count = int((d1 - nxt).total_seconds() // (minutes * 60)) + 1
+                                planned.append({**base, "at": nxt.isoformat(), "label": f"Every {minutes} min",
+                                                "repeat": {"minutes": minutes, "count": count}})
+                            continue
+                        hh, _, mm = (nd.get("time") or "09:00").partition(":")
+                        try:
+                            at = d0.replace(hour=int(hh), minute=int(mm or 0))
+                        except ValueError:
+                            continue
+                        if every == "weekdays" and at.weekday() >= 5:
+                            continue
+                        if at >= now:
+                            planned.append({**base, "at": at.isoformat(), "label": f"Daily at {at:%H:%M}"
+                                            if every == "daily" else f"Weekdays at {at:%H:%M}"})
+                    elif n["type"] == "trigger.calendar" and self.calendars:
+                        lead = max(0, int(nd.get("minutes_before") or 10))
+                        try:
+                            events = self.calendars.events((start + timedelta(minutes=lead)).astimezone(timezone.utc).isoformat(),
+                                                           (d1 + timedelta(minutes=lead)).astimezone(timezone.utc).isoformat(),
+                                                           [nd["calendar_id"]] if nd.get("calendar_id") else None)
+                        except Exception:  # noqa: BLE001 - calendars may be syncing
+                            events = []
+                        for ev in events:
+                            ev_start = str(ev.get("start") or "")
+                            if len(ev_start) <= 10:
+                                continue  # all-day events don't trigger
+                            try:
+                                at = datetime.fromisoformat(ev_start.replace("Z", "+00:00")).astimezone() - timedelta(minutes=lead)
+                            except ValueError:
+                                continue
+                            if start <= at < d1:
+                                planned.append({**base, "at": at.isoformat(),
+                                                "label": f"{lead} min before “{ev.get('title') or 'event'}”"})
+                    elif n["type"] in ("trigger.vault", "trigger.repo"):
+                        listening.append({**base, "label": "When a note changes" if n["type"] == "trigger.vault" else "When the repo changes"})
+        planned.sort(key=lambda p: p["at"])
+        return {"day": day, "today": now.strftime("%Y-%m-%d"),
+                "runs": sorted(runs.values(), key=lambda r: r["started_at"], reverse=True),
+                "planned": planned, "listening": listening}
 
     @staticmethod
     def _step(node: dict, data: str, output: str, status: str) -> dict[str, Any]:

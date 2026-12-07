@@ -37,7 +37,7 @@ then `cd app && npm install && npm start`.
 |---|---|---|
 | Desktop (local) | `make start` | Electron starts the Python backend on a random local port with a random token. |
 | Server | `make serve` / `brain2 serve --host 0.0.0.0 --port 8765` | Serves API **and** web UI. Open the printed `…/?token=…` URL. |
-| Terminal (Linux & co.) | `brain2 serve` + a browser | AppImage / signed builds come later. |
+| Terminal (Linux & co.) | `brain2 serve` + a browser | Or the AppImage from the releases. |
 | MCP | `brain2 mcp` | stdio MCP server for agents (Claude Code, Codex, …). |
 
 Data lives in `~/Brain2` (override with `BRAIN2_HOME` or `--home`):
@@ -120,25 +120,28 @@ events over WebSocket (`/api/events`), and as MCP tools (`list_vaults`, `read_fi
 
 ## Releases and installers
 
+Flow: `feature/*` → PR into `develop` → PR into `main` → version tag on `main`.
+Every PR and push to `develop` / `main` runs the checks in `.github/workflows/ci.yml`.
 Pushing a version tag on `main` builds and publishes every platform as a GitHub Release
 (`.github/workflows/release.yml`):
 
 ```bash
 git checkout main && git pull
-git tag v1.0.0 && git push origin v1.0.0
+git tag v0.1.1 && git push origin v0.1.1
 ```
 
-| Platform | Files | Notes |
+| Platform | File | Notes |
 | --- | --- | --- |
-| macOS (Apple silicon + Intel) | `.dmg`, `.zip` | Python is bundled: nothing else to install. |
+| macOS (Apple silicon + Intel) | `BRAIN2.app` (in a `.zip`) | Python is bundled: nothing else to install. Unzip and drag to Applications. |
 | Windows | `.exe` installer | Same: Python bundled. |
-| Linux | `.AppImage`, `.tar.gz` | Same. |
-| Android | `.apk`, `.aab` | Connects to a BRAIN2 server you run (`brain2 serve --host 0.0.0.0`). |
+| Linux | `.AppImage` | Same. `chmod +x` and run. |
+
+Android isn't part of the release; build it locally (below).
 
 - **Test builds without releasing:** GitHub → Actions → *Release* → *Run workflow*. The installers
   are attached to the run.
 - **Tags must be on `main`:** the workflow refuses a tag that isn't, and stamps the tag's version into
-  the desktop app, the backend and Android.
+  the desktop app and the backend.
 - **Signing:** builds work unsigned. Without signing secrets, macOS asks users to right-click →
   *Open* the first time and Windows shows SmartScreen. Add the secrets listed at the top of the
   workflow to sign and notarize.
@@ -155,7 +158,7 @@ git tag v1.0.0 && git push origin v1.0.0
 ```
 backend/   Python: FastAPI API, SQLite index, vault service, file watcher, MCP server, tests
 app/       Electron main/preload + React/Vite renderer (CodeMirror 6 editor)
-spike-*/   Design spikes (repo organization, resources)
+docs/      Design notes
 ```
 
 ## License

@@ -1,6 +1,7 @@
 // Workflow module: a visual canvas (n8n-like) that connects triggers, echoes, vaults and repos.
 import {
   Background,
+  BackgroundVariant,
   type Connection,
   Controls,
   type Edge,
@@ -30,7 +31,13 @@ import type { WfNode, WfNodeType, WfRun, WfStep, Workflow } from "../lib/workflo
 import { useRepos } from "../repos/store";
 import { type MenuItem, confirmDialog, promptDialog, reportError, useApp } from "../store";
 import { CATALOG, KIND, type Names, isTrigger, summary } from "./catalog";
+import { WorkflowMonitor } from "./Monitor";
 import { useWorkflows } from "./store";
+
+const pref = (k: string) => localStorage.getItem(`brain2.workflow.${k}`) === "1";
+const setPref = (k: string, on: boolean) => localStorage.setItem(`brain2.workflow.${k}`, on ? "1" : "0");
+/** Grid / snap step, in canvas pixels. */
+const GRID = 20;
 
 const ago = (iso?: string | null) => {
   if (!iso) return "";
@@ -114,6 +121,8 @@ function workflowMenu(wf: Workflow, onDeleted?: () => void): MenuItem[] {
 // ---------------------------------------------------------------------------- list
 export function WorkflowsHome() {
   const { workflows, loaded, live } = useWorkflows();
+  const [tab, setTab] = useState<"workflows" | "monitor">(() => (localStorage.getItem("brain2.workflow.tab") === "monitor" ? "monitor" : "workflows"));
+  const pick = (t: "workflows" | "monitor") => (setTab(t), localStorage.setItem("brain2.workflow.tab", t));
   const navigate = useApp((s) => s.navigate);
   const showMenu = useApp((s) => s.showMenu);
   useEffect(() => {
@@ -140,11 +149,20 @@ export function WorkflowsHome() {
         <div className="page-inner">
           <div className="page-head">
             <h1 className="page-title">Workflow</h1>
+            <div className="segmented wf-home-tabs">
+              <button className={tab === "workflows" ? "active" : ""} onClick={() => pick("workflows")}>
+                <Icon name="conversion_path" size={16} /> Workflows
+              </button>
+              <button className={tab === "monitor" ? "active" : ""} onClick={() => pick("monitor")}>
+                <Icon name="monitor_heart" size={16} /> Monitor
+              </button>
+            </div>
+            <span className="spacer" />
             <button className="btn btn-primary" onClick={newWorkflow}>
               <Icon name="add" size={18} /> Add new
             </button>
           </div>
-          <div className="card-grid">
+          {tab === "monitor" ? <WorkflowMonitor /> : <div className="card-grid">
             {workflows.map((wf) => {
               const run = live[wf.id] ?? wf.last_run;
               const triggers = wf.nodes.filter((n) => isTrigger(n.type)).length;
@@ -170,7 +188,7 @@ export function WorkflowsHome() {
                 </div>
               );
             })}
-          </div>
+          </div>}
         </div>
       ) : (
         <div className="hero">
@@ -226,6 +244,7 @@ type FlowNode = Node<{ wtype: WfNodeType; config: Record<string, unknown> }, "wf
 
 const toFlow = (n: WfNode): FlowNode => ({ id: n.id, type: "wf", position: { x: n.x, y: n.y }, data: { wtype: n.type, config: n.data ?? {} } });
 const fromFlow = (n: FlowNode): WfNode => ({ id: n.id, type: n.data.wtype, x: Math.round(n.position.x), y: Math.round(n.position.y), data: n.data.config });
+const toGrid = (p: { x: number; y: number }) => ({ x: Math.round(p.x / GRID) * GRID, y: Math.round(p.y / GRID) * GRID });
 const newId = () => Math.random().toString(36).slice(2, 10);
 
 const CanvasCtx = createContext<{ names: Names; steps: Record<string, WfStep> }>({ names: null as unknown as Names, steps: {} });
@@ -271,6 +290,10 @@ function Editor({ initial }: { initial: Workflow }) {
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
   const [panel, setPanel] = useState<"node" | "runs">("node");
+  const [grid, setGrid] = useState(() => pref("grid"));
+  const [snap, setSnap] = useState(() => pref("snap"));
+  const snapRef = useRef(snap);
+  snapRef.current = snap;
   const [saveState, setSaveState] = useState<"saved" | "dirty" | "saving">("saved");
   const live = useWorkflows((s) => s.live[initial.id]);
   const wrap = useRef<HTMLDivElement>(null);
@@ -351,6 +374,7 @@ function Editor({ initial }: { initial: Workflow }) {
       const r = wrap.current!.getBoundingClientRect();
       position = flow.screenToFlowPosition({ x: r.left + r.width / 2 - 120, y: r.top + r.height / 2 - 40 });
     }
+    if (snapRef.current) position = toGrid(position);
     const node: FlowNode = { id: newId(), type: "wf", position, data: { wtype: type, config: { ...kind.defaults } }, selected: true };
     setNodes((ns) => [...ns.map((n) => ({ ...n, selected: false })), node]);
     if (after && !isTrigger(type)) setEdges((es) => [...es, { id: `e${newId()}`, source: after.id, target: node.id }]);
@@ -406,6 +430,24 @@ function Editor({ initial }: { initial: Workflow }) {
           <span className={`toggle small${enabled ? " on" : ""}`}><span /></span>
           {enabled ? "Active" : "Off"}
         </button>
+        <button className="switch-row" title="Show grid lines on the canvas" role="switch" aria-checked={grid}
+          onClick={() => (setGrid(!grid), setPref("grid", !grid))}>
+          <span className={`toggle small${grid ? " on" : ""}`}><span /></span>
+          Grid
+        </button>
+        <button className="switch-row" title={`Snap nodes to a ${GRID}px grid while moving them`} role="switch" aria-checked={snap}
+          onClick={() => {
+            setSnap(!snap);
+            setPref("snap", !snap);
+            // Turning snap on lines up the nodes already on the canvas.
+            if (!snap && latest.current.nodes.some((n) => n.position.x % GRID || n.position.y % GRID)) {
+              setNodes((ns) => ns.map((n) => ({ ...n, position: toGrid(n.position) })));
+              dirty();
+            }
+          }}>
+          <span className={`toggle small${snap ? " on" : ""}`}><span /></span>
+          Snap
+        </button>
         <button className={`btn btn-small${panel === "runs" ? " active" : ""}`} onClick={() => setPanel(panel === "runs" ? "node" : "runs")}>
           <Icon name="history" size={16} /> Runs
         </button>
@@ -451,8 +493,17 @@ function Editor({ initial }: { initial: Workflow }) {
               colorMode={document.documentElement.dataset.theme === "light" ? "light" : "dark"}
               defaultEdgeOptions={{ type: "smoothstep", animated: live?.status === "running" }}
               proOptions={{ hideAttribution: true }}
+              snapToGrid={snap}
+              snapGrid={[GRID, GRID]}
             >
-              <Background gap={20} size={1.2} />
+              {grid ? (
+                <>
+                  <Background id="minor" variant={BackgroundVariant.Lines} gap={GRID} lineWidth={0.5} className="wf-grid-minor" />
+                  <Background id="major" variant={BackgroundVariant.Lines} gap={GRID * 5} lineWidth={1} className="wf-grid-major" />
+                </>
+              ) : (
+                <Background gap={GRID} size={1.2} />
+              )}
               <Controls showInteractive={false} />
               {nodes.length > 6 && <MiniMap pannable zoomable className="wf-minimap" style={{ width: 160, height: 100 }} />}
             </ReactFlow>

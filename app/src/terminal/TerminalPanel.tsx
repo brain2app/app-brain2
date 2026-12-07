@@ -5,7 +5,7 @@ import { modKey } from "../lib/bridge";
 import type { TerminalInfo } from "../lib/repoTypes";
 import { promptDialog, reportError, useApp } from "../store";
 import { getSession, restyleSessions } from "./sessions";
-import { lookOf, panelBackground, solidBackground } from "./look";
+import { foregroundOf, headerBackground, lookOf, panelBackground, solidBackground } from "./look";
 import { contextFolder, useTerminals } from "./store";
 
 function TerminalView({ id, focus }: { id: string; focus: boolean }) {
@@ -89,9 +89,11 @@ export function TerminalPanel() {
       className={`terminal-panel${maximized ? " maximized" : ""}${dragging ? " dragging" : ""}`}
       style={{
         ...(maximized ? {} : { height }),
-        // The body paints the terminal color (with its opacity); behind it is the app background.
-        background: "var(--bg-primary)",
+        // Header and body paint the terminal color at its opacity; behind them the window is
+        // see-through, so lower opacity shows what is behind the app.
         ["--terminal-solid" as string]: solidBackground(lookOf(settings.terminal)),
+        ["--terminal-fg" as string]: foregroundOf(lookOf(settings.terminal)),
+        ["--terminal-header-bg" as string]: headerBackground(lookOf(settings.terminal)),
       }}
     >
       <div className="terminal-resizer" onPointerDown={startDrag} onDoubleClick={() => t.setHeight(260)} />
