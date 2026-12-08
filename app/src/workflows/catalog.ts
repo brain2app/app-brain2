@@ -4,6 +4,7 @@
 import type { NodeCategory, WfNode, WfNodeType } from "../lib/workflowTypes";
 import { alwaysSummary } from "./always";
 import { CALENDAR_DEFAULTS, calendarSummary } from "./calevent";
+import { CASE_DEFAULTS, caseSummary } from "./cases";
 import { IF_DEFAULTS, ifSummary } from "./conditions";
 import { scheduleSummary } from "./cron";
 import { fileSummary } from "./filewatch";
@@ -60,6 +61,7 @@ export const CATALOG: NodeKind[] = [
   { type: "trigger.vault", label: "Note changed", icon: "inventory_2", group: "when", order: 900, legacy: true, hint: "When notes change in a vault folder", defaults: { folder: "", pattern: "*.md" } },
   // OPERATORS
   { type: "op.if", label: "IF", icon: "call_split", group: "operator", order: slot("operator", "IF"), hint: "Test a condition", defaults: IF_DEFAULTS },
+  { type: "op.case", label: "CASE", icon: "alt_route", group: "operator", order: slot("operator", "CASE"), hint: "Test multiple conditions", defaults: CASE_DEFAULTS },
   { type: "filter", label: "Only if…", icon: "filter_alt", group: "operator", order: 900, legacy: true, hint: "Continue only when the input contains a text", defaults: { contains: "", negate: false } },
   // DO
   { type: "vault.write", label: "Write a doc", icon: "edit_note", group: "do", order: slot("do", "Write a doc"), hint: "Append to or replace a note in a vault", defaults: { path: "Workflow output {{date}}.md", mode: "append", content: "{{input}}" } },
@@ -162,6 +164,8 @@ export function summary(n: WfNode, names: Names): string {
       return names.repo(d.repo_id as string) ? `${names.repo(d.repo_id as string)}: ${d.command || ""}` : "Pick a repo";
     case "op.if":
       return ifSummary(n.data as Record<string, unknown>);
+    case "op.case":
+      return caseSummary(n.data as Record<string, unknown>);
     case "filter":
       return d.contains ? `${d.negate ? "Unless" : "If"} input contains “${d.contains}”` : "If the input isn't empty";
     default:

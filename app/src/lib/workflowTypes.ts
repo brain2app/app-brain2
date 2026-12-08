@@ -4,7 +4,7 @@ export type NodeCategory = "when" | "operator" | "do";
 /** WHEN node types (they start a run; nothing connects into them). trigger.vault is legacy. */
 export type TriggerType = "trigger.manual" | "trigger.schedule" | "trigger.always" | "trigger.file" | "trigger.vault" | "trigger.repo" | "trigger.calendar";
 /** OPERATOR node types. filter is legacy (superseded by op.if = IF). */
-export type OperatorType = "op.if" | "filter";
+export type OperatorType = "op.if" | "op.case" | "filter";
 /** DO node types (stored type strings never change: agent = Ask an echo, vault.write = Write a doc, repo.command = Run in terminal). */
 export type DoType = "agent" | "vault.write" | "repo.command";
 export type WfNodeType = TriggerType | OperatorType | DoType;
@@ -34,6 +34,8 @@ export interface WfStep {
   error?: string;
   /** The exit the step left from, for nodes with several exits. */
   exit?: string;
+  /** CASE: the matched case label(s), empty when none matched. */
+  case?: string;
   started_at: string;
   finished_at: string | null;
 }
@@ -288,4 +290,18 @@ export interface ConditionPreview {
   error: string | null;
   match?: "all" | "any";
   conditions: { left: string; op: string; right: string; result: boolean | null; error?: string; missing?: string[] }[];
+}
+
+/** The same endpoint for a CASE node: every case evaluated, the matched labels and the overall result. */
+export interface CasePreview extends Omit<ConditionPreview, "match"> {
+  match?: "all" | "any" | "first";
+  cases?: (Omit<ConditionPreview, "run_id" | "run_started_at" | "input" | "match"> & {
+    label: string;
+    mode: "all" | "any";
+    /** Not reached: an earlier case already matched ("first"). */
+    skipped?: boolean;
+  })[];
+  matched?: string[];
+  /** What {{node.<id>.case}} would be. */
+  case?: string;
 }

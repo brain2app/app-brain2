@@ -35,6 +35,7 @@ import { WorkflowMonitor } from "./Monitor";
 import { AlwaysEditor } from "./AlwaysEditor";
 import { CalendarEventEditor } from "./CalendarEventEditor";
 import { FileWatchEditor } from "./FileWatchEditor";
+import { CaseEditor } from "./CaseEditor";
 import { ConditionEditor } from "./ConditionEditor";
 import { convertFilter } from "./conditions";
 import { RepoWatchEditor } from "./RepoWatchEditor";
@@ -774,6 +775,7 @@ function Inspector({ node, step, onChange, onRemove, onRun, workflowId, enabled,
           </Field>
         </>
       )}
+      {node.data.wtype === "op.case" && <CaseEditor nodeId={node.id} workflowId={workflowId} data={d} onChange={onChange} nodes={nodes} edges={edges} />}
       {node.data.wtype === "op.if" && <ConditionEditor nodeId={node.id} workflowId={workflowId} data={d} onChange={onChange} nodes={nodes} edges={edges} />}
       {node.data.wtype === "filter" && (
         <>
@@ -802,6 +804,7 @@ function Inspector({ node, step, onChange, onRemove, onRun, workflowId, enabled,
                 <span className={`wf-exit-label wf-exit-inline wf-exit-${step.exit.replace(/[^\w-]/g, "")}`}>{exitLabel(step.exit)}</span>
               </>
             )}
+            {step.case ? ` · case “${step.case}”` : null}
           </span>
           {step.error && <pre className="danger-text small">{step.error}</pre>}
           {step.output && <pre className="wf-pre">{step.output}</pre>}
@@ -856,6 +859,7 @@ function RunsPanel({ workflowId, nodes }: { workflowId: string; nodes: FlowNode[
                       </span>
                     </>
                   )}
+                  {s.case ? <span className="muted tiny"> · case “{s.case}”</span> : null}
                   {s.error && <pre className="danger-text small">{s.error}</pre>}
                   {s.output && <pre className="wf-pre">{s.output}</pre>}
                 </li>

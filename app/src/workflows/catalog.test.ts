@@ -40,7 +40,7 @@ describe("node registry", () => {
   it("shows the implemented nodes in the palette", () => {
     expect(labels("when")).toEqual(["Run manually", "On Schedule", "Always on", "File changed", "Repo changed", "Calendar event", "Message"]);
     expect(labels("do")).toEqual(["Write a doc", "Ask an echo", "Run in terminal"]);
-    expect(labels("operator")).toEqual(["IF"]);
+    expect(labels("operator")).toEqual(["IF", "CASE"]);
   });
 
   it("keeps Message as a disabled coming-soon placeholder", () => {
@@ -97,6 +97,10 @@ describe("node registry", () => {
     expect(summary({ id: "i", type: "op.if", x: 0, y: 0, data: { conditions: [{ left: "{{input}}", op: "contains", right: "x" }] } }, names)).toBe("If input contains “x”");
     expect(summary({ id: "i", type: "op.if", x: 0, y: 0, data: { match: "any", conditions: [{ op: "is_empty" }, { op: "gt", right: "3" }] } }, names)).toBe("If any of 2 conditions");
     expect(summary({ id: "i", type: "op.if", x: 0, y: 0, data: {} }, names)).toBe("Add a condition");
+    // CASE: how cases are picked and their labels.
+    expect(summary({ id: "c", type: "op.case", x: 0, y: 0, data: { match: "first", cases: [{ label: "A", conditions: [] }, { label: "B", conditions: [] }] } }, names))
+      .toBe("First of 2: A · B");
+    expect(summary({ id: "c", type: "op.case", x: 0, y: 0, data: {} }, names)).toBe("Add a case");
     expect(summary({ id: "r", type: "trigger.repo", x: 0, y: 0, data: {} }, names)).toBe("Pick a repo");
     expect(summary({ id: "r", type: "trigger.repo", x: 0, y: 0, data: { repo_id: "r1" } }, { ...names, repo: (id) => (id === "r1" ? "app" : undefined) }))
       .toBe("app · current branch · every 1 min");

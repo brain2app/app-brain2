@@ -7,6 +7,7 @@ import { Icon } from "../components/Icon";
 import { workflowApi } from "../lib/api";
 import type { ConditionPreview } from "../lib/workflowTypes";
 import { type MenuItem, useApp } from "../store";
+import { caseRef } from "./cases";
 import { kindOf, nodeTitle } from "./catalog";
 import {
   type CondOp, type Condition, type MatchMode, MAX_CONDITIONS, OPS, conditionsOf, insertAt, matchOf, newCondition, nodeRef, opInfo,
@@ -94,21 +95,25 @@ function ValueInput({ value, onChange, refs, placeholder, label, mono }: {
   );
 }
 
-function ResultChip({ value }: { value: boolean | null | undefined }) {
+export function ResultChip({ value }: { value: boolean | null | undefined }) {
   if (value === null || value === undefined) return <span className="wf-exit-label wf-exit-inline is-idle">?</span>;
   return <span className={`wf-exit-label wf-exit-inline is-taken wf-exit-${value ? "true" : "false"}`}>{value ? "TRUE" : "FALSE"}</span>;
 }
 
 const clip = (s: string, n = 80) => (s.length > n ? `${s.slice(0, n)}…` : s);
-const shown = (s: string) => (s === "" ? "(empty)" : `“${clip(s.replace(/\s+/g, " "))}”`);
+export const shown = (s: string) => (s === "" ? "(empty)" : `“${clip(s.replace(/\s+/g, " "))}”`);
 
-export function ConditionEditor({ nodeId, workflowId, data, onChange, nodes, edges }: {
+export function ConditionEditor({ nodeId, workflowId, data, onChange, nodes, edges, embedded, evaluated, label = "Conditions" }: {
   nodeId: string;
   workflowId?: string;
   data: Data;
   onChange: (patch: Data) => void;
   nodes: FlowNode[];
   edges: Edge[];
+  /** Inside another editor (a CASE's case): no preview of its own, no help text; ``evaluated`` gives the results. */
+  embedded?: boolean;
+  evaluated?: Pick<ConditionPreview, "conditions"> | null;
+  label?: string;
 }) {
   const conds = conditionsOf(data);
   const match = matchOf(data);
@@ -124,10 +129,12 @@ export function ConditionEditor({ nodeId, workflowId, data, onChange, nodes, edg
         { label: "Input (what reaches this node)", value: "{{input}}", icon: "input" },
         { label: "Trigger payload", value: "{{trigger}}", icon: "bolt" },
       ] },
-      { section: "Earlier nodes", items: up.map((n) => {
+      { section: "Earlier nodes", items: up.flatMap((n) => {
         const title = nodeTitle({ type: n.data.wtype, data: n.data.config });
         const named = typeof n.data.config.title === "string" ? (n.data.config.title as string) : undefined;
-        return { label: title, value: nodeRef(n, named), icon: kindOf(n.data.wtype).icon };
+        const item = { label: title, value: nodeRef(n, named), icon: kindOf(n.data.wtype).icon };
+        // A CASE node also gives the label of the case that matched.
+        return n.data.wtype === "op.case" ? [item, { label: `${title}: matched case`, value: caseRef(n, named), icon: "label" }] : [item];
       }) },
       { section: "Variables", items: vars.map((v) => ({ label: v, value: `{{var.${v}}}`, icon: "variables" })) },
       { section: "Other", items: [
@@ -147,7 +154,7 @@ export function ConditionEditor({ nodeId, workflowId, data, onChange, nodes, edg
   const runKey = live ? `${live.id}:${live.status}` : "";
   const dataKey = JSON.stringify({ conds, match });
   useEffect(() => {
-    if (!workflowId) return;
+    if (!workflowId || embedded) return;
     let gone = false;
     const t = window.setTimeout(() => {
       workflowApi
@@ -160,25 +167,26 @@ export function ConditionEditor({ nodeId, workflowId, data, onChange, nodes, edg
       window.clearTimeout(t);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [workflowId, nodeId, dataKey, useTest, testInput, runKey]);
+  }, [workflowId, nodeId, dataKey, useTest, testInput, runKey, embedded]);
+  const results = embedded ? evaluated : preview;
 
   return (
     <div className="wf-cond" data-node={nodeId}>
       <div className="wf-field">
-        <span className="field-label">Conditions</span>
+        <span className="field-label">{label}</span>
         {conds.length > 1 && (
           <div className="wf-cond-match">
-            <span>Leave by TRUE when</span>
+            <span>{embedded ? "Holds when" : "Leave by TRUE when"}</span>
             <select className="select" value={match} onChange={(e) => set(conds, e.target.value as MatchMode)} aria-label="Match">
               <option value="all">all conditions are true</option>
               <option value="any">any condition is true</option>
             </select>
           </div>
         )}
-        {!conds.length && <span className="wf-field-error small"><Icon name="error" size={16} /> No condition yet: add one, an IF without a condition fails when it runs.</span>}
+        {!conds.length && <span className="wf-field-error small"><Icon name="error" size={16} /> No condition yet: add one, {embedded ? "a case" : "an IF"} without a condition fails when it runs.</span>}
         {conds.map((c, i) => {
           const info = opInfo(c.op);
-          const res = preview?.conditions[i];
+          const res = results?.conditions[i];
           return (
             <div key={i} className="wf-cond-item" data-index={i}>
               <div className="wf-cond-head">
@@ -225,13 +233,13 @@ export function ConditionEditor({ nodeId, workflowId, data, onChange, nodes, edg
         <button type="button" className="btn btn-small wf-cond-add" disabled={conds.length >= MAX_CONDITIONS} onClick={() => set([...conds, newCondition()])}>
           <Icon name="add" size={16} /> Add condition
         </button>
-        <span className="muted tiny">
+        {!embedded && <span className="muted tiny">
           Values can use {"{{input}}"}, {"{{trigger}}"}, an earlier node ({"{{node.\"Name\"}}"}) or a variable ({"{{var.NAME}}"}). The input passes on
           unchanged through the TRUE or the FALSE exit.
-        </span>
+        </span>}
       </div>
 
-      {workflowId && (
+      {workflowId && !embedded && (
         <div className="wf-cond-preview">
           <div className="wf-cond-preview-head">
             <span className="field-label">Preview</span>

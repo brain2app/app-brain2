@@ -21,7 +21,7 @@ are reported with an inferred origin (trigger label "Run now" = manual, anything
 While a run goes, a run context (``RunContext``) keeps every finished node's ``{output, exit, name}``, the run
 variables (``vars``, set by SET VARIABLE) and the trigger payload. Templates (``render``) can use ``{{input}}``,
 ``{{trigger}}``, ``{{date}}``, ``{{time}}``, ``{{workflow}}``, ``{{node.<id>}}`` / ``{{node."Node name"}}`` (optionally
-``.output`` / ``.exit`` / ``.name``), ``{{var.NAME}}`` and ``{{clock.<id>.time}}`` (``.date``, ``.datetime``);
+``.output`` / ``.exit`` / ``.name``; a CASE node also ``.case``, its matched case label), ``{{var.NAME}}`` and ``{{clock.<id>.time}}`` (``.date``, ``.datetime``);
 anything unknown is left as written.
 
 Join nodes (``JOIN_TYPES``) don't run once per arrival: they wait until every branch that could still reach them
@@ -76,7 +76,7 @@ time). Each fire has a dedupe key ``<workflow>:<node>:<event id>:<event start>``
 Every node type belongs to one category (``NODE_TYPES``), shown in the editor in this order:
 
 WHEN        trigger.manual · trigger.schedule · trigger.always · trigger.file · trigger.repo · trigger.calendar · (legacy) trigger.vault
-OPERATORS   op.if · (legacy) filter
+OPERATORS   op.if · op.case · (legacy) filter
 DO          agent · vault.write · repo.command
 
 Stored type strings never change, so older workflow files keep loading. ``RESERVED_TYPES`` lists the ids
@@ -100,6 +100,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import always as alwayslib
 from . import calevent as calevlib
+from . import cases as caselib
 from . import conditions as condlib
 from . import cron as cronlib
 from . import filewatch as filelib
@@ -120,6 +121,7 @@ NODE_TYPES: dict[str, str] = {
     "trigger.calendar": WHEN,  # Calendar event: any / one event / a date + hour, at the event's or a custom time
     "trigger.vault": WHEN,  # legacy: "Note changed", superseded by trigger.file
     "op.if": OPERATOR,  # IF: conditions (conditions.py), exits TRUE / FALSE, passes its input on unchanged
+    "op.case": OPERATOR,  # CASE: labelled condition groups (cases.py), exits TRUE / FALSE, label in {{node.<id>.case}}
     "filter": OPERATOR,  # legacy: "Only if…", superseded by op.if
     "agent": DO,  # Ask an echo
     "vault.write": DO,  # Write a doc
@@ -129,7 +131,6 @@ NODE_TYPES: dict[str, str] = {
 # Ids reserved for node kinds that are not implemented yet: still rejected by validation.
 RESERVED_TYPES: dict[str, str] = {
     "trigger.message": WHEN,
-    "op.case": OPERATOR,
     "op.aggregate": OPERATOR,
     "op.set_var": OPERATOR,
     "doc.update": DO,
@@ -177,7 +178,7 @@ MAX_RUNS = 50
 MANUAL, AUTOMATIC = "manual", "automatic"
 MANUAL_LABEL = "Run now"
 VAR_RE = re.compile(r"\{\{\s*([^{}]+?)\s*\}\}")
-NODE_REF_RE = re.compile(r'node\.(?:"([^"]+)"|([\w-]+))(?:\.(output|exit|name))?')
+NODE_REF_RE = re.compile(r'node\.(?:"([^"]+)"|([\w-]+))(?:\.(output|exit|name|case))?')
 VAR_REF_RE = re.compile(r"var\.([\w-]+)")
 CLOCK_REF_RE = re.compile(r"clock\.([\w-]+)\.(time|date|datetime)")
 TRIGGER_REF_RE = re.compile(r"trigger\.([\w-]+)")
@@ -223,9 +224,11 @@ class RunContext:
         self.inputs: list[str] = []
         self.clock = clock
 
-    def record(self, node: dict[str, Any], output: str, exit_: str = DEFAULT_EXIT) -> None:
+    def record(self, node: dict[str, Any], output: str, exit_: str = DEFAULT_EXIT,
+               extra: dict[str, str] | None = None) -> None:
+        """``extra``: more named values of the node (a CASE node's ``case``), read as ``{{node.<id>.<name>}}``."""
         self.nodes.pop(node["id"], None)  # re-insert: the latest run of a node is the last entry
-        self.nodes[node["id"]] = {"output": output, "exit": exit_, "name": node_name(node)}
+        self.nodes[node["id"]] = {**(extra or {}), "output": output, "exit": exit_, "name": node_name(node)}
 
     def node(self, ref: str, by_name: bool = False) -> dict[str, str] | None:
         if not by_name:
@@ -239,7 +242,7 @@ class RunContext:
         m = NODE_REF_RE.fullmatch(expr)
         if m:
             n = self.node(m.group(1), by_name=True) if m.group(1) is not None else self.node(m.group(2))
-            return None if n is None else n[m.group(3) or "output"]
+            return None if n is None else n.get(m.group(3) or "output")
         m = VAR_REF_RE.fullmatch(expr)
         if m:
             return self.vars.get(m.group(1))
@@ -447,6 +450,13 @@ class WorkflowService:
                     condlib.normalize(n["data"])
                 except condlib.ConditionError as e:
                     raise WorkflowError(f"{node_name(n) or 'IF'}: {e}") from None
+            elif n["type"] == "op.case":
+                if not isinstance(n.get("data"), dict):
+                    n["data"] = {}
+                try:
+                    caselib.normalize(n["data"])
+                except condlib.ConditionError as e:
+                    raise WorkflowError(f"{node_name(n) or 'CASE'}: {e}") from None
         types = {n["id"]: n["type"] for n in nodes}
         edges = []
         seen: set[tuple[str, str, str]] = set()
@@ -779,11 +789,14 @@ class WorkflowService:
             self._store_run(run)
             try:
                 result = self._run_node(wf, node, data, payload, ctx)
-                output, exit_ = result if isinstance(result, tuple) else (result, DEFAULT_EXIT)
-                step.update(status="done", output=output, finished_at=now_iso())
+                if not isinstance(result, tuple):
+                    result = (result, DEFAULT_EXIT)
+                output, exit_ = result[0], result[1]
+                extra: dict[str, str] = result[2] if len(result) > 2 else {}
+                step.update(status="done", output=output, finished_at=now_iso(), **extra)
                 if exit_ != DEFAULT_EXIT or len(exits(node["type"])) > 1:
                     step["exit"] = exit_
-                ctx.record(node, output, exit_)
+                ctx.record(node, output, exit_, extra)
                 for t in out_edges.get((node_id, exit_), []):
                     queue.append((t, output))
             except Stop as e:
@@ -940,8 +953,9 @@ class WorkflowService:
         return None
 
     def _run_node(self, wf: dict, node: dict, data: str, payload: str,
-                  ctx: RunContext | None = None) -> str | tuple[str, str]:
-        """Runs one step: returns its output (leaves from the "out" exit) or ``(output, exit)``.
+                  ctx: RunContext | None = None) -> str | tuple[str, str] | tuple[str, str, dict[str, str]]:
+        """Runs one step: returns its output (leaves from the "out" exit), ``(output, exit)`` or
+        ``(output, exit, extra)``: ``extra`` values are stored on the step and readable as ``{{node.<id>.<name>}}``.
         ``ctx`` is the run so far: earlier node outputs, variables and, for a join node, every input."""
         d = node.get("data") or {}
         vars = self._vars(wf, data, payload)
@@ -959,6 +973,12 @@ class WorkflowService:
             except condlib.ConditionError as e:
                 raise WorkflowError(f"{node_name(node) or 'IF'}: {e}") from None
             return data, ("true" if ok else "false")
+        if kind == "op.case":
+            try:
+                matched, _details = caselib.evaluate(d, lambda t: render(t, vars, ctx, missing=[]))
+            except condlib.ConditionError as e:
+                raise WorkflowError(f"{node_name(node) or 'CASE'}: {e}") from None
+            return data, ("true" if matched else "false"), {"case": caselib.label_of(matched)}
         if kind == "agent":
             if not self.echoes or not d.get("echo_id"):
                 raise WorkflowError("Pick the echo (agent) for this step")
@@ -1031,7 +1051,8 @@ class WorkflowService:
                     got_input = str(st.get("input") or "")
                 continue
             n = nodes.get(st.get("node_id")) or {"id": st.get("node_id"), "data": {}}
-            ctx.record(n, str(st.get("output") or ""), st.get("exit") or DEFAULT_EXIT)
+            ctx.record(n, str(st.get("output") or ""), st.get("exit") or DEFAULT_EXIT,
+                       {"case": str(st["case"])} if "case" in st else None)
             if st.get("node_id") == node_id:
                 got_input = str(st.get("input") or "")
             elif st.get("node_id") in incoming:
@@ -1040,6 +1061,9 @@ class WorkflowService:
         vars = self._vars(wf, value, payload)
         out: dict[str, Any] = {"run_id": run["id"] if run else None, "run_started_at": run.get("started_at") if run else None,
                                "input": value[:2000], "result": None, "error": None, "conditions": []}
+        is_case = "cases" in data or (nodes.get(node_id or "") or {}).get("type") == "op.case"
+        if is_case:
+            return self._case_preview(out, data, vars, ctx)
         try:
             conds = condlib.conditions_of(data)
             match = condlib.match_of(data)
@@ -1047,6 +1071,16 @@ class WorkflowService:
             out["error"] = str(e)
             return out
         out["match"] = match
+        out.update(self._conditions_preview(conds, match, vars, ctx))
+        if not conds:
+            out["error"] = "Add a condition to this IF"
+        return out
+
+    @staticmethod
+    def _conditions_preview(conds: list[dict[str, Any]], match: str, vars: dict[str, str],
+                            ctx: RunContext) -> dict[str, Any]:
+        """``{conditions, result, error}`` of one group of conditions (rendered values, per-condition results)."""
+        items: list[dict[str, Any]] = []
         results: list[bool] = []
         for c in conds:
             missing: list[str] = []
@@ -1060,14 +1094,50 @@ class WorkflowService:
                 results.append(item["result"])
             except condlib.ConditionError as e:
                 item["error"] = str(e)
-            out["conditions"].append(item)
-        errors = [c["error"] for c in out["conditions"] if c.get("error")]
+            items.append(item)
+        errors = [c["error"] for c in items if c.get("error")]
+        out: dict[str, Any] = {"conditions": items, "result": None, "error": None}
         if not conds:
-            out["error"] = "Add a condition to this IF"
+            out["error"] = "Add a condition"
         elif errors:
             out["error"] = errors[0]
         else:
             out["result"] = all(results) if match == "all" else any(results)
+        return out
+
+    def _case_preview(self, out: dict[str, Any], data: dict[str, Any], vars: dict[str, str],
+                      ctx: RunContext) -> dict[str, Any]:
+        """CASE preview: every case evaluated (``cases``: label, mode, result, error, conditions, ``skipped`` for the
+        cases a ``first`` match never reaches), the matched labels and the overall TRUE / FALSE."""
+        try:
+            cases = caselib.cases_of(data)
+            match = caselib.match_of(data)
+        except condlib.ConditionError as e:
+            out["error"] = str(e)
+            return out
+        out.update(match=match, cases=[], matched=[], case="")
+        decided = True
+        for c in cases:
+            item = {"label": c["label"], "mode": c["mode"],
+                    **self._conditions_preview(c["conditions"], c["mode"], vars, ctx)}
+            if not c["conditions"]:
+                item["error"] = f"{c['label']}: add a condition to this case"
+            elif item["error"]:
+                item["error"] = f"{c['label']}: {item['error']}"
+            reached = decided and not (match == "first" and out["matched"])
+            if not reached:
+                item["skipped"] = True
+            elif item["error"]:
+                decided = False  # the run would fail here
+                out["error"] = out["error"] or item["error"]
+            elif item["result"]:
+                out["matched"].append(c["label"])
+            out["cases"].append(item)
+        if not cases:
+            out["error"] = "Add a case to this CASE"
+        elif decided:
+            out["result"] = bool(out["matched"])
+            out["case"] = caselib.label_of(out["matched"])
         return out
 
     # ------------------------------------------------------------ automatic triggers
