@@ -12,6 +12,7 @@ import { Modal } from "./Modal";
 import { VaultSettingsSection } from "../vaultSync";
 import { ConnectorsSection } from "../connectors/ConnectorsSection";
 import { ClocksSection } from "./ClocksSection";
+import { WorkflowBackgroundSetting } from "./WorkflowBackgroundSetting";
 import { ABOUT_SECTION, REPO_URL, SITE_URL, settingsLabel, settingsNav } from "./settingsSections";
 import { SCHEMES, type TerminalLook, imageToDataUrl, lookOf, panelBackground, xtermTheme } from "../terminal/look";
 
@@ -707,7 +708,10 @@ export function SettingsModal() {
           {section === "boards" && <Coming title="Boards" items={["List all boards, showing which ones are GitHub projects", "Sync or delete a board"]} />}
           {section === "echoes" && <Coming title="Echoes" items={["List all echoes with their type", "Go to an echo, or chat with it"]} />}
           {section === "workflow" && (
-            <Coming title="Workflow" items={["List all workflows and the monitor schedules they are in", "Run workflows in the background"]} />
+            <>
+              <WorkflowBackgroundSetting />
+              <Coming title="Workflow list" items={["List all workflows and the monitor schedules they are in"]} />
+            </>
           )}
           {section === "clocks" && <ClocksSection />}
         </div>

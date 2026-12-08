@@ -1,11 +1,12 @@
 // BRAIN2 Electron main process.
 // Starts the Python backend (local mode), creates windows and the native menu.
-const { app, BrowserWindow, Menu, dialog, ipcMain, nativeImage, session, shell } = require("electron");
+const { app, BrowserWindow, Menu, Notification, dialog, ipcMain, nativeImage, session, shell } = require("electron");
 const { spawn } = require("node:child_process");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const net = require("node:net");
 const path = require("node:path");
+const { setupBackground } = require("./background.cjs");
 
 const isMac = process.platform === "darwin";
 const isWin = process.platform === "win32";
@@ -136,8 +137,11 @@ function createWindow(query = {}) {
       if (/^https?:|^mailto:/.test(url)) shell.openExternal(url);
     }
   });
-  return win;
+  return background.track(win);
 }
+
+// Settings → Workflow → "Run workflows in the background": close-to-background and the main-process event bridge.
+const background = setupBackground({ app, BrowserWindow, Notification, shell, ipcMain, createWindow });
 
 function sendMenu(action, payload) {
   const win = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0];
@@ -315,12 +319,9 @@ const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
+  // A second launch shows the window (also when BRAIN2 lives in the background without one).
   app.on("second-instance", () => {
-    const [win] = BrowserWindow.getAllWindows();
-    if (win) {
-      if (win.isMinimized()) win.restore();
-      win.focus();
-    }
+    if (app.isReady() && backendConfig) background.showWindow();
   });
 
   app.whenReady().then(async () => {
@@ -345,18 +346,23 @@ if (!gotLock) {
     const ALLOWED = new Set(["local-fonts", "clipboard-sanitized-write", "clipboard-read", "fullscreen"]);
     session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(ALLOWED.has(permission)));
     session.defaultSession.setPermissionCheckHandler((_wc, permission) => ALLOWED.has(permission));
+    await background.start(backendConfig);
     createWindow();
     app.on("activate", () => {
-      if (BrowserWindow.getAllWindows().length === 0) createWindow();
+      // Dock click: re-create the window, or show the one hidden by background mode.
+      if (background.windows().length === 0) createWindow();
+      else if (!background.windows().some((w) => w.isVisible())) background.showWindow();
     });
   });
 
   app.on("before-quit", () => {
     app.isQuitting = true;
+    background.stop();
     stopBackend();
   });
   app.on("window-all-closed", () => {
-    if (!isMac) app.quit();
+    // Background mode keeps the app (and the backend's scheduler) alive without windows; no start at login.
+    if (!background.keepAlive()) app.quit();
   });
   process.on("exit", stopBackend);
   for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) {

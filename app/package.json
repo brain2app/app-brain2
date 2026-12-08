@@ -88,6 +88,7 @@
     "files": [
       "dist/**/*",
       "electron/**/*",
+      "!electron/**/*.test.*",
       "package.json",
       "!node_modules/**/*"
     ],

@@ -145,6 +145,8 @@ export interface Settings {
   reposFolder: string;
   /** Terminal colors, font, background image and opacity. */
   terminal: TerminalLook;
+  /** Settings → Workflow: closing the window keeps BRAIN2 running workflows in the background (tray / menu bar). */
+  backgroundWorkflows: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -181,6 +183,7 @@ export const DEFAULT_SETTINGS: Settings = {
   updateLinksOnMove: true,
   autosaveDelay: 600,
   reposFolder: "",
+  backgroundWorkflows: false,
 };
 
 export interface BrainEvent {

@@ -32,6 +32,7 @@ import { SyncConflictDialog } from "./vaultSync";
 import { PdfExportDialog } from "./export/pdfExport";
 import { VaultReposDialog } from "./views/VaultRepos";
 import { openTerminalHere, useTerminals } from "./terminal/store";
+import { useBackgroundMode } from "./lib/background";
 
 const params = new URLSearchParams(location.search);
 const INITIAL_VAULT = params.get("vault");
@@ -128,6 +129,7 @@ export function App() {
   const [fatal, setFatal] = useState<string | null>(null);
   useTheme();
   useBrowserShortcuts();
+  useBackgroundMode();
 
   useEffect(() => {
     const app = useApp.getState();
