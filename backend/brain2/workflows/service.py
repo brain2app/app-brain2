@@ -21,7 +21,7 @@ are reported with an inferred origin (trigger label "Run now" = manual, anything
 While a run goes, a run context (``RunContext``) keeps every finished node's ``{output, exit, name}``, the run
 variables (``vars``, set by SET VARIABLE) and the trigger payload. Templates (``render``) can use ``{{input}}``,
 ``{{trigger}}``, ``{{date}}``, ``{{time}}``, ``{{workflow}}``, ``{{node.<id>}}`` / ``{{node."Node name"}}`` (optionally
-``.output`` / ``.exit`` / ``.name``; a CASE node also ``.case``, its matched case label), ``{{var.NAME}}`` and ``{{clock.<id>.time}}`` (``.date``, ``.datetime``);
+``.output`` / ``.exit`` / ``.name``; a CASE node also ``.case``, its matched case label; Write a doc ``.path``, the path written), ``{{var.NAME}}`` and ``{{clock.<id>.time}}`` (``.date``, ``.datetime``);
 anything unknown is left as written.
 
 Join nodes (``JOIN_TYPES``) don't run once per arrival: they wait until every branch that could still reach them
@@ -85,6 +85,10 @@ run; with the ``global`` scope (default) it is also kept in ``internal-workflows
 run and every BRAIN2 terminal opened afterwards. Terminal steps get the variables exported before their command
 (``_step_env``: global ones, then this run's), API echoes get them in their extra context.
 
+Write a doc (``vault.write``, rules in ``writedoc.py``) writes a note from a folder + file name + content template; when
+the note exists it overwrites it, writes a new copy next to it or stops (``if_exists``). Nodes from before wave 4
+(``path`` + ``mode``) keep running exactly as before. Its output is the path written.
+
 Stored type strings never change, so older workflow files keep loading. ``RESERVED_TYPES`` lists the ids
 that later node kinds will use; they are rejected until their node is implemented.
 """
@@ -113,6 +117,7 @@ from . import cron as cronlib
 from . import filewatch as filelib
 from . import repowatch as repolib
 from . import setvar as varlib
+from . import writedoc as doclib
 from .clocks import OS_ALIASES, os_timezone_name
 from .monitor import MonitorRegistry
 
@@ -186,7 +191,7 @@ MAX_RUNS = 50
 MANUAL, AUTOMATIC = "manual", "automatic"
 MANUAL_LABEL = "Run now"
 VAR_RE = re.compile(r"\{\{\s*([^{}]+?)\s*\}\}")
-NODE_REF_RE = re.compile(r'node\.(?:"([^"]+)"|([\w-]+))(?:\.(output|exit|name|case))?')
+NODE_REF_RE = re.compile(r'node\.(?:"([^"]+)"|([\w-]+))(?:\.(output|exit|name|case|path))?')
 VAR_REF_RE = re.compile(r"var\.([\w-]+)")
 CLOCK_REF_RE = re.compile(r"clock\.([\w-]+)\.(time|date|datetime)")
 TRIGGER_REF_RE = re.compile(r"trigger\.([\w-]+)")
@@ -486,6 +491,13 @@ class WorkflowService:
                     agglib.normalize(n["data"])
                 except agglib.AggregateError as e:
                     raise WorkflowError(f"{node_name(n) or 'AGGREGATE TEXT'}: {e}") from None
+            elif n["type"] == "vault.write":
+                if not isinstance(n.get("data"), dict):
+                    n["data"] = {}
+                try:
+                    doclib.normalize(n["data"])
+                except doclib.WriteDocError as e:
+                    raise WorkflowError(f"{node_name(n) or 'Write a doc'}: {e}") from None
         types = {n["id"]: n["type"] for n in nodes}
         edges = []
         seen: set[tuple[str, str, str]] = set()
@@ -1035,21 +1047,7 @@ class WorkflowService:
                 raise WorkflowError(f"The agent stopped with exit code {res['code']}")
             return res.get("output") or ""
         if kind == "vault.write":
-            if not self.vaults or not d.get("vault_id"):
-                raise WorkflowError("Pick the vault to write to")
-            path = render(d.get("path") or "Workflow output {{date}}.md", vars, ctx).strip().lstrip("/")
-            if not path.endswith(".md") and "." not in Path(path).name:
-                path += ".md"
-            text = render(d.get("content") or "{{input}}", vars, ctx)
-            mode = d.get("mode") or "append"
-            if mode == "append":
-                try:
-                    old = self.vaults.read_file(d["vault_id"], path).get("content") or ""
-                except Exception:  # noqa: BLE001 - new file
-                    old = ""
-                text = (old.rstrip("\n") + "\n\n" + text) if old.strip() else text
-            self._write_doc(wf, d["vault_id"], path, text)
-            return text if mode != "append" else render(d.get("content") or "{{input}}", vars, ctx)
+            return self._write_step(wf, node, vars, ctx)
         if kind == "repo.command":
             if not self.repos or not d.get("repo_id") or not (d.get("command") or "").strip():
                 raise WorkflowError("Pick the repo and the command to run")
@@ -1060,6 +1058,64 @@ class WorkflowService:
                 raise WorkflowError(res.get("error") or f"The command stopped with exit code {res['code']}")
             return res.get("output") or ""
         raise WorkflowError(f"{kind} can't run as a step")
+
+    def _write_step(self, wf: dict, node: dict, vars: dict[str, str],
+                    ctx: RunContext) -> str | tuple[str, str, dict[str, str]]:
+        """Write a doc (writedoc.py): renders folder, name and content and writes the note. Nodes from before
+        wave 4 (path + mode) run exactly as they always did."""
+        d = node.get("data") or {}
+        label = node_name(node) or "Write a doc"
+        if not self.vaults or not d.get("vault_id"):
+            raise WorkflowError("Pick the vault to write to")
+        vid = d["vault_id"]
+        if doclib.is_legacy(d):
+            path = render(d.get("path") or doclib.LEGACY_PATH, vars, ctx).strip().lstrip("/")
+            if not path.endswith(".md") and "." not in Path(path).name:
+                path += ".md"
+            text = render(d.get("content") or "{{input}}", vars, ctx)
+            mode = d.get("mode") or "append"
+            if mode == "append":
+                try:
+                    old = self.vaults.read_file(vid, path).get("content") or ""
+                except Exception:  # noqa: BLE001 - new file
+                    old = ""
+                text = (old.rstrip("\n") + "\n\n" + text) if old.strip() else text
+            self._write_doc(wf, vid, path, text)
+            return text if mode != "append" else render(d.get("content") or "{{input}}", vars, ctx)
+        try:
+            t = doclib.target(doclib.normalize(dict(d)), lambda s: render(s, vars, ctx))
+        except doclib.WriteDocError as e:
+            raise WorkflowError(f"{label}: {e}") from None
+        root = self.vaults.root(vid)
+        path, text, mode = t["path"], t["content"], t["if_exists"]
+        exists = lambda rel: (root / rel).exists()  # noqa: E731
+        action = "created"
+        if exists(path):
+            if (root / path).is_dir():
+                raise WorkflowError(f"{label}: “{path}” is a folder")
+            if mode == "fail":
+                raise WorkflowError(f"{label}: “{path}” already exists (the step is set to stop when the note exists)")
+            if mode == "new_copy":
+                try:
+                    path = doclib.free_copy(path, exists)
+                except doclib.WriteDocError as e:
+                    raise WorkflowError(f"{label}: {e}") from None
+                action = "copy"
+            elif mode == "overwrite":
+                action = "replaced"
+            else:  # append: the older behaviour
+                try:
+                    old = self.vaults.read_file(vid, path).get("content") or ""
+                except Exception:  # noqa: BLE001 - unreadable as text: replaced like before
+                    old = ""
+                text = (old.rstrip("\n") + "\n\n" + text) if old.strip() else text
+                action = "appended"
+        try:
+            self._write_doc(wf, vid, path, text, create_only=action in ("created", "copy"))
+        except Exception as e:  # noqa: BLE001 - vault errors (bad name, created meanwhile) read as the step's error
+            raise WorkflowError(f"{label}: {e}") from None
+        output = t["content"] if mode == doclib.APPEND else path
+        return output, DEFAULT_EXIT, {"path": path, "vault_id": vid, "written": action}
 
     def _step_env(self, ctx: RunContext) -> dict[str, str]:
         """The variables a terminal step gets: the global ones (any run), then this run's (which win)."""
@@ -1825,12 +1881,12 @@ class WorkflowService:
         except WorkflowError:
             pass
 
-    def _write_doc(self, wf: dict[str, Any], vault_id: str, path: str, text: str) -> None:
+    def _write_doc(self, wf: dict[str, Any], vault_id: str, path: str, text: str, create_only: bool = False) -> None:
         """A workflow step writes a vault file. File changed nodes of the same workflow that watch it move their
         baseline to the new content, so the workflow doesn't retrigger itself (other workflows still see the change)."""
         with self._watch_lock:
             self._own_writes[(vault_id, path)] = time.time()
-            self.vaults.write_file(vault_id, path, text)
+            self.vaults.write_file(vault_id, path, text, create_only=create_only)
             rel = filelib.norm_path(path)
             for n in wf.get("nodes") or []:
                 if n.get("type") != "trigger.file" or filelib.target_of(n.get("data") or {}) != (vault_id, rel):

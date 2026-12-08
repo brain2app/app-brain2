@@ -11,6 +11,7 @@ import { scheduleSummary } from "./cron";
 import { SETVAR_DEFAULTS, setVarSummary } from "./setvar";
 import { fileSummary } from "./filewatch";
 import { repoSummary } from "./repowatch";
+import { WRITEDOC_DEFAULTS, writeDocSummary } from "./writedoc";
 
 export interface NodeKind {
   type: WfNodeType;
@@ -68,7 +69,7 @@ export const CATALOG: NodeKind[] = [
   { type: "op.set_var", label: "SET VARIABLE", icon: "variables", group: "operator", order: slot("operator", "SET VARIABLE"), hint: "Set a sys variable", defaults: SETVAR_DEFAULTS },
   { type: "filter", label: "Only if…", icon: "filter_alt", group: "operator", order: 900, legacy: true, hint: "Continue only when the input contains a text", defaults: { contains: "", negate: false } },
   // DO
-  { type: "vault.write", label: "Write a doc", icon: "edit_note", group: "do", order: slot("do", "Write a doc"), hint: "Append to or replace a note in a vault", defaults: { path: "Workflow output {{date}}.md", mode: "append", content: "{{input}}" } },
+  { type: "vault.write", label: "Write a doc", icon: "edit_note", group: "do", order: slot("do", "Write a doc"), hint: "Write a new note in a vault", defaults: { ...WRITEDOC_DEFAULTS } },
   { type: "agent", label: "Ask an echo", icon: "graphic_eq", group: "do", order: slot("do", "Ask an echo"), hint: "An echo does a task with your prompt", defaults: { prompt: "{{input}}" } },
   { type: "repo.command", label: "Run in terminal", icon: "terminal", group: "do", order: slot("do", "Run in terminal"), hint: "A command in a repo's terminal", defaults: { command: "git status" } },
 ];
@@ -163,7 +164,7 @@ export function summary(n: WfNode, names: Names): string {
       return echo ? `${echo}${where ? ` · in ${where}` : ""}` : "Pick an echo";
     }
     case "vault.write":
-      return names.vault(d.vault_id as string) ? `${d.mode === "overwrite" ? "Replace" : "Append to"} ${d.path || "a note"}` : "Pick a vault";
+      return writeDocSummary(n.data as Record<string, unknown>, d.vault_id ? names.vault(d.vault_id as string) : undefined);
     case "repo.command":
       return names.repo(d.repo_id as string) ? `${names.repo(d.repo_id as string)}: ${d.command || ""}` : "Pick a repo";
     case "op.if":

@@ -36,6 +36,10 @@ export interface WfStep {
   exit?: string;
   /** CASE: the matched case label(s), empty when none matched. */
   case?: string;
+  /** Write a doc: the vault-relative path written, its vault and what happened (created, replaced, copy, appended). */
+  path?: string;
+  vault_id?: string;
+  written?: string;
   started_at: string;
   finished_at: string | null;
 }

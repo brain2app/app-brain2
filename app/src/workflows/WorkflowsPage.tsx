@@ -36,6 +36,8 @@ import { AggregateEditor } from "./AggregateEditor";
 import { AlwaysEditor } from "./AlwaysEditor";
 import { SetVarEditor } from "./SetVarEditor";
 import { setVarStepLabel } from "./setvar";
+import { WriteDocEditor } from "./WriteDocEditor";
+import { writeDocStepLabel } from "./writedoc";
 import { CalendarEventEditor } from "./CalendarEventEditor";
 import { FileWatchEditor } from "./FileWatchEditor";
 import { CaseEditor } from "./CaseEditor";
@@ -753,23 +755,7 @@ function Inspector({ node, step, onChange, onRemove, onRun, workflowId, enabled,
           </div>
         </>
       )}
-      {node.data.wtype === "vault.write" && (
-        <>
-          <Field label="Vault">{vaultSelect("vault_id")}</Field>
-          <Field label="Note path" hint={VARS_HINT}>
-            <input className="input" value={d.path ?? ""} onChange={set("path")} />
-          </Field>
-          <Field label="Mode">
-            <select className="select" value={d.mode ?? "append"} onChange={set("mode")}>
-              <option value="append">Append to the note</option>
-              <option value="overwrite">Replace the note</option>
-            </select>
-          </Field>
-          <Field label="Content" hint={VARS_HINT}>
-            <textarea className="input" rows={4} value={d.content ?? "{{input}}"} onChange={set("content")} />
-          </Field>
-        </>
-      )}
+      {node.data.wtype === "vault.write" && <WriteDocEditor nodeId={node.id} data={d} onChange={onChange} nodes={nodes} edges={edges} step={step} />}
       {node.data.wtype === "repo.command" && (
         <>
           <Field label="Repository">{repoSelect("repo_id")}</Field>
@@ -811,6 +797,7 @@ function Inspector({ node, step, onChange, onRemove, onRun, workflowId, enabled,
             )}
             {step.case ? ` · case “${step.case}”` : null}
             {node.data.wtype === "op.set_var" && setVarStepLabel(step as unknown as Record<string, unknown>) ? ` · ${setVarStepLabel(step as unknown as Record<string, unknown>)}` : null}
+            {node.data.wtype === "vault.write" && writeDocStepLabel(step as unknown as Record<string, unknown>) ? ` · ${writeDocStepLabel(step as unknown as Record<string, unknown>)}` : null}
           </span>
           {step.error && <pre className="danger-text small">{step.error}</pre>}
           {step.output && <pre className="wf-pre">{step.output}</pre>}

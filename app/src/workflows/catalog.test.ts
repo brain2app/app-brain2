@@ -40,6 +40,9 @@ describe("node registry", () => {
   it("shows the implemented nodes in the palette", () => {
     expect(labels("when")).toEqual(["Run manually", "On Schedule", "Always on", "File changed", "Repo changed", "Calendar event", "Message"]);
     expect(labels("do")).toEqual(["Write a doc", "Ask an echo", "Run in terminal"]);
+    // Write a doc takes the first DO slot, its stored type unchanged.
+    expect(paletteSections()[2].items[0].kind?.type).toBe("vault.write");
+    expect(kindOf("vault.write").order).toBe(10);
     expect(labels("operator")).toEqual(["IF", "CASE", "AGGREGATE TEXT", "SET VARIABLE"]);
   });
 

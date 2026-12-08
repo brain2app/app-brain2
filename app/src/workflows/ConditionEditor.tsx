@@ -25,7 +25,7 @@ export interface RefItem {
 }
 
 /** Keyboard use of the shared context menu: focus its first entry, arrows / Home / End move, Escape returns to the opener. */
-function keyboardMenu(opener: HTMLElement | null) {
+export function keyboardMenu(opener: HTMLElement | null) {
   const menu = document.querySelector<HTMLElement>(".menu[role=menu]");
   if (!menu) return;
   const entries = () => Array.from(menu.querySelectorAll<HTMLButtonElement>(".menu-item:not(:disabled)"));
@@ -111,7 +111,10 @@ export function useReferences(nodeId: string, nodes: FlowNode[], edges: Edge[]):
         const named = typeof n.data.config.title === "string" ? (n.data.config.title as string) : undefined;
         const item = { label: title, value: nodeRef(n, named), icon: kindOf(n.data.wtype).icon };
         // A CASE node also gives the label of the case that matched.
-        return n.data.wtype === "op.case" ? [item, { label: `${title}: matched case`, value: caseRef(n, named), icon: "label" }] : [item];
+        if (n.data.wtype === "op.case") return [item, { label: `${title}: matched case`, value: caseRef(n, named), icon: "label" }];
+        // A Write a doc node also gives the path it wrote (its output too, except for older append nodes).
+        if (n.data.wtype === "vault.write") return [item, { label: `${title}: path written`, value: nodeRef(n, named).replace(/\}\}$/, ".path}}"), icon: "description" }];
+        return [item];
       }) },
       { section: "Variables", items: vars.map((v) => ({ label: v, value: `{{var.${v}}}`, icon: "variables" })) },
       { section: "Other", items: [

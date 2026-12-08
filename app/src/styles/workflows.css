@@ -293,3 +293,16 @@
 .wf-setvar-value.is-empty { color: var(--text-faint); font-style: italic; }
 .wf-setvar .is-invalid { border-color: var(--danger); }
 .wf-setvar .is-invalid:focus { box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 25%, transparent); }
+
+/* Write a doc inspector */
+.wf-writedoc { display: flex; flex-direction: column; gap: 8px; }
+.wf-writedoc .segmented { margin-bottom: 0; }
+.wf-writedoc-modes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.wf-writedoc-modes.is-four { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.wf-writedoc-modes button { min-width: 0; white-space: nowrap; }
+.wf-writedoc .segmented button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.wf-writedoc-note { display: flex; align-items: flex-start; gap: 4px; margin: 0; }
+.wf-writedoc-label { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.wf-writedoc-target { display: flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wf-writedoc-last { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--radius-s, 6px); background: var(--bg-secondary); color: var(--text-normal); }
+.wf-writedoc-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
