@@ -6,10 +6,19 @@ import type { TerminalInfo } from "../lib/repoTypes";
 import { promptDialog, reportError, useApp } from "../store";
 import { getSession, restyleSessions } from "./sessions";
 import { foregroundOf, headerBackground, lookOf, panelBackground, solidBackground } from "./look";
-import { contextFolder, useTerminals } from "./store";
+import { MAX_COLS, contextFolder, useTerminals } from "./store";
+
+/** Drag and drop of terminal tabs (to reorder them or move them to another column). */
+const DRAG_TYPE = "application/x-brain2-terminal";
+const dragged = (e: React.DragEvent) => e.dataTransfer.types.includes(DRAG_TYPE);
+type TabDrop = { id: string; after: boolean };
+/** Where a tab dropped on a pane goes: into that column, or a new column at the left/right edge. */
+type PaneDrop = { col: number; edge: "left" | "right" | null };
 
 function TerminalView({ id, focus }: { id: string; focus: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
+  const shell = useTerminals((s) => s.terminals.find((t) => t.id === id)?.shell);
+  getSession(id).shell = shell;
   const height = useTerminals((s) => s.height);
   const maximized = useTerminals((s) => s.maximized);
   useLayoutEffect(() => {
@@ -52,6 +61,9 @@ export function TerminalPanel() {
   const { terminals, activeId, open, height, maximized, cols, shown } = useTerminals();
   const settings = useApp((s) => s.settings);
   const [dragging, setDragging] = useState(false);
+  const [dragId, setDragId] = useState<string | null>(null);
+  const [tabDrop, setTabDrop] = useState<TabDrop | null>(null);
+  const [paneDrop, setPaneDrop] = useState<PaneDrop | null>(null);
   const visible = open;
 
   useEffect(() => {
@@ -77,6 +89,11 @@ export function TerminalPanel() {
     window.addEventListener("pointerup", up);
   };
 
+  const endDrag = () => {
+    setDragId(null);
+    setTabDrop(null);
+    setPaneDrop(null);
+  };
   const t = useTerminals.getState();
   const active = terminals.find((x) => x.id === activeId) ?? null;
   const colOf = (id: string) => cols[id] ?? 0;
@@ -98,16 +115,33 @@ export function TerminalPanel() {
     >
       <div className="terminal-resizer" onPointerDown={startDrag} onDoubleClick={() => t.setHeight(260)} />
       <header className="terminal-header">
-        <span className="terminal-heading">
-          <Icon name="terminal" size={16} /> Terminal
-        </span>
         <div className="terminal-tabs" role="tablist">
           {ordered.map((term, i) => (
             <div
               key={term.id}
               role="tab"
               aria-selected={term.id === activeId}
-              className={`terminal-tab${term.id === activeId ? " active" : ""}${columns.length > 1 && shown[colOf(term.id)] === term.id ? " shown" : ""}${term.alive ? "" : " exited"}${i > 0 && colOf(ordered[i - 1].id) !== colOf(term.id) ? " col-start" : ""}`}
+              draggable
+              onDragStart={(e) => {
+                e.dataTransfer.setData(DRAG_TYPE, term.id);
+                e.dataTransfer.effectAllowed = "move";
+                setDragId(term.id);
+              }}
+              onDragEnd={endDrag}
+              onDragOver={(e) => {
+                if (!dragged(e) || dragId === term.id) return;
+                e.preventDefault();
+                const r = e.currentTarget.getBoundingClientRect();
+                const after = e.clientX > r.left + r.width / 2;
+                if (tabDrop?.id !== term.id || tabDrop.after !== after) setTabDrop({ id: term.id, after });
+              }}
+              onDrop={(e) => {
+                const id = e.dataTransfer.getData(DRAG_TYPE);
+                e.preventDefault();
+                if (id && tabDrop) t.place(id, term.id, tabDrop.after);
+                endDrag();
+              }}
+              className={`terminal-tab${term.id === activeId ? " active" : ""}${term.id === dragId ? " drag-source" : ""}${tabDrop?.id === term.id ? (tabDrop.after ? " drop-after" : " drop-before") : ""}${columns.length > 1 && shown[colOf(term.id)] === term.id ? " shown" : ""}${term.alive ? "" : " exited"}${i > 0 && colOf(ordered[i - 1].id) !== colOf(term.id) ? " col-start" : ""}`}
               title={`${term.title} — ${term.cwd} (${term.shell})\nClick again (or right-click) for options`}
               onClick={(e) => (term.id === activeId ? tabMenu(e, term) : t.activate(term.id))}
               onContextMenu={(e) => {
@@ -159,13 +193,37 @@ export function TerminalPanel() {
             {columns.map((c) => {
               const id = shown[c] ?? terminals.find((x) => colOf(x.id) === c)?.id;
               if (!id) return null;
+              const room = columns.length < MAX_COLS;
               return (
                 <div
                   key={c}
                   className={`terminal-pane${columns.length > 1 && id === activeId ? " focused" : ""}`}
                   onMouseDown={() => id !== activeId && t.activate(id)}
+                  onDragOver={(e) => {
+                    if (!dragged(e)) return;
+                    e.preventDefault();
+                    const r = e.currentTarget.getBoundingClientRect();
+                    const x = (e.clientX - r.left) / r.width;
+                    // Edges of the outer panes open a new column (when there's room).
+                    const edge = room && c === columns[0] && x < 0.25 ? "left" : room && c === columns.at(-1) && x > 0.75 ? "right" : null;
+                    if (paneDrop?.col !== c || paneDrop.edge !== edge) setPaneDrop({ col: c, edge });
+                  }}
+                  onDragLeave={(e) => {
+                    if (!e.currentTarget.contains(e.relatedTarget as Node)) setPaneDrop((p) => (p?.col === c ? null : p));
+                  }}
+                  onDrop={(e) => {
+                    const dropped = e.dataTransfer.getData(DRAG_TYPE);
+                    e.preventDefault();
+                    if (dropped && paneDrop) t.toColumn(dropped, paneDrop.edge === "left" ? -1 : paneDrop.edge === "right" ? c + 1 : c);
+                    endDrag();
+                  }}
                 >
                   <TerminalView key={id} id={id} focus={id === activeId} />
+                  {paneDrop?.col === c && dragId && (
+                    <div className={`terminal-drop-zone${paneDrop.edge ? ` edge-${paneDrop.edge}` : ""}`}>
+                      <span>{paneDrop.edge ? "New column" : "Move here"}</span>
+                    </div>
+                  )}
                 </div>
               );
             })}

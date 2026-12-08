@@ -39,23 +39,33 @@
 .terminal-resizer { position: absolute; top: -4px; left: 0; right: 0; height: 8px; cursor: row-resize; z-index: 5; }
 .terminal-resizer:hover, .terminal-panel.dragging .terminal-resizer { background: linear-gradient(transparent 3px, var(--accent) 3px, var(--accent) 5px, transparent 5px); }
 /* The tab bar takes the terminal's own colors (theme background + text). */
-.terminal-header { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 6px 0 12px; flex-shrink: 0;
+.terminal-header { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 6px 0 4px; flex-shrink: 0;
   background: var(--terminal-header-bg); border-bottom: 1px solid color-mix(in srgb, var(--terminal-fg) 14%, transparent); }
 .terminal-header, .terminal-header .icon-button { color: color-mix(in srgb, var(--terminal-fg) 65%, transparent); }
 .terminal-header .icon-button:hover:not(:disabled) { background: color-mix(in srgb, var(--terminal-fg) 12%, transparent); color: var(--terminal-fg); }
-.terminal-panel .terminal-heading { color: color-mix(in srgb, var(--terminal-fg) 55%, transparent); }
 .terminal-panel .terminal-tab { color: color-mix(in srgb, var(--terminal-fg) 62%, transparent); }
 .terminal-panel .terminal-tab:hover { color: var(--terminal-fg); background: color-mix(in srgb, var(--terminal-fg) 10%, transparent); }
 .terminal-panel .terminal-tab.active { color: var(--terminal-fg); }
 .terminal-panel .terminal-tab-close:hover { background: color-mix(in srgb, var(--terminal-fg) 16%, transparent); color: var(--terminal-fg); }
 .terminal-panel .empty { color: color-mix(in srgb, var(--terminal-fg) 62%, transparent); }
-.terminal-heading { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-muted); white-space: nowrap; }
 .terminal-tabs { flex: 1; display: flex; gap: 2px; overflow-x: auto; min-width: 0; height: 100%; align-items: stretch; }
 .terminal-tabs::-webkit-scrollbar { height: 0; }
 .terminal-tab { display: flex; align-items: center; gap: 6px; padding: 0 6px 0 10px; font-size: 12.5px; color: var(--text-muted); cursor: pointer; border-bottom: 2px solid transparent; white-space: nowrap; max-width: 220px; }
 .terminal-tab:hover { color: var(--text-normal); background: var(--bg-hover); }
 .terminal-tab.active { color: var(--text-normal); border-bottom-color: var(--accent); }
 .terminal-tab.exited { opacity: 0.55; font-style: italic; }
+/* Drag and drop: the tab being dragged fades, a bar shows where it will land. */
+.terminal-tab { position: relative; }
+.terminal-tab.drag-source { opacity: 0.4; }
+.terminal-tab.drop-before::before, .terminal-tab.drop-after::after { content: ""; position: absolute; top: 5px; bottom: 5px; width: 2px;
+  border-radius: 1px; background: var(--accent); pointer-events: none; }
+.terminal-tab.drop-before::before { left: -2px; }
+.terminal-tab.drop-after::after { right: -2px; }
+.terminal-drop-zone { position: absolute; inset: 0; z-index: 4; pointer-events: none; display: flex; align-items: center; justify-content: center;
+  background: color-mix(in srgb, var(--accent) 14%, transparent); outline: 2px solid color-mix(in srgb, var(--accent) 60%, transparent); outline-offset: -2px; }
+.terminal-drop-zone.edge-left { right: 50%; }
+.terminal-drop-zone.edge-right { left: 50%; }
+.terminal-drop-zone span { padding: 4px 10px; border-radius: 6px; font-size: 12px; background: var(--accent); color: var(--text-on-accent, #fff); }
 .terminal-tab-title { overflow: hidden; text-overflow: ellipsis; }
 .terminal-tab-close { display: inline-flex; padding: 2px; border-radius: 3px; opacity: 0; color: var(--text-faint); }
 .terminal-tab:hover .terminal-tab-close, .terminal-tab.active .terminal-tab-close { opacity: 1; }
