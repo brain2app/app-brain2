@@ -187,7 +187,8 @@ def test_vault_sync_abort_keeps_local_edits(terms, remote, tmp_path):
     assert sh(b_root, "git", "branch", "--show-current").strip() == "main"
 
 
-def test_attach_rejects_repo_without_main(terms, tmp_path):
+def test_attach_accepts_repo_without_main(terms, tmp_path):
+    """Branch-based sync: a repository without 'main' is fine (each module has its own branch)."""
     bare = tmp_path / "nomain.git"
     sh(tmp_path, "git", "init", "--bare", "-b", "trunk", str(bare))
     seed = tmp_path / "s"
@@ -200,8 +201,10 @@ def test_attach_rejects_repo_without_main(terms, tmp_path):
     v = svc.create_vault("C", str(tmp_path / "vault-c"))
     from brain2.vaults.gitsync import SyncError
 
-    with pytest.raises(SyncError, match="main"):
-        VaultGitSync(svc, terms).attach(v["id"], f"file://{bare}")
+    res = VaultGitSync(svc, terms).attach(v["id"], f"file://{bare}")
+    assert res["ok"] and res["branches"] == ["trunk"] and res["branch_exists"] is False
+    with pytest.raises(SyncError, match="URL"):
+        VaultGitSync(svc, terms).attach(v["id"], "not a url")
 
 
 def test_head_watcher_sees_terminal_checkouts(tmp_path, remote, terms):
