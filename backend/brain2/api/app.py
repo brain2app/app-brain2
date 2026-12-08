@@ -235,6 +235,15 @@ class WorkflowBody(BaseModel):
     sort_order: int | None = None
 
 
+class RepoValidateBody(BaseModel):
+    source: str = "local"
+    repo_id: str | None = None
+    url: str | None = None
+    path: str | None = None
+    branch: str | None = None
+    register_repo: bool = False
+
+
 class CronPreviewBody(BaseModel):
     cron: str = ""
     clock_id: str = "os"
@@ -997,6 +1006,15 @@ def create_app(
     @app.get("/api/workflows/{wid}/watch", dependencies=[api])
     def workflow_watch(wid: str):
         return workflows.watch_status(wid)
+
+    @app.get("/api/workflows/{wid}/repo-watch", dependencies=[api])
+    def workflow_repo_watch(wid: str):
+        return workflows.repo_watch_status(wid)
+
+    @app.post("/api/workflows/validate/repo", dependencies=[api])
+    def workflows_validate_repo(body: RepoValidateBody):
+        """Repo changed: can this local repo / remote URL be read, and its branches (the Inspector, on blur)."""
+        return workflows.validate_repo(body.model_dump())
 
     @app.post("/api/workflows/{wid}/runs/{run_id}/stop", dependencies=[api])
     def stop_workflow_run(wid: str, run_id: str):

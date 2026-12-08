@@ -5,6 +5,7 @@ import type { NodeCategory, WfNode, WfNodeType } from "../lib/workflowTypes";
 import { alwaysSummary } from "./always";
 import { scheduleSummary } from "./cron";
 import { fileSummary } from "./filewatch";
+import { repoSummary } from "./repowatch";
 
 export interface NodeKind {
   type: WfNodeType;
@@ -52,7 +53,7 @@ export const CATALOG: NodeKind[] = [
   { type: "trigger.schedule", label: "On Schedule", icon: "schedule", group: "when", order: slot("when", "On Schedule"), hint: "Runs every N moments", defaults: { cron: "0 9 * * *", clock_id: "os" } },
   { type: "trigger.always", label: "Always on", icon: "all_inclusive", group: "when", order: slot("when", "Always on"), hint: "Keep this workflow always working", defaults: { pause_seconds: 60, clock_id: "os" } },
   { type: "trigger.file", label: "File changed", icon: "edit_document", group: "when", order: slot("when", "File changed"), hint: "Watch for a file change", defaults: { vault_id: "", path: "", watch_seconds: 60 } },
-  { type: "trigger.repo", label: "Repo changed", icon: "account_tree", group: "when", order: slot("when", "Repo changed"), hint: "Look if a repo has changed", defaults: {} },
+  { type: "trigger.repo", label: "Repo changed", icon: "account_tree", group: "when", order: slot("when", "Repo changed"), hint: "Look if a repo has changed", defaults: { source: "local", repo_id: "", branch: "", watch_seconds: 60 } },
   { type: "trigger.calendar", label: "Calendar event", icon: "event", group: "when", order: slot("when", "Calendar event"), hint: "React to a calendar event", defaults: { minutes_before: 10 } },
   { type: "trigger.vault", label: "Note changed", icon: "inventory_2", group: "when", order: 900, legacy: true, hint: "When notes change in a vault folder", defaults: { folder: "", pattern: "*.md" } },
   // OPERATORS
@@ -143,7 +144,7 @@ export function summary(n: WfNode, names: Names): string {
     case "trigger.vault":
       return names.vault(d.vault_id as string) ? `${names.vault(d.vault_id as string)}${d.folder ? ` / ${d.folder}` : ""} · ${d.pattern || "*.md"}` : "Pick a vault";
     case "trigger.repo":
-      return names.repo(d.repo_id as string) ?? "Pick a repo";
+      return repoSummary(n.data as Record<string, unknown>, d.repo_id ? names.repo(d.repo_id as string) : undefined);
     case "trigger.calendar":
       return `${d.minutes_before ?? 10} min before · ${names.calendar(d.calendar_id as string) ?? "any calendar"}`;
     case "agent": {

@@ -207,6 +207,10 @@ class RepoService:
     def path(self, repo_id: str) -> Path:
         return Path(self._row(repo_id)["path"])
 
+    def name(self, repo_id: str) -> str:
+        """The repo's nickname (registry only, no git call)."""
+        return str(self._row(repo_id)["name"])
+
     def list_repos(self, status: bool = True) -> list[dict[str, Any]]:
         rows = [dict(r) for r in self.db.query("SELECT * FROM repos ORDER BY sort_order, name COLLATE NOCASE")]
         if status and rows:

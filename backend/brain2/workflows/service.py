@@ -60,6 +60,13 @@ content (``{{trigger.vault}}``, ``{{trigger.path}}`` and ``{{trigger.content}}``
 warning, never a fire. A write by a Write a doc step of the same workflow moves the baseline, so it doesn't retrigger;
 a change seen while a run of the workflow is going waits for the run to end.
 
+Repo changed (``trigger.repo``, rules and git calls in ``repowatch.py``) watches one branch of a local (registered)
+repo or a remote URL: every ``watch_seconds`` it reads the branch's commit (``git rev-parse`` / ``git ls-remote``,
+never prompting, in a background thread so a slow host doesn't hold the scheduler). The first check is the baseline
+(``state.json`` -> ``watches``), a new commit fires the workflow once with ``{{trigger.repo}}``,
+``{{trigger.branch}}``, ``{{trigger.old_sha}}`` and ``{{trigger.new_sha}}``. A legacy node (``{repo_id}``) is local
+on the current branch; a HEAD change seen by the repos watcher checks local nodes of that repo at once.
+
 Every node type belongs to one category (``NODE_TYPES``), shown in the editor in this order:
 
 WHEN        trigger.manual · trigger.schedule · trigger.always · trigger.file · trigger.repo · trigger.calendar · (legacy) trigger.vault
@@ -88,6 +95,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from . import always as alwayslib
 from . import cron as cronlib
 from . import filewatch as filelib
+from . import repowatch as repolib
 from .clocks import OS_ALIASES, os_timezone_name
 from .monitor import MonitorRegistry
 
@@ -100,7 +108,7 @@ NODE_TYPES: dict[str, str] = {
     "trigger.schedule": WHEN,
     "trigger.always": WHEN,  # Always on: re-runs after each run, with a pause (always.py)
     "trigger.file": WHEN,  # File changed: MD5 watch of one vault file (filewatch.py)
-    "trigger.repo": WHEN,
+    "trigger.repo": WHEN,  # Repo changed: commit watch of a local or remote branch (repowatch.py)
     "trigger.calendar": WHEN,
     "trigger.vault": WHEN,  # legacy: "Note changed", superseded by trigger.file
     "filter": OPERATOR,  # legacy: "Only if…", superseded by op.if
@@ -282,6 +290,8 @@ class WorkflowService:
         self._watch_info: dict[str, dict[str, Any]] = {}
         self._watch_alive: set[str] = set()
         self._watch_lock = threading.RLock()
+        # Repo changed: watches whose git check is running now (in its own thread; never two at once per node).
+        self._repo_checking: set[str] = set()
         self._wake = threading.Event()  # wakes the scheduler early (a run finished, a workflow changed)
         # The monitor's schedule registry (internal-monitor/monitor.json), rebuilt from the workflow files now.
         self.registry = MonitorRegistry(Path(home))
@@ -397,6 +407,13 @@ class WorkflowService:
                     filelib.normalize(n["data"])
                 except filelib.FileWatchError as e:
                     raise WorkflowError(f"{node_name(n) or 'File changed'}: {e}") from None
+            elif n["type"] == "trigger.repo":
+                if not isinstance(n.get("data"), dict):
+                    n["data"] = {}
+                try:
+                    repolib.normalize(n["data"])
+                except repolib.RepoWatchError as e:
+                    raise WorkflowError(f"{node_name(n) or 'Repo changed'}: {e}") from None
         types = {n["id"]: n["type"] for n in nodes}
         edges = []
         seen: set[tuple[str, str, str]] = set()
@@ -535,6 +552,10 @@ class WorkflowService:
             got = self._file_payload(starts[0].get("data") or {})
             if got is not None:
                 payload, trigger_data = got
+        if trigger_data is None and not payload and len(starts) == 1 and starts[0]["type"] == "trigger.repo":
+            got = self._repo_manual_payload(wid, starts[0])
+            if got is not None:
+                payload, trigger_data = got
         if origin not in (MANUAL, AUTOMATIC):
             origin = MANUAL if label == MANUAL_LABEL else AUTOMATIC
         run = {"id": uuid.uuid4().hex[:10], "workflow_id": wid, "trigger": label, "origin": origin,
@@ -638,8 +659,11 @@ class WorkflowService:
         end = time.monotonic() + timeout
         while time.monotonic() < end:
             with self._runs_lock:
-                if not self._live:
-                    return True
+                idle = not self._live
+            with self._watch_lock:
+                idle = idle and not self._repo_checking
+            if idle:
+                return True
             time.sleep(0.01)
         return False
 
@@ -820,6 +844,12 @@ class WorkflowService:
                         watches[w["id"]] = self.watch_status(w["id"])
                     except WorkflowError:
                         pass
+                repo_watches: list[dict[str, Any]] = []
+                if any(n.get("type") == "trigger.repo" for n in w["nodes"]):
+                    try:
+                        repo_watches = self.repo_watch_status(w["id"])
+                    except WorkflowError:
+                        pass
                 for n in w["nodes"]:
                     nd = n.get("data") or {}
                     base = {"workflow_id": w["id"], "workflow": w["name"], "node_id": n["id"]}
@@ -844,8 +874,18 @@ class WorkflowService:
                             if start <= at < d1:
                                 planned.append({**base, "at": at.isoformat(),
                                                 "label": f"{lead} min before “{ev.get('title') or 'event'}”"})
-                    elif n["type"] in ("trigger.vault", "trigger.repo"):
-                        listening.append({**base, "label": "When a note changes" if n["type"] == "trigger.vault" else "When the repo changes"})
+                    elif n["type"] == "trigger.vault":
+                        listening.append({**base, "label": "When a note changes"})
+                    elif n["type"] == "trigger.repo":
+                        st = next((x for x in repo_watches if x["node_id"] == n["id"]), None)
+                        item = {**base, "kind": "repo", "node": node_name(n) or None,
+                                "label": repolib.describe(nd, st and st.get("repo")), "watch_seconds": repolib.watch_of(nd)}
+                        if st:
+                            item["state"] = st["state"]
+                            for k in ("warning", "last_checked_at", "next_check_at", "changed_at"):
+                                if st.get(k):
+                                    item[k] = st[k]
+                        listening.append(item)
                     elif n["type"] == "trigger.file":
                         st = next((x for x in watches.get(w["id"], []) if x["node_id"] == n["id"]), None)
                         item = {**base, "kind": "file", "node": node_name(n) or None, "label": filelib.describe(nd, st and st["vault"]),
@@ -956,9 +996,13 @@ class WorkflowService:
                              and now - self._own_writes.get((ev["vault_id"], p), 0) > 10]
                     if paths:
                         self._fire(wf, n, "\n".join(paths), f"Changed: {', '.join(paths[:3])}", key=f"{n['id']}:{'|'.join(paths)}", within=5)
-                if t == "repo.changed" and ev.get("origin") == "head" and n["type"] == "trigger.repo" and d.get("repo_id") == ev.get("repo_id"):
-                    self._fire(wf, n, f"Repository changed: now on {ev.get('branch') or 'a detached HEAD'}", "Repo changed",
-                               key=f"{n['id']}", within=3)
+                if (t == "repo.changed" and ev.get("origin") == "head" and n["type"] == "trigger.repo"
+                        and repolib.source_of(d) == repolib.LOCAL and d.get("repo_id") == ev.get("repo_id")):
+                    # HEAD moved (commit, pull, checkout): check this repo's watches now instead of at the next watch
+                    # time. The commit comparison decides whether the workflow starts (once per new commit).
+                    with self._watch_lock:
+                        self._watch_next.pop(f"{wf['id']}:{n['id']}", None)
+                    self._wake.set()
 
     def _fire(self, wf: dict, node: dict, payload: str, label: str, key: str, within: float = 0) -> None:
         k = f"{wf['id']}:{key}"
@@ -1184,11 +1228,14 @@ class WorkflowService:
         now = self.clock()
         alive: set[str] = set()
         watched: set[str] = set()
-        for wf, n in self._scheduled_nodes(("schedule", "calendar", "always", "file")):
+        for wf, n in self._scheduled_nodes(("schedule", "calendar", "always", "file", "repo")):
             d = n.get("data") or {}
             if n["type"] == "trigger.file":
                 watched.add(f"{wf['id']}:{n['id']}")
                 self._tick_file(wf, n, d, now)
+            elif n["type"] == "trigger.repo":
+                watched.add(f"{wf['id']}:{n['id']}")
+                self._tick_repo(wf, n, d, now)
             elif n["type"] == "trigger.schedule":
                 self._tick_schedule(wf, n, d, now)
             elif n["type"] == "trigger.calendar" and self.calendars:
@@ -1516,6 +1563,252 @@ class WorkflowService:
                 if base.get("changed_at"):
                     item["changed_at"] = base["changed_at"]
             out.append(item)
+        return out
+
+    # ------------------------------------------------------------ Repo changed
+    def _repo_local_path(self, repo_id: str) -> Path:
+        """The folder of a registered repo (RepoWatchError when it isn't registered any more)."""
+        if not self.repos:
+            raise repolib.RepoWatchError("Repos aren't available")
+        try:
+            return Path(self.repos.path(repo_id))
+        except Exception:  # noqa: BLE001 - RepoNotFound
+            raise repolib.RepoWatchError("This repo isn't registered in BRAIN2 any more: pick it again") from None
+
+    def _repo_display(self, src: str, where: str) -> str:
+        if src == repolib.LOCAL:
+            return self._repo_registered_name(where) or where
+        return repolib.repo_label(where)
+
+    def _repo_registered_name(self, repo_id: str) -> str | None:
+        """A registered repo's name, read from the registry only (no git status)."""
+        if not self.repos:
+            return None
+        try:
+            return str(self.repos.name(repo_id) or "") or None
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _repo_sha(self, src: str, where: str, branch: str) -> tuple[str | None, str]:
+        """``(sha, branch)`` of the watched branch now (git, may be slow for a remote)."""
+        if src == repolib.LOCAL:
+            return repolib.local_sha(self._repo_local_path(where), branch)
+        return repolib.remote_sha(where, branch)
+
+    @staticmethod
+    def _repo_same_target(base: dict[str, Any] | None, src: str, where: str, branch: str) -> bool:
+        return bool(base and base.get("kind") == "repo" and base.get("source") == src and base.get("target") == where
+                    and base.get("branch", "") == branch and base.get("sha"))
+
+    def _set_repo_base(self, key: str, src: str, where: str, branch: str, sha: str, resolved: str, at: datetime,
+                       changed: bool = False) -> None:
+        with self._state_lock:
+            w = self._load_state()["watches"]
+            old = w.get(key) if isinstance(w.get(key), dict) else {}
+            entry = {"kind": "repo", "source": src, "target": where, "branch": branch, "resolved_branch": resolved,
+                     "sha": sha, "since": at.astimezone(timezone.utc).isoformat(timespec="seconds")}
+            if changed:
+                entry["changed_at"] = entry["since"]
+            elif old.get("changed_at") and self._repo_same_target(old, src, where, branch):
+                entry["changed_at"] = old["changed_at"]
+            w[key] = entry
+            self._write_state()
+
+    def _tick_repo(self, wf: dict, n: dict, d: dict, now: datetime) -> None:
+        """When the watch time is up, check the branch's commit in a background thread (git may be slow)."""
+        key = f"{wf['id']}:{n['id']}"
+        with self._watch_lock:
+            self._watch_alive.add(key)
+            if key in self._repo_checking:
+                return  # the last check is still talking to git
+            nxt = self._watch_next.get(key)
+            if nxt is not None and now < nxt:
+                return
+            self._watch_next[key] = now + timedelta(seconds=repolib.watch_of(d))
+            self._repo_checking.add(key)
+        t = threading.Thread(target=self._check_repo, args=(wf, n, dict(d), key, now), daemon=True,
+                             name=f"repo-watch-{key}")
+        t.start()
+
+    def _check_repo(self, wf: dict, n: dict, d: dict, key: str, now: datetime) -> None:
+        """Compare the branch's commit with the baseline; fire once on a new commit."""
+        fire: tuple[str, str, dict[str, Any]] | None = None
+        info: dict[str, Any] = {"checked_at": now}
+        try:
+            target = repolib.target_of(d)
+            if target is None:
+                info["state"] = "unset"
+                return
+            src, where, branch = target
+            info["target"] = list(target)
+            try:
+                sha, resolved = self._repo_sha(src, where, branch)
+            except repolib.RepoWatchError as e:
+                info.update(state="error", warning=str(e))
+                return
+            name = self._repo_display(src, where)
+            if not sha:
+                info.update(state="missing", warning=(f"The branch “{resolved}” doesn't exist in {name}; the workflow "
+                                                      "starts when it has new commits." if branch else
+                                                      f"{name} has no commits yet."))
+                return
+            info["sha"] = sha
+            info["resolved_branch"] = resolved
+            base = self._watch_base(key)
+            if not self._repo_same_target(base, src, where, branch):
+                self._set_repo_base(key, src, where, branch, sha, resolved, now)  # first check: the baseline
+                info["state"] = "baseline"
+                return
+            if base["sha"] == sha:
+                info["state"] = "watching"
+                return
+            if self.running(wf["id"]):
+                info["state"] = "busy"  # the new commit stays pending: it fires at the first check after the run
+                return
+            old = str(base["sha"])
+            self._set_repo_base(key, src, where, branch, sha, resolved, now, changed=True)
+            info["state"] = "changed"
+            data = {"repo": name, "source": src, "branch": resolved, "old_sha": old, "new_sha": sha}
+            if src == repolib.LOCAL:
+                data["repo_id"] = where
+            else:
+                data["url"] = where
+            payload = f"{name}: {resolved} moved from {repolib.short(old)} to {repolib.short(sha)}"
+            fire = (payload, f"Repo changed: {name} · {resolved}", data)
+        finally:
+            with self._watch_lock:
+                if key in self._watch_alive:
+                    self._watch_info[key] = info
+                if fire is not None:
+                    try:
+                        self.start(wf["id"], n["id"], fire[0], fire[1], origin=AUTOMATIC, trigger_data=fire[2])
+                    except WorkflowError:
+                        pass
+                self._repo_checking.discard(key)
+
+    def _repo_manual_payload(self, wid: str, n: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
+        """A Repo changed node started by hand: the branch's last known commit (the baseline), else a local read."""
+        d = n.get("data") or {}
+        target = repolib.target_of(d)
+        if target is None:
+            return None
+        src, where, branch = target
+        base = self._watch_base(f"{wid}:{n['id']}")
+        if self._repo_same_target(base, src, where, branch):
+            sha, resolved = str(base["sha"]), str(base.get("resolved_branch") or branch)
+        elif src == repolib.LOCAL:
+            try:
+                got, resolved = self._repo_sha(src, where, branch)
+            except repolib.RepoWatchError:
+                return None
+            if not got:
+                return None
+            sha = got
+        else:
+            return None
+        name = self._repo_display(src, where)
+        data = {"repo": name, "source": src, "branch": resolved, "old_sha": "", "new_sha": sha}
+        data["repo_id" if src == repolib.LOCAL else "url"] = where
+        return f"{name}: {resolved} at {repolib.short(sha)}", data
+
+    def repo_watch_status(self, wid: str) -> list[dict[str, Any]]:
+        """The state of each Repo changed node of a workflow, for the Inspector and the monitor:
+        off · unset · pending · baseline · watching · changed · busy · missing (branch) · error (repo unreachable)."""
+        wf = self.get(wid)
+        out = []
+        for n in wf.get("nodes") or []:
+            if n.get("type") != "trigger.repo":
+                continue
+            d = n.get("data") or {}
+            key = f"{wid}:{n['id']}"
+            target = repolib.target_of(d)
+            with self._watch_lock:
+                info = dict(self._watch_info.get(key) or {})
+                nxt = self._watch_next.get(key)
+                checking = key in self._repo_checking
+            base = self._watch_base(key)
+            src = repolib.source_of(d)
+            name = self._repo_display(*target[:2]) if target else None
+            item: dict[str, Any] = {"node_id": n["id"], "watch_seconds": repolib.watch_of(d), "source": src,
+                                    "repo": name, "branch": target[2] if target else "",
+                                    "label": repolib.describe(d, name)}
+            if not wf.get("enabled"):
+                state = "off"
+            elif target is None:
+                state = "unset"
+            else:
+                if info.get("target") not in (None, list(target)):
+                    info = {}  # the node now watches something else: its last check doesn't apply
+                state = info.get("state") or "pending"
+            item["state"] = state
+            if checking and state != "off":
+                item["checking"] = True
+            if info.get("warning") and state in ("missing", "error"):
+                item["warning"] = info["warning"]
+            if info.get("checked_at"):
+                item["last_checked_at"] = info["checked_at"].isoformat()
+            if nxt is not None and state != "off":
+                item["next_check_at"] = nxt.isoformat()
+            if target and self._repo_same_target(base, *target):
+                item["sha"] = base.get("sha")
+                item["resolved_branch"] = base.get("resolved_branch") or target[2]
+                if base.get("changed_at"):
+                    item["changed_at"] = base["changed_at"]
+            out.append(item)
+        return out
+
+    def validate_repo(self, body: dict[str, Any]) -> dict[str, Any]:
+        """POST /api/workflows/validate/repo: can BRAIN2 read this repo, and which branches has it?
+
+        ``{source: local, repo_id | path, branch?, register?}`` or ``{source: remote, url, branch?}`` ->
+        ``{ok, branches[], default, error, repo?}``. A local ``path`` (folder picker) is checked as a git repository
+        and, with ``register``, added to the repos (no terminal opens)."""
+        src = str(body.get("source") or "").strip().lower()
+        if src not in repolib.SOURCES:
+            src = repolib.REMOTE if body.get("url") and not body.get("repo_id") and not body.get("path") else repolib.LOCAL
+        branch = str(body.get("branch") or "").strip()
+        out: dict[str, Any] = {"ok": False, "source": src, "branches": [], "default": "", "error": None}
+        try:
+            if not repolib.valid_branch(branch):
+                raise repolib.RepoWatchError(f"“{branch}” isn't a valid branch name")
+            if src == repolib.LOCAL:
+                repo_id = str(body.get("repo_id") or "").strip()
+                path = str(body.get("path") or "").strip()
+                if path:
+                    p = Path(path).expanduser()
+                    if not p.is_absolute():
+                        raise repolib.RepoWatchError("Pick the repo's folder")
+                    repolib.check_local_path(p)
+                    if body.get("register_repo") or body.get("register"):
+                        if not self.repos:
+                            raise repolib.RepoWatchError("Repos aren't available")
+                        try:
+                            repo = self.repos.register(str(p))
+                        except Exception as e:  # noqa: BLE001 - RepoError
+                            raise repolib.RepoWatchError(str(e)) from None
+                        out["repo"] = {"id": repo["id"], "name": repo["name"], "path": repo["path"]}
+                        p = Path(repo["path"])
+                elif repo_id:
+                    p = self._repo_local_path(repo_id)
+                else:
+                    raise repolib.RepoWatchError("Pick a repo")
+                names, current = repolib.local_branches(p)
+                out["branches"] = sorted(names, key=str.lower)
+                out["default"] = current
+            else:
+                url = str(body.get("url") or "").strip()
+                if not url:
+                    raise repolib.RepoWatchError("Type the repo's URL")
+                heads, default = repolib.remote_refs(url)
+                out["branches"] = sorted(heads, key=str.lower)
+                out["default"] = default
+            if branch and branch not in out["branches"]:
+                raise repolib.RepoWatchError(f"The branch “{branch}” doesn't exist in this repo")
+            if not out["branches"] and not branch:
+                out["warning"] = "This repo has no branches yet: the workflow starts after its first commit."
+            out["ok"] = True
+        except repolib.RepoWatchError as e:
+            out["error"] = str(e)
         return out
 
     def _tick_schedule(self, wf: dict, n: dict, d: dict, now: datetime) -> None:

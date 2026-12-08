@@ -91,6 +91,12 @@ describe("node registry", () => {
     expect(summary({ id: "f", type: "trigger.file", x: 0, y: 0, data: {} }, names)).toBe("Pick a file to watch");
     expect(summary({ id: "f", type: "trigger.file", x: 0, y: 0, data: { vault_id: "v1", path: "Inbox/Todo.md", watch_seconds: 5 } },
       { ...names, vault: (id) => (id === "v1" ? "Notes" : undefined) })).toBe("Todo.md · every 5 s · Notes");
+    // Repo changed: the repo, the branch and the watch time; a legacy node reads as local on the current branch.
+    expect(summary({ id: "r", type: "trigger.repo", x: 0, y: 0, data: {} }, names)).toBe("Pick a repo");
+    expect(summary({ id: "r", type: "trigger.repo", x: 0, y: 0, data: { repo_id: "r1" } }, { ...names, repo: (id) => (id === "r1" ? "app" : undefined) }))
+      .toBe("app · current branch · every 1 min");
+    expect(summary({ id: "r", type: "trigger.repo", x: 0, y: 0, data: { source: "remote", url: "git@github.com:me/app.git", branch: "main", watch_seconds: 30 } }, names))
+      .toBe("me/app · main · every 30 s");
   });
 
   it("gives every palette entry a label, an icon and a small description, and unique types", () => {

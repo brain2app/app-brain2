@@ -153,10 +153,10 @@ export interface WfMonitorDay {
     workflow: string;
     node_id: string;
     label: string;
-    kind?: "file";
+    kind?: "file" | "repo";
     node?: string | null;
     watch_seconds?: number;
-    state?: FileWatchState;
+    state?: FileWatchState | RepoWatchState;
     warning?: string;
     last_checked_at?: string;
     next_check_at?: string;
@@ -232,4 +232,42 @@ export interface FileWatchStatus {
   next_check_at?: string;
   changed_at?: string;
   md5?: string;
+}
+
+/** Where a Repo changed watch is: like a File changed watch; missing = the branch doesn't exist (yet),
+ * error = the repo can't be read (not registered any more, folder gone, URL unreachable). */
+export type RepoWatchState = "off" | "unset" | "pending" | "baseline" | "watching" | "changed" | "busy" | "missing" | "error";
+
+/** GET /api/workflows/{id}/repo-watch: the state of each Repo changed node of a workflow. */
+export interface RepoWatchStatus {
+  node_id: string;
+  state: RepoWatchState;
+  watch_seconds: number;
+  source: "local" | "remote";
+  repo: string | null;
+  /** The branch picked ("" = current branch for a local repo, default branch for a remote). */
+  branch: string;
+  label: string;
+  /** A git check is running now. */
+  checking?: boolean;
+  warning?: string;
+  last_checked_at?: string;
+  next_check_at?: string;
+  changed_at?: string;
+  /** The commit the last check saw (the baseline). */
+  sha?: string;
+  resolved_branch?: string;
+}
+
+/** POST /api/workflows/validate/repo: can BRAIN2 read the repo, and its branches. */
+export interface RepoValidation {
+  ok: boolean;
+  source: "local" | "remote";
+  branches: string[];
+  /** Current branch (local) or default branch (remote). */
+  default: string;
+  error: string | null;
+  warning?: string;
+  /** The repo registered from a picked folder. */
+  repo?: { id: string; name: string; path: string };
 }

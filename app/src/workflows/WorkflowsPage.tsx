@@ -34,6 +34,9 @@ import { type FlowNode, fromFlow, fromFlowEdge, newFlowEdge, toFlow, toFlowEdge 
 import { WorkflowMonitor } from "./Monitor";
 import { AlwaysEditor } from "./AlwaysEditor";
 import { FileWatchEditor } from "./FileWatchEditor";
+import { RepoWatchEditor } from "./RepoWatchEditor";
+import { repoIssue, repoIssueTitle, sourceOf, validationKey } from "./repowatch";
+import { useRepoChecks } from "./repoChecks";
 import { ScheduleEditor } from "./ScheduleEditor";
 import { useClocks, useWorkflows } from "./store";
 
@@ -248,11 +251,15 @@ export function WorkflowPage({ workflowId }: { workflowId: string }) {
 const toGrid = (p: { x: number; y: number }) => ({ x: Math.round(p.x / GRID) * GRID, y: Math.round(p.y / GRID) * GRID });
 const newId = () => Math.random().toString(36).slice(2, 10);
 
-const CanvasCtx = createContext<{ names: Names; steps: Record<string, WfStep> }>({ names: null as unknown as Names, steps: {} });
+const CanvasCtx = createContext<{ names: Names; steps: Record<string, WfStep>; workflowId?: string }>({ names: null as unknown as Names, steps: {} });
 
 function WfNodeView({ id, data, selected }: NodeProps<FlowNode>) {
-  const { names, steps } = useContext(CanvasCtx);
+  const { names, steps, workflowId } = useContext(CanvasCtx);
   const kind = kindOf(data.wtype);
+  const repoCheck = useRepoChecks((s) => (data.wtype === "trigger.repo" ? s.checks[`${workflowId ?? "draft"}:${id}`] : undefined));
+  const issueRaw = data.wtype === "trigger.repo" ? repoIssue(repoCheck, data.config as Record<string, unknown>) : null;
+  const issueTitle = issueRaw ? repoIssueTitle(issueRaw, sourceOf(data.config as Record<string, unknown>)) : null;
+  const issue = issueRaw ? (issueTitle === issueRaw ? issueRaw : `${issueTitle}: ${issueRaw}`) : null;
   const step = steps[id];
   const trigger = isWhen(data.wtype);
   const category = CATEGORIES.find((c) => c.id === kind.group)?.nodeLabel ?? "";
@@ -260,7 +267,8 @@ function WfNodeView({ id, data, selected }: NodeProps<FlowNode>) {
   const exits = exitsOf(data.wtype);
   const multi = exits.length > 1;
   return (
-    <div className={`wf-node${trigger ? " is-trigger" : ""}${multi ? " has-exits" : ""}${selected ? " selected" : ""}${step ? ` st-${step.status}` : ""}`}>
+    <div className={`wf-node${trigger ? " is-trigger" : ""}${multi ? " has-exits" : ""}${selected ? " selected" : ""}${step ? ` st-${step.status}` : ""}${issue ? " has-issue" : ""}`}
+      title={issue ?? undefined}>
       {!trigger && <Handle type="target" position={Position.Left} />}
       <div className="wf-node-icon">
         <Icon name={kind.icon} size={20} />
@@ -273,6 +281,11 @@ function WfNodeView({ id, data, selected }: NodeProps<FlowNode>) {
         <strong>{nodeTitle({ type: data.wtype, data: data.config })}</strong>
         <span className="wf-node-sub">{text}</span>
       </div>
+      {issue && !step && (
+        <span className="wf-node-status wf-node-issue" title={issue} role="img" aria-label={issue}>
+          <Icon name="error" size={16} />
+        </span>
+      )}
       {step && (
         <span className="wf-node-status" title={step.error || step.status}>
           <Icon name={step.status === "done" ? "check_circle" : step.status === "error" ? "error" : step.status === "skipped" ? "block" : "progress_activity"} size={16} />
@@ -325,6 +338,14 @@ function Editor({ initial }: { initial: Workflow }) {
   const wrap = useRef<HTMLDivElement>(null);
   const timer = useRef<number | undefined>(undefined);
   const latest = useRef({ name, enabled, nodes, edges });
+  // Repo changed nodes: check their repo (and branch) so a broken one is flagged on the canvas.
+  const validateRepo = useRepoChecks((s) => s.validate);
+  const repoTargets = nodes.filter((n) => n.data.wtype === "trigger.repo").map((n) => `${n.id}|${validationKey(n.data.config as Record<string, unknown>)}`).join("\n");
+  useEffect(() => {
+    for (const n of latest.current.nodes) {
+      if (n.data.wtype === "trigger.repo") void validateRepo(initial.id, n.id, n.data.config as Record<string, unknown>);
+    }
+  }, [repoTargets, initial.id, validateRepo]);
   latest.current = { name, enabled, nodes, edges };
 
   const save = useCallback(async () => {
@@ -499,7 +520,7 @@ function Editor({ initial }: { initial: Workflow }) {
             addNode(type, flow.screenToFlowPosition({ x: e.clientX - 110, y: e.clientY - 30 }));
           }}
         >
-          <CanvasCtx.Provider value={{ names, steps }}>
+          <CanvasCtx.Provider value={{ names, steps, workflowId: initial.id }}>
             <ReactFlow
               nodes={nodes}
               edges={edges}
@@ -681,9 +702,7 @@ function Inspector({ node, step, onChange, onRemove, onRun, workflowId, enabled 
           </Field>
         </>
       )}
-      {node.data.wtype === "trigger.repo" && (
-        <Field label="Repository" hint="Starts on checkout, commit or pull, from BRAIN2 or any terminal">{repoSelect("repo_id")}</Field>
-      )}
+      {node.data.wtype === "trigger.repo" && <RepoWatchEditor nodeId={node.id} workflowId={workflowId} enabled={enabled} data={d} onChange={onChange} />}
       {node.data.wtype === "trigger.calendar" && (
         <>
           <Field label="Calendar">

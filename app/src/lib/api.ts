@@ -17,7 +17,7 @@ import type {
 } from "./repoTypes";
 import type { BoardInfo, BoardTemplate, GhBoard, GhProjectRef, VaultKanban } from "./boardTypes";
 import type { EchoCliInfo, EchoInfo, EchoModelOptions, EchoRunResult } from "./echoTypes";
-import type { AlwaysStatus, Clock, FileWatchStatus, CronPreview, MonitorSchedule, TimezoneInfo, WfEdge, WfNode, WfRun, Workflow, WfMonitorDay, WfPlanned } from "./workflowTypes";
+import type { AlwaysStatus, Clock, FileWatchStatus, RepoValidation, RepoWatchStatus, CronPreview, MonitorSchedule, TimezoneInfo, WfEdge, WfNode, WfRun, Workflow, WfMonitorDay, WfPlanned } from "./workflowTypes";
 import type { Account, CalEvent, Calendar, CalendarSource, Connectors, DetectedProvider, EventInput, OAuthFlow, OAuthStatus, RemoteCalendar } from "./calTypes";
 
 export class ApiError extends Error {
@@ -226,6 +226,11 @@ export const workflowApi = {
   always: (id: string) => request<AlwaysStatus[]>("GET", `${w(id)}/always`),
   /** The watch state of each File changed node of a workflow. */
   watch: (id: string) => request<FileWatchStatus[]>("GET", `${w(id)}/watch`),
+  /** The watch state of each Repo changed node of a workflow. */
+  repoWatch: (id: string) => request<RepoWatchStatus[]>("GET", `${w(id)}/repo-watch`),
+  /** Repo changed: check a local repo (registered id, or a folder to register) or a remote URL and list its branches. */
+  validateRepo: (body: { source: "local" | "remote"; repo_id?: string; url?: string; path?: string; branch?: string; register_repo?: boolean }) =>
+    request<RepoValidation>("POST", "/api/workflows/validate/repo", body),
   /** Stop a run: the running step finishes, nothing else starts; the run ends as "stopped". */
   stopRun: (id: string, runId: string) => request<WfRun>("POST", `${w(id)}/runs/${encodeURIComponent(runId)}/stop`),
   /** One local day (YYYY-MM-DD): runs that happened and runs planned. */

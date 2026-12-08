@@ -198,3 +198,29 @@
 .wf-fp-empty { padding: 10px; text-align: center; }
 .wf-fp-hit { background: none; color: var(--accent); font-weight: 600; }
 .wf-fp-check { flex-shrink: 0; color: var(--accent); }
+
+/* Repo changed: Local / Remote, the repo check and a node whose repo can't be read */
+.wf-repowatch .wf-repo-src { margin: 0; }
+.wf-repowatch .wf-sched-row .wf-repo-pick { flex: 1; min-width: 0; }
+.wf-repowatch .input.wf-repo-url { width: 100%; font-family: var(--font-mono, ui-monospace, monospace); font-size: 12.5px; }
+.wf-repowatch .is-invalid { border-color: var(--danger); }
+.wf-repowatch .is-invalid:focus { box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 25%, transparent); }
+.wf-field-error { display: flex; align-items: center; gap: 6px; color: var(--danger); }
+.wf-repo-check { display: flex; align-items: center; gap: 8px; padding: 6px 6px 6px 10px; border-radius: var(--radius-m, 8px); border: 1px solid var(--border); background: var(--bg-secondary); color: var(--text-normal); }
+.wf-repo-check > .icon { flex-shrink: 0; }
+.wf-repo-check > .wf-repo-check-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.wf-repo-check.tone-ok > .icon { color: var(--success); }
+.wf-repo-check.tone-idle > .icon { color: var(--text-muted); }
+.wf-repo-check.tone-error { border-color: color-mix(in srgb, var(--danger) 50%, transparent); background: color-mix(in srgb, var(--danger) 8%, transparent); }
+.wf-repo-check.tone-error > .icon { color: var(--danger); }
+.wf-node.has-issue { border-color: var(--danger); }
+.wf-node.has-issue.selected { box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 25%, transparent); }
+.wf-node-issue .icon { color: var(--danger); }
+.wf-repo-check > .wf-repo-check-text { display: flex; flex-direction: column; gap: 2px; }
+.wf-repo-check-detail { overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.wf-repo-check.tone-warn { border-color: color-mix(in srgb, var(--warning, var(--text-muted)) 50%, transparent); background: color-mix(in srgb, var(--warning, var(--text-muted)) 10%, transparent); }
+.wf-repo-check.tone-warn > .icon { color: var(--warning, var(--text-muted)); }
+.wf-repo-check > .icon-button { flex-shrink: 0; align-self: center; }
+/* Repo changed: the watch status box wraps long paths and URLs and clamps git's message */
+.wf-always-status.wf-repo-status > span:not(.icon) { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.wf-repo-status-detail { overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }

@@ -9,6 +9,7 @@ import type { WfMonitorDay, WfPlanned, WfRunSummary } from "../lib/workflowTypes
 import { useApp } from "../store";
 import { alwaysStatusText } from "./always";
 import { watchStatusText } from "./filewatch";
+import { repoStatusText } from "./repowatch";
 import { useWorkflows } from "./store";
 
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -176,11 +177,14 @@ export function WorkflowMonitor() {
         <div className="wf-mon-listening">
           <span className="field-label">Waiting for changes <span className="muted tiny">these start when something changes, so they can't be planned</span></span>
           {shown.listening.map((l) => {
-            const st = l.kind === "file" && l.state ? watchStatusText({ state: l.state, warning: l.warning, watch_seconds: l.watch_seconds ?? 60 }) : null;
+            const st = !l.state ? null
+              : l.kind === "file" ? watchStatusText({ state: l.state, warning: l.warning, watch_seconds: l.watch_seconds ?? 60 })
+              : l.kind === "repo" ? repoStatusText({ state: l.state, warning: l.warning })
+              : null;
             return (
               <button key={`${l.workflow_id}:${l.node_id}`} className={`wf-mon-listen${st ? ` tone-${st.tone}` : ""}`} onClick={() => open(l.workflow_id)}
                 title={st?.text || undefined}>
-                <Icon name={l.kind === "file" ? "edit_document" : "sensors"} size={16} /> <strong>{l.workflow}</strong>
+                <Icon name={l.kind === "file" ? "edit_document" : l.kind === "repo" ? "account_tree" : "sensors"} size={16} /> <strong>{l.workflow}</strong>
                 <span className="muted tiny">
                   {l.label}
                   {st && (l.state === "missing" || l.state === "error") && ` · ${st.text}`}
