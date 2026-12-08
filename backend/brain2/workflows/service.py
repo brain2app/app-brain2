@@ -41,6 +41,12 @@ Each scheduled minute fires once: the last fired minute of every schedule node i
 minute twice, and a run missed by more than ``SCHEDULE_GRACE`` (the app was closed, the computer slept) is skipped.
 ``planned(start, end)`` lists the upcoming scheduled runs for the monitor.
 
+Every WHEN node that runs on time (On Schedule, Always on, File changed, Repo changed, Calendar event) has one
+entry in the monitor's schedule registry (``monitor.MonitorRegistry``, ``internal-monitor/monitor.json``). It is
+kept in sync on create / update / delete / duplicate and rebuilt from the workflow files at startup (and whenever
+they change on disk); the scheduler and ``planned`` read their schedules from it. ``list()`` reports each
+workflow's ``schedule_count``.
+
 Every node type belongs to one category (``NODE_TYPES``), shown in the editor in this order:
 
 WHEN        trigger.manual · trigger.schedule · trigger.repo · trigger.calendar · (legacy) trigger.vault
@@ -68,6 +74,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import cron as cronlib
 from .clocks import OS_ALIASES, os_timezone_name
+from .monitor import MonitorRegistry
 
 WHEN, OPERATOR, DO = "when", "operator", "do"
 CATEGORIES = (WHEN, OPERATOR, DO)
@@ -244,6 +251,10 @@ class WorkflowService:
         self._thread: threading.Thread | None = None
         self._active: set[str] = set()
         self._stops: dict[str, threading.Event] = {}  # run id -> stop flag, while the run executes
+        # The monitor's schedule registry (internal-monitor/monitor.json), rebuilt from the workflow files now.
+        self.registry = MonitorRegistry(Path(home))
+        self._files_sig: tuple | None = None
+        self.refresh_registry(force=True)
 
     # ------------------------------------------------------------ storage
     def _file(self, wid: str) -> Path:
@@ -251,20 +262,63 @@ class WorkflowService:
             raise WorkflowNotFound("Workflow not found")
         return self.root / f"{wid}.json"
 
-    def list(self) -> list[dict[str, Any]]:
+    def _workflow_files(self) -> list[Path]:
         if not self.root.is_dir():
             return []
+        # run lists, scheduler state and other files are not workflows
+        return [f for f in self.root.glob("*.json") if not f.name.endswith(".runs.json") and WF_ID_RE.fullmatch(f.stem)]
+
+    def _workflows(self) -> list[dict[str, Any]]:
+        """Every readable workflow file, as stored, in the user's order."""
         out = []
-        for f in self.root.glob("*.json"):
-            if f.name.endswith(".runs.json") or not WF_ID_RE.fullmatch(f.stem):
-                continue  # run lists, scheduler state, monitor files
+        for f in self._workflow_files():
             try:
                 wf = json.loads(f.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 continue
+            if isinstance(wf, dict) and wf.get("id") == f.stem:
+                out.append(wf)
+        return sorted(out, key=lambda w: (w.get("sort_order", 0), str(w.get("name", "")).lower()))
+
+    def list(self) -> list[dict[str, Any]]:
+        out = self._workflows()
+        counts = self.registry.counts()
+        for wf in out:
             wf["last_run"] = (self.runs(wf["id"])[:1] or [None])[0]
-            out.append(wf)
-        return sorted(out, key=lambda w: (w.get("sort_order", 0), w.get("name", "").lower()))
+            wf["schedule_count"] = counts.get(wf["id"], 0)  # entries in the monitor's schedule registry
+        return out
+
+    # ------------------------------------------------------------ monitor schedule registry
+    def _files_signature(self) -> tuple:
+        sig = []
+        for f in self._workflow_files():
+            try:
+                st = f.stat()
+            except OSError:
+                continue
+            sig.append((f.name, st.st_mtime_ns, st.st_size))
+        return tuple(sorted(sig))
+
+    def refresh_registry(self, force: bool = False) -> None:
+        """Rebuild the registry from the workflow files when they changed on disk (startup, files changed
+        outside the app, e.g. a sync); cheap when nothing changed (only the files are stat'ed)."""
+        sig = self._files_signature()
+        if not force and sig == self._files_sig:
+            return
+        with self._lock:
+            self.registry.rebuild(self._workflows())
+            self._files_sig = sig
+
+    def monitor_schedules(self, workflow_id: str | None = None) -> list[dict[str, Any]]:
+        """The registry's entries (optionally of one workflow), with the workflow and node names."""
+        self.refresh_registry()
+        wfs = {w["id"]: w for w in self._workflows()}
+        out = []
+        for e in self.registry.list(workflow_id):
+            wf = wfs.get(e["workflow_id"]) or {}
+            node = next((n for n in wf.get("nodes") or [] if n.get("id") == e["node_id"]), None)
+            out.append({**e, "workflow": wf.get("name"), "node": node_name(node) if node else None})
+        return out
 
     def get(self, wid: str) -> dict[str, Any]:
         f = self._file(wid)
@@ -344,8 +398,10 @@ class WorkflowService:
         with self._lock:
             wf["id"] = uuid.uuid4().hex[:12]
             wf["created_at"] = wf["updated_at"] = now_iso()
-            wf["sort_order"] = len(self.list())
+            wf["sort_order"] = len(self._workflows())
             self._save(wf)
+            self.registry.sync(wf)
+            self._files_sig = self._files_signature()
         self.publish({"type": "workflows.changed"})
         return wf
 
@@ -358,6 +414,8 @@ class WorkflowService:
             self._check(wf)
             wf["updated_at"] = now_iso()
             self._save(wf)
+            self.registry.sync(wf)
+            self._files_sig = self._files_signature()
         self.publish({"type": "workflows.changed"})
         return wf
 
@@ -365,7 +423,10 @@ class WorkflowService:
         f = self._file(wid)
         if not f.is_file():
             raise WorkflowNotFound("Workflow not found")
-        f.unlink()
+        with self._lock:
+            f.unlink()
+            self.registry.remove(wid)
+            self._files_sig = self._files_signature()
         self._runs_file(wid).unlink(missing_ok=True)
         self._forget_schedules(wid)
         self.publish({"type": "workflows.changed"})
@@ -879,36 +940,33 @@ class WorkflowService:
             raise WorkflowError("start and end need a timezone")
         osz = self._os_zone()
         out: list[dict[str, Any]] = []
-        for w in workflows if workflows is not None else self.list():
-            if not w.get("enabled"):
+        for w, n in self._scheduled_nodes(("schedule",), workflows):
+            if n.get("type") != "trigger.schedule":
                 continue
-            for n in w.get("nodes") or []:
-                if n.get("type") != "trigger.schedule":
-                    continue
-                spec = cronlib.schedule_spec(n.get("data") or {})
-                if spec is None:
-                    continue
-                z, warning, clock_name = self._schedule_zone(spec.clock_id)
-                if spec.cron:
-                    times = cronlib.occurrences(spec.cron, start, end, tz=z, limit=PLANNED_LIMIT)
-                else:
-                    step = timedelta(minutes=spec.interval or 60)
-                    t = self._last_fired(f"{w['id']}:{n['id']}") or self.clock()
-                    t = t + step
-                    if t < start:
-                        t += step * -(-(start - t) // step)
-                    times = []
-                    while t < end and len(times) < PLANNED_LIMIT:
-                        times.append(t)
-                        t += step
-                label = spec.label + (f" ({clock_name})" if clock_name else "")
-                for t in times:
-                    item = {"workflow_id": w["id"], "workflow": w.get("name"), "node_id": n["id"], "node": node_name(n),
-                            "at": t.astimezone(osz).isoformat(), "label": label, "clock_id": spec.clock_id,
-                            "cron": spec.cron, "interval": spec.interval}
-                    if warning:
-                        item["warning"] = warning
-                    out.append(item)
+            spec = cronlib.schedule_spec(n.get("data") or {})
+            if spec is None:
+                continue
+            z, warning, clock_name = self._schedule_zone(spec.clock_id)
+            if spec.cron:
+                times = cronlib.occurrences(spec.cron, start, end, tz=z, limit=PLANNED_LIMIT)
+            else:
+                step = timedelta(minutes=spec.interval or 60)
+                t = self._last_fired(f"{w['id']}:{n['id']}") or self.clock()
+                t = t + step
+                if t < start:
+                    t += step * -(-(start - t) // step)
+                times = []
+                while t < end and len(times) < PLANNED_LIMIT:
+                    times.append(t)
+                    t += step
+            label = spec.label + (f" ({clock_name})" if clock_name else "")
+            for t in times:
+                item = {"workflow_id": w["id"], "workflow": w.get("name"), "node_id": n["id"], "node": node_name(n),
+                        "at": t.astimezone(osz).isoformat(), "label": label, "clock_id": spec.clock_id,
+                        "cron": spec.cron, "interval": spec.interval}
+                if warning:
+                    item["warning"] = warning
+                out.append(item)
         out.sort(key=lambda p: datetime.fromisoformat(p["at"]))
         return out
 
@@ -962,16 +1020,33 @@ class WorkflowService:
                 out.extend(g)
         return out
 
+    def _scheduled_nodes(self, kinds: tuple[str, ...], workflows: list[dict[str, Any]] | None = None
+                         ) -> list[tuple[dict, dict]]:
+        """``(workflow, node)`` for every enabled entry of the monitor's registry of the given kinds, in
+        registry order. The registry is refreshed first when workflow files changed on disk."""
+        self.refresh_registry()
+        if workflows is None:
+            workflows = self._workflows()
+        wfs = {w["id"]: w for w in workflows if w.get("enabled")}
+        out = []
+        for e in self.registry.list():
+            if not e.get("enabled") or e.get("kind") not in kinds:
+                continue
+            wf = wfs.get(e["workflow_id"])
+            node = next((n for n in (wf or {}).get("nodes") or [] if n.get("id") == e["node_id"]), None)
+            if wf is not None and node is not None:
+                out.append((wf, node))
+        return out
+
     def tick(self) -> None:
-        """Called every ~20 s: schedules and upcoming calendar events."""
+        """Called every ~20 s: the schedules and calendar events of the monitor's registry."""
         now = self.clock()
-        for wf in self._enabled():
-            for n in wf["nodes"]:
-                d = n.get("data") or {}
-                if n["type"] == "trigger.schedule":
-                    self._tick_schedule(wf, n, d, now)
-                elif n["type"] == "trigger.calendar" and self.calendars:
-                    self._tick_calendar(wf, n, d, now)
+        for wf, n in self._scheduled_nodes(("schedule", "calendar")):
+            d = n.get("data") or {}
+            if n["type"] == "trigger.schedule":
+                self._tick_schedule(wf, n, d, now)
+            elif n["type"] == "trigger.calendar" and self.calendars:
+                self._tick_calendar(wf, n, d, now)
 
     def _tick_schedule(self, wf: dict, n: dict, d: dict, now: datetime) -> None:
         """Fire the node's latest scheduled minute in ``(last fired, now]`` if it is at most ``SCHEDULE_GRACE`` old.

@@ -982,6 +982,11 @@ def create_app(
     def stop_workflow_run(wid: str, run_id: str):
         return workflows.request_stop(wid, run_id)
 
+    # ---------------------------------------------------------------- monitor
+    @app.get("/api/monitor/schedules", dependencies=[api])
+    def monitor_schedules(workflow_id: str | None = None):
+        return workflows.monitor_schedules(workflow_id)
+
     # ---------------------------------------------------------------- clocks
     @app.get("/api/clocks", dependencies=[api])
     def list_clocks():

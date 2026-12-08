@@ -17,7 +17,7 @@ import type {
 } from "./repoTypes";
 import type { BoardInfo, BoardTemplate, GhBoard, GhProjectRef, VaultKanban } from "./boardTypes";
 import type { EchoCliInfo, EchoInfo, EchoModelOptions, EchoRunResult } from "./echoTypes";
-import type { Clock, CronPreview, TimezoneInfo, WfEdge, WfNode, WfRun, Workflow, WfMonitorDay, WfPlanned } from "./workflowTypes";
+import type { Clock, CronPreview, MonitorSchedule, TimezoneInfo, WfEdge, WfNode, WfRun, Workflow, WfMonitorDay, WfPlanned } from "./workflowTypes";
 import type { Account, CalEvent, Calendar, CalendarSource, Connectors, DetectedProvider, EventInput, OAuthFlow, OAuthStatus, RemoteCalendar } from "./calTypes";
 
 export class ApiError extends Error {
@@ -232,6 +232,12 @@ export const workflowApi = {
   /** Check a CRON expression on a clock and list its next runs. */
   cron: (expr: string, clock = "os", count = 5) =>
     request<CronPreview>("GET", `/api/workflows/cron?expr=${encodeURIComponent(expr)}&clock=${encodeURIComponent(clock)}&count=${count}`),
+};
+
+export const monitorApi = {
+  /** The monitor's schedules (one per WHEN node that runs on time), optionally of one workflow. */
+  schedules: (workflowId?: string) =>
+    request<MonitorSchedule[]>("GET", "/api/monitor/schedules", undefined, workflowId ? { workflow_id: workflowId } : undefined),
 };
 
 const ck = (id: string) => `/api/clocks/${encodeURIComponent(id)}`;

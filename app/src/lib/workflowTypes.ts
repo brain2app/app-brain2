@@ -70,6 +70,26 @@ export interface Workflow {
   created_at: string;
   updated_at: string;
   last_run?: WfRun | null;
+  /** How many schedules of the monitor this workflow has (one per WHEN node that runs on time). */
+  schedule_count?: number;
+}
+
+export type MonitorScheduleKind = "schedule" | "always" | "file" | "repo" | "calendar";
+
+/** GET /api/monitor/schedules: one entry of the monitor's schedule registry (monitor.json). */
+export interface MonitorSchedule {
+  /** "<workflow id>:<node id>" */
+  id: string;
+  workflow_id: string;
+  node_id: string;
+  kind: MonitorScheduleKind;
+  cron?: string;
+  interval_seconds?: number;
+  clock_id: string;
+  enabled: boolean;
+  /** Names, added by the API (null when the workflow or node can't be read). */
+  workflow?: string | null;
+  node?: string | null;
 }
 
 /** A finished (or running) run, as the monitor lists it. */
