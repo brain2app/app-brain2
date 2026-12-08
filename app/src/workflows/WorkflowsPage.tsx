@@ -35,6 +35,8 @@ import { WorkflowMonitor } from "./Monitor";
 import { AlwaysEditor } from "./AlwaysEditor";
 import { CalendarEventEditor } from "./CalendarEventEditor";
 import { FileWatchEditor } from "./FileWatchEditor";
+import { ConditionEditor } from "./ConditionEditor";
+import { convertFilter } from "./conditions";
 import { RepoWatchEditor } from "./RepoWatchEditor";
 import { repoIssue, repoIssueTitle, sourceOf, validationKey } from "./repowatch";
 import { useRepoChecks } from "./repoChecks";
@@ -424,7 +426,7 @@ function Editor({ initial }: { initial: Workflow }) {
       position = flow.screenToFlowPosition({ x: r.left + r.width / 2 - 120, y: r.top + r.height / 2 - 40 });
     }
     if (snapRef.current) position = toGrid(position);
-    const node: FlowNode = { id: newId(), type: "wf", position, data: { wtype: type, config: { ...kind.defaults } }, selected: true };
+    const node: FlowNode = { id: newId(), type: "wf", position, data: { wtype: type, config: structuredClone(kind.defaults) }, selected: true };
     setNodes((ns) => [...ns.map((n) => ({ ...n, selected: false })), node]);
     // Connected from the first exit of the selected node.
     if (after && !isWhen(type)) setEdges((es) => [...es, newFlowEdge(`e${newId()}`, after.id, exitsOf(after.data.wtype)[0], node.id)]);
@@ -437,6 +439,14 @@ function Editor({ initial }: { initial: Workflow }) {
 
   const updateConfig = (id: string, patch: Record<string, unknown>) => {
     setNodes((ns) => ns.map((n) => (n.id === id ? { ...n, data: { ...n.data, config: { ...n.data.config, ...patch } } } : n)));
+    dirty();
+  };
+  /** "Convert to IF" on a legacy filter node: same behaviour, its edges now leave from TRUE. */
+  const convertToIf = (id: string) => {
+    const next = convertFilter(latest.current.nodes, latest.current.edges, id);
+    setNodes(next.nodes);
+    // Re-made from the stored shape so they look like any TRUE edge (colour, label).
+    setEdges(next.edges.map((e) => (e.source === id ? { ...newFlowEdge(e.id, e.source, e.sourceHandle, e.target), targetHandle: e.targetHandle } : e)));
     dirty();
   };
   const removeNode = (id: string) => {
@@ -570,7 +580,8 @@ function Editor({ initial }: { initial: Workflow }) {
             <RunsPanel workflowId={initial.id} nodes={nodes} />
           ) : sel ? (
             <Inspector key={sel.id} node={sel} step={steps[sel.id]} onChange={(p) => updateConfig(sel.id, p)} onRemove={() => removeNode(sel.id)}
-              onRun={isWhen(sel.data.wtype) ? () => run(sel.id) : undefined} workflowId={initial.id} enabled={enabled} />
+              onRun={isWhen(sel.data.wtype) ? () => run(sel.id) : undefined} workflowId={initial.id} enabled={enabled}
+              nodes={nodes} edges={edges} onConvert={() => convertToIf(sel.id)} />
           ) : (
             <div className="wf-side-empty muted small">
               <Icon name="ads_click" size={28} />
@@ -629,8 +640,11 @@ function Field({ label, children, hint }: { label: string; children: React.React
 
 const VARS_HINT = "Use {{input}} (previous node's result), {{trigger}}, {{date}}, {{time}}.";
 
-function Inspector({ node, step, onChange, onRemove, onRun, workflowId, enabled }: {
+function Inspector({ node, step, onChange, onRemove, onRun, workflowId, enabled, nodes, edges, onConvert }: {
   node: FlowNode;
+  nodes: FlowNode[];
+  edges: Edge[];
+  onConvert: () => void;
   step?: WfStep;
   workflowId?: string;
   enabled?: boolean;
@@ -760,8 +774,15 @@ function Inspector({ node, step, onChange, onRemove, onRun, workflowId, enabled 
           </Field>
         </>
       )}
+      {node.data.wtype === "op.if" && <ConditionEditor nodeId={node.id} workflowId={workflowId} data={d} onChange={onChange} nodes={nodes} edges={edges} />}
       {node.data.wtype === "filter" && (
         <>
+          <div className="wf-convert">
+            <span className="muted tiny">“Only if…” is an older node. An IF does the same and more: TRUE and FALSE exits, any condition.</span>
+            <button className="btn btn-small" onClick={onConvert} title="Replace this node by an IF that behaves the same; its connections leave from TRUE">
+              <Icon name="call_split" size={16} /> Convert to IF
+            </button>
+          </div>
           <Field label="Continue if the input contains" hint="Empty = continue when the input isn't empty">
             <input className="input" value={d.contains ?? ""} onChange={set("contains")} />
           </Field>

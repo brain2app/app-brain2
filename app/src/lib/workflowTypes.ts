@@ -3,8 +3,8 @@ export type NodeCategory = "when" | "operator" | "do";
 
 /** WHEN node types (they start a run; nothing connects into them). trigger.vault is legacy. */
 export type TriggerType = "trigger.manual" | "trigger.schedule" | "trigger.always" | "trigger.file" | "trigger.vault" | "trigger.repo" | "trigger.calendar";
-/** OPERATOR node types. filter is legacy. */
-export type OperatorType = "filter";
+/** OPERATOR node types. filter is legacy (superseded by op.if = IF). */
+export type OperatorType = "op.if" | "filter";
 /** DO node types (stored type strings never change: agent = Ask an echo, vault.write = Write a doc, repo.command = Run in terminal). */
 export type DoType = "agent" | "vault.write" | "repo.command";
 export type WfNodeType = TriggerType | OperatorType | DoType;
@@ -275,4 +275,17 @@ export interface RepoValidation {
   warning?: string;
   /** The repo registered from a picked folder. */
   repo?: { id: string; name: string; path: string };
+}
+
+/** POST /api/workflows/{id}/conditions/preview: IF conditions evaluated against the latest run. */
+export interface ConditionPreview {
+  run_id: string | null;
+  run_started_at: string | null;
+  /** What {{input}} was (the node's input in that run, or the output of the node connected into it). */
+  input: string;
+  /** null when it can't be decided (no condition, a bad pattern). */
+  result: boolean | null;
+  error: string | null;
+  match?: "all" | "any";
+  conditions: { left: string; op: string; right: string; result: boolean | null; error?: string; missing?: string[] }[];
 }

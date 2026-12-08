@@ -251,6 +251,12 @@ class CronPreviewBody(BaseModel):
     start: str | None = None
 
 
+class ConditionPreviewBody(BaseModel):
+    node_id: str | None = None
+    data: dict[str, Any] | None = None
+    input: str | None = None
+
+
 class ClockCreate(BaseModel):
     name: str
     tz: str
@@ -994,6 +1000,11 @@ def create_app(
     @app.post("/api/workflows/{wid}/run", dependencies=[api])
     def run_workflow(wid: str, body: WorkflowRun):
         return workflows.start(wid, body.trigger_id, body.input, origin="manual")
+
+    @app.post("/api/workflows/{wid}/conditions/preview", dependencies=[api])
+    def workflow_condition_preview(wid: str, body: ConditionPreviewBody):
+        """IF condition builder: evaluates the conditions against the workflow's latest run (nothing is stored)."""
+        return workflows.condition_preview(wid, body.node_id, body.data, body.input)
 
     @app.get("/api/workflows/{wid}/runs", dependencies=[api])
     def workflow_runs(wid: str):

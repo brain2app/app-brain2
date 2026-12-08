@@ -76,7 +76,7 @@ time). Each fire has a dedupe key ``<workflow>:<node>:<event id>:<event start>``
 Every node type belongs to one category (``NODE_TYPES``), shown in the editor in this order:
 
 WHEN        trigger.manual · trigger.schedule · trigger.always · trigger.file · trigger.repo · trigger.calendar · (legacy) trigger.vault
-OPERATORS   (legacy) filter
+OPERATORS   op.if · (legacy) filter
 DO          agent · vault.write · repo.command
 
 Stored type strings never change, so older workflow files keep loading. ``RESERVED_TYPES`` lists the ids
@@ -100,6 +100,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import always as alwayslib
 from . import calevent as calevlib
+from . import conditions as condlib
 from . import cron as cronlib
 from . import filewatch as filelib
 from . import repowatch as repolib
@@ -118,6 +119,7 @@ NODE_TYPES: dict[str, str] = {
     "trigger.repo": WHEN,  # Repo changed: commit watch of a local or remote branch (repowatch.py)
     "trigger.calendar": WHEN,  # Calendar event: any / one event / a date + hour, at the event's or a custom time
     "trigger.vault": WHEN,  # legacy: "Note changed", superseded by trigger.file
+    "op.if": OPERATOR,  # IF: conditions (conditions.py), exits TRUE / FALSE, passes its input on unchanged
     "filter": OPERATOR,  # legacy: "Only if…", superseded by op.if
     "agent": DO,  # Ask an echo
     "vault.write": DO,  # Write a doc
@@ -127,7 +129,6 @@ NODE_TYPES: dict[str, str] = {
 # Ids reserved for node kinds that are not implemented yet: still rejected by validation.
 RESERVED_TYPES: dict[str, str] = {
     "trigger.message": WHEN,
-    "op.if": OPERATOR,
     "op.case": OPERATOR,
     "op.aggregate": OPERATOR,
     "op.set_var": OPERATOR,
@@ -251,13 +252,24 @@ class RunContext:
         return None
 
 
-def render(template: str, vars: dict[str, str], ctx: RunContext | None = None) -> str:
-    """Fill ``{{name}}`` from ``vars`` and node / var / clock references from ``ctx``; unknown ones stay as written."""
+def is_reference(expr: str) -> bool:
+    """True for a node / var / clock / trigger reference (``node.x``, ``var.X``...)."""
+    return any(r.fullmatch(expr) for r in (NODE_REF_RE, VAR_REF_RE, CLOCK_REF_RE, TRIGGER_REF_RE))
+
+
+def render(template: str, vars: dict[str, str], ctx: RunContext | None = None, *,
+           missing: list[str] | None = None) -> str:
+    """Fill ``{{name}}`` from ``vars`` and node / var / clock references from ``ctx``; unknown ones stay as written.
+    With ``missing`` (a list), a reference that has no value in this run becomes empty text and is added to it
+    (conditions read "a node that didn't run" as empty)."""
     def sub(m: re.Match) -> str:
         expr = m.group(1)
         if expr in vars:
             return str(vars[expr])
         value = ctx.resolve(expr) if ctx else None
+        if value is None and missing is not None and is_reference(expr):
+            missing.append(expr)
+            return ""
         return m.group(0) if value is None else str(value)
     return VAR_RE.sub(sub, template or "")
 
@@ -428,6 +440,13 @@ class WorkflowService:
                     calevlib.normalize(n["data"])
                 except calevlib.CalendarTriggerError as e:
                     raise WorkflowError(f"{node_name(n) or 'Calendar event'}: {e}") from None
+            elif n["type"] == "op.if":
+                if not isinstance(n.get("data"), dict):
+                    n["data"] = {}
+                try:
+                    condlib.normalize(n["data"])
+                except condlib.ConditionError as e:
+                    raise WorkflowError(f"{node_name(n) or 'IF'}: {e}") from None
         types = {n["id"]: n["type"] for n in nodes}
         edges = []
         seen: set[tuple[str, str, str]] = set()
@@ -934,6 +953,12 @@ class WorkflowService:
             if hit == bool(d.get("negate")):
                 raise Stop(f"Stopped: the input {'contains' if d.get('negate') else 'does not contain'} “{needle}”" if needle else "Stopped: empty input")
             return data
+        if kind == "op.if":
+            try:
+                ok, _details = condlib.evaluate(d, lambda t: render(t, vars, ctx, missing=[]))
+            except condlib.ConditionError as e:
+                raise WorkflowError(f"{node_name(node) or 'IF'}: {e}") from None
+            return data, ("true" if ok else "false")
         if kind == "agent":
             if not self.echoes or not d.get("echo_id"):
                 raise WorkflowError("Pick the echo (agent) for this step")
@@ -973,6 +998,77 @@ class WorkflowService:
                 raise WorkflowError(res.get("error") or f"The command stopped with exit code {res['code']}")
             return res.get("output") or ""
         raise WorkflowError(f"{kind} can't run as a step")
+
+    def condition_preview(self, wid: str, node_id: str | None = None, data: dict[str, Any] | None = None,
+                          input: str | None = None) -> dict[str, Any]:
+        """Evaluates IF conditions (``data``, default: the stored node's) against the latest run of the workflow,
+        for the condition builder's live preview. ``{{input}}`` is what reached the node in that run (or, when it
+        didn't run, the latest output of a node connected into it); ``input`` overrides it. Node references read
+        that run's step outputs. Nothing is stored."""
+        wf = self.get(wid)
+        nodes = {n["id"]: n for n in wf["nodes"]}
+        if data is None:
+            node = nodes.get(node_id or "")
+            if not node:
+                raise WorkflowError("This node isn't saved yet")
+            data = node.get("data") or {}
+        if not isinstance(data, dict):
+            raise WorkflowError("The conditions must be an object")
+        runs = [r for r in self.runs(wid) if r.get("steps")]
+        run = next((r for r in runs if any(s.get("node_id") == node_id for s in r["steps"])), runs[0] if runs else None)
+        steps = run["steps"] if run else []
+        payload = str(steps[0].get("output") or "") if steps else ""
+        tdata = dict(run.get("trigger_data") or {}) if run else {}
+        if tdata:
+            tdata.setdefault("content", payload)
+        ctx = RunContext(payload, self._clock_value, tdata)
+        incoming = {e["source"] for e in wf["edges"] if e["target"] == node_id}
+        got_input: str | None = None
+        fallback: str | None = None
+        for st in steps:
+            if st.get("status") != "done":
+                if st.get("node_id") == node_id:
+                    got_input = str(st.get("input") or "")
+                continue
+            n = nodes.get(st.get("node_id")) or {"id": st.get("node_id"), "data": {}}
+            ctx.record(n, str(st.get("output") or ""), st.get("exit") or DEFAULT_EXIT)
+            if st.get("node_id") == node_id:
+                got_input = str(st.get("input") or "")
+            elif st.get("node_id") in incoming:
+                fallback = str(st.get("output") or "")
+        value = input if input is not None else (got_input if got_input is not None else (fallback or ""))
+        vars = self._vars(wf, value, payload)
+        out: dict[str, Any] = {"run_id": run["id"] if run else None, "run_started_at": run.get("started_at") if run else None,
+                               "input": value[:2000], "result": None, "error": None, "conditions": []}
+        try:
+            conds = condlib.conditions_of(data)
+            match = condlib.match_of(data)
+        except condlib.ConditionError as e:
+            out["error"] = str(e)
+            return out
+        out["match"] = match
+        results: list[bool] = []
+        for c in conds:
+            missing: list[str] = []
+            left = render(c["left"], vars, ctx, missing=missing)
+            right = render(c["right"], vars, ctx, missing=missing) if condlib.takes_right(c["op"]) else ""
+            item: dict[str, Any] = {"left": left[:2000], "op": c["op"], "right": right[:2000], "result": None}
+            if missing:
+                item["missing"] = sorted(set(missing))
+            try:
+                item["result"] = condlib.compare(left, c["op"], right, c["case_sensitive"])
+                results.append(item["result"])
+            except condlib.ConditionError as e:
+                item["error"] = str(e)
+            out["conditions"].append(item)
+        errors = [c["error"] for c in out["conditions"] if c.get("error")]
+        if not conds:
+            out["error"] = "Add a condition to this IF"
+        elif errors:
+            out["error"] = errors[0]
+        else:
+            out["result"] = all(results) if match == "all" else any(results)
+        return out
 
     # ------------------------------------------------------------ automatic triggers
     def _enabled(self) -> list[dict[str, Any]]:

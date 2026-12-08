@@ -230,3 +230,29 @@
 .wf-calevent-slot > .input[type="date"] { flex: 1 1 auto; min-width: 0; }
 .wf-calevent-slot > .input[type="time"] { flex: 0 0 120px; }
 .wf-calevent-dot { flex-shrink: 0; width: 8px; height: 8px; border-radius: 50%; margin: 0 4px; }
+
+/* IF condition builder (ConditionEditor) */
+.wf-cond { display: flex; flex-direction: column; gap: 12px; }
+.wf-cond > .wf-field > .field-label { margin-bottom: 2px; }
+.wf-cond-preview-head .field-label { margin: 0; }
+.wf-cond .spacer { flex: 1; }
+.wf-cond-match { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12.5px; color: var(--text-muted); margin-bottom: 4px; }
+.wf-cond-match .select { flex: 1; min-width: 0; }
+.wf-cond-item { display: flex; flex-direction: column; gap: 6px; padding: 6px 8px 8px; margin-bottom: 4px; border: 1px solid var(--border); border-radius: var(--radius-m, 8px); background: var(--bg-primary); }
+.wf-cond-head { display: flex; align-items: center; gap: 6px; min-height: 22px; }
+.wf-cond-head .icon-button { width: 22px; height: 22px; }
+.wf-cond-join { font-size: 10.5px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-muted); }
+.wf-cond-join.is-join { padding: 1px 6px; border-radius: 6px; color: var(--accent); background: var(--accent-soft); }
+.wf-cond-row { display: flex; align-items: center; gap: 4px; }
+.wf-cond-row > .select { flex: 1; min-width: 0; }
+.wf-cond-value { display: flex; align-items: center; gap: 4px; }
+.wf-cond-value .input { flex: 1; min-width: 0; }
+.wf-cond .input.mono { font-family: var(--font-mono); font-size: 13px; }
+.wf-cond-case { flex: none; width: 28px; height: 28px; font-size: 12.5px; font-weight: 600; }
+.wf-cond-eval { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; word-break: break-word; }
+.wf-cond-add { align-self: flex-start; display: inline-flex; align-items: center; gap: 4px; }
+.wf-cond-preview { display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--border); padding-top: 10px; }
+.wf-cond-preview-head { display: flex; align-items: center; gap: 6px; }
+.wf-cond-input { color: var(--text-muted); word-break: break-word; }
+.wf-convert { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; padding: 8px; border: 1px dashed var(--border); border-radius: 8px; }
+.wf-convert .btn { display: inline-flex; align-items: center; gap: 4px; }

@@ -255,7 +255,8 @@ def test_exit_registry():
 def test_node_types_endpoint_lists_exits(env):
     res = env.get("/api/workflows/node-types").json()
     assert set(res["exits"]) == set(W.NODE_TYPES)
-    assert all(v == ["out"] for v in res["exits"].values())
+    assert res["exits"]["op.if"] == ["true", "false"]
+    assert all(v == ["out"] for t, v in res["exits"].items() if t not in W.NODE_EXITS)
 
 
 def test_fan_out_from_one_exit_runs_every_target(env):

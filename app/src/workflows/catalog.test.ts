@@ -40,6 +40,7 @@ describe("node registry", () => {
   it("shows the implemented nodes in the palette", () => {
     expect(labels("when")).toEqual(["Run manually", "On Schedule", "Always on", "File changed", "Repo changed", "Calendar event", "Message"]);
     expect(labels("do")).toEqual(["Write a doc", "Ask an echo", "Run in terminal"]);
+    expect(labels("operator")).toEqual(["IF"]);
   });
 
   it("keeps Message as a disabled coming-soon placeholder", () => {
@@ -92,6 +93,10 @@ describe("node registry", () => {
     expect(summary({ id: "f", type: "trigger.file", x: 0, y: 0, data: { vault_id: "v1", path: "Inbox/Todo.md", watch_seconds: 5 } },
       { ...names, vault: (id) => (id === "v1" ? "Notes" : undefined) })).toBe("Todo.md · every 5 s · Notes");
     // Repo changed: the repo, the branch and the watch time; a legacy node reads as local on the current branch.
+    // IF: one condition in words, or how many and how they combine.
+    expect(summary({ id: "i", type: "op.if", x: 0, y: 0, data: { conditions: [{ left: "{{input}}", op: "contains", right: "x" }] } }, names)).toBe("If input contains “x”");
+    expect(summary({ id: "i", type: "op.if", x: 0, y: 0, data: { match: "any", conditions: [{ op: "is_empty" }, { op: "gt", right: "3" }] } }, names)).toBe("If any of 2 conditions");
+    expect(summary({ id: "i", type: "op.if", x: 0, y: 0, data: {} }, names)).toBe("Add a condition");
     expect(summary({ id: "r", type: "trigger.repo", x: 0, y: 0, data: {} }, names)).toBe("Pick a repo");
     expect(summary({ id: "r", type: "trigger.repo", x: 0, y: 0, data: { repo_id: "r1" } }, { ...names, repo: (id) => (id === "r1" ? "app" : undefined) }))
       .toBe("app · current branch · every 1 min");
