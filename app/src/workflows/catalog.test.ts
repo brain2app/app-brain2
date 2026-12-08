@@ -38,7 +38,7 @@ describe("node registry", () => {
   });
 
   it("shows the implemented nodes in the palette", () => {
-    expect(labels("when")).toEqual(["Run manually", "On Schedule", "Always on", "Repo changed", "Calendar event", "Message"]);
+    expect(labels("when")).toEqual(["Run manually", "On Schedule", "Always on", "File changed", "Repo changed", "Calendar event", "Message"]);
     expect(labels("do")).toEqual(["Write a doc", "Ask an echo", "Run in terminal"]);
   });
 
@@ -87,6 +87,10 @@ describe("node registry", () => {
     expect(summary({ id: "a", type: "trigger.always", x: 0, y: 0, data: {} }, names)).toBe("1 min between runs");
     expect(summary({ id: "a", type: "trigger.always", x: 0, y: 0, data: { pause_seconds: 5, clock_id: "tk", window: { from: "09:00", to: "18:00", weekdays: [1, 2, 3, 4, 5] } } },
       { ...names, clock: (id) => (id === "tk" ? "Tokyo" : undefined) })).toBe("5 s between runs · 09:00–18:00 weekdays · Tokyo");
+    // File changed: the file, the watch time and the vault (the canvas cuts the end).
+    expect(summary({ id: "f", type: "trigger.file", x: 0, y: 0, data: {} }, names)).toBe("Pick a file to watch");
+    expect(summary({ id: "f", type: "trigger.file", x: 0, y: 0, data: { vault_id: "v1", path: "Inbox/Todo.md", watch_seconds: 5 } },
+      { ...names, vault: (id) => (id === "v1" ? "Notes" : undefined) })).toBe("Todo.md · every 5 s · Notes");
   });
 
   it("gives every palette entry a label, an icon and a small description, and unique types", () => {

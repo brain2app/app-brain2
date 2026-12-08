@@ -53,9 +53,16 @@ optional active window (counted on its clock), and backs off after 3 failed runs
 memory (``always_status`` for the Inspector and the monitor's ``ongoing`` list); turning the workflow off stops it at
 the next tick. The scheduler sleeps less than its 20 s when a loop is due sooner.
 
+File changed (``trigger.file``, rules in ``filewatch.py``) watches one vault file: every ``watch_seconds`` (the
+interval of its ``file`` entry in the monitor) the scheduler computes the file's MD5; the first check stores the
+baseline (``state.json`` -> ``watches``), a different hash fires the workflow once. The trigger payload is the file's
+content (``{{trigger.vault}}``, ``{{trigger.path}}`` and ``{{trigger.content}}`` read its parts). A missing file is a
+warning, never a fire. A write by a Write a doc step of the same workflow moves the baseline, so it doesn't retrigger;
+a change seen while a run of the workflow is going waits for the run to end.
+
 Every node type belongs to one category (``NODE_TYPES``), shown in the editor in this order:
 
-WHEN        trigger.manual · trigger.schedule · trigger.always · trigger.repo · trigger.calendar · (legacy) trigger.vault
+WHEN        trigger.manual · trigger.schedule · trigger.always · trigger.file · trigger.repo · trigger.calendar · (legacy) trigger.vault
 OPERATORS   (legacy) filter
 DO          agent · vault.write · repo.command
 
@@ -80,6 +87,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import always as alwayslib
 from . import cron as cronlib
+from . import filewatch as filelib
 from .clocks import OS_ALIASES, os_timezone_name
 from .monitor import MonitorRegistry
 
@@ -91,6 +99,7 @@ NODE_TYPES: dict[str, str] = {
     "trigger.manual": WHEN,
     "trigger.schedule": WHEN,
     "trigger.always": WHEN,  # Always on: re-runs after each run, with a pause (always.py)
+    "trigger.file": WHEN,  # File changed: MD5 watch of one vault file (filewatch.py)
     "trigger.repo": WHEN,
     "trigger.calendar": WHEN,
     "trigger.vault": WHEN,  # legacy: "Note changed", superseded by trigger.file
@@ -102,7 +111,6 @@ NODE_TYPES: dict[str, str] = {
 
 # Ids reserved for node kinds that are not implemented yet: still rejected by validation.
 RESERVED_TYPES: dict[str, str] = {
-    "trigger.file": WHEN,
     "trigger.message": WHEN,
     "op.if": OPERATOR,
     "op.case": OPERATOR,
@@ -156,6 +164,7 @@ VAR_RE = re.compile(r"\{\{\s*([^{}]+?)\s*\}\}")
 NODE_REF_RE = re.compile(r'node\.(?:"([^"]+)"|([\w-]+))(?:\.(output|exit|name))?')
 VAR_REF_RE = re.compile(r"var\.([\w-]+)")
 CLOCK_REF_RE = re.compile(r"clock\.([\w-]+)\.(time|date|datetime)")
+TRIGGER_REF_RE = re.compile(r"trigger\.([\w-]+)")
 WF_ID_RE = re.compile(r"[0-9a-f]{6,32}")
 STATE_FILE = "state.json"  # scheduler state (last fired minute per schedule node); machine-local, never synced
 SCHEDULE_GRACE = timedelta(minutes=5)  # a scheduled minute later than this is skipped, not run late
@@ -189,10 +198,12 @@ def node_name(node: dict[str, Any]) -> str:
 class RunContext:
     """What one run knows so far: finished nodes, variables, the trigger payload and the inputs of a join node."""
 
-    def __init__(self, trigger: str = "", clock: Callable[[str, str], str | None] | None = None):
+    def __init__(self, trigger: str = "", clock: Callable[[str, str], str | None] | None = None,
+                 trigger_data: dict[str, Any] | None = None):
         self.nodes: dict[str, dict[str, str]] = {}
         self.vars: dict[str, str] = {}
         self.trigger = trigger
+        self.trigger_data = trigger_data or {}  # named parts of the trigger payload, e.g. File changed's path
         self.inputs: list[str] = []
         self.clock = clock
 
@@ -219,6 +230,9 @@ class RunContext:
         m = CLOCK_REF_RE.fullmatch(expr)
         if m and self.clock:
             return self.clock(m.group(1), m.group(2))
+        m = TRIGGER_REF_RE.fullmatch(expr)
+        if m and m.group(1) in self.trigger_data:
+            return str(self.trigger_data[m.group(1)])
         return None
 
 
@@ -262,6 +276,12 @@ class WorkflowService:
         # Always on loops: "<workflow id>:<node id>" -> {run_id, next_at, errors, ...}; machine-local, in memory.
         self._always: dict[str, dict[str, Any]] = {}
         self._always_lock = threading.RLock()
+        # File changed watches: "<workflow id>:<node id>" -> next check time and the last check's outcome (memory);
+        # the MD5 baselines are in state.json ("watches"). The lock keeps a check and a workflow's own write apart.
+        self._watch_next: dict[str, datetime] = {}
+        self._watch_info: dict[str, dict[str, Any]] = {}
+        self._watch_alive: set[str] = set()
+        self._watch_lock = threading.RLock()
         self._wake = threading.Event()  # wakes the scheduler early (a run finished, a workflow changed)
         # The monitor's schedule registry (internal-monitor/monitor.json), rebuilt from the workflow files now.
         self.registry = MonitorRegistry(Path(home))
@@ -370,6 +390,13 @@ class WorkflowService:
                     alwayslib.normalize(n["data"])
                 except alwayslib.AlwaysError as e:
                     raise WorkflowError(f"{node_name(n) or 'Always on'}: {e}") from None
+            elif n["type"] == "trigger.file":
+                if not isinstance(n.get("data"), dict):
+                    n["data"] = {}
+                try:
+                    filelib.normalize(n["data"])
+                except filelib.FileWatchError as e:
+                    raise WorkflowError(f"{node_name(n) or 'File changed'}: {e}") from None
         types = {n["id"]: n["type"] for n in nodes}
         edges = []
         seen: set[tuple[str, str, str]] = set()
@@ -490,10 +517,12 @@ class WorkflowService:
         self.publish({"type": "workflow.run", "workflow_id": run["workflow_id"], "run": run})
 
     def start(self, wid: str, trigger_id: str | None = None, payload: str = "", label: str = MANUAL_LABEL,
-              wait: bool = False, origin: str | None = None, warnings: list[str] | None = None) -> dict[str, Any]:
+              wait: bool = False, origin: str | None = None, warnings: list[str] | None = None,
+              trigger_data: dict[str, Any] | None = None) -> dict[str, Any]:
         """Start a run from ``trigger_id`` (default: the first manual trigger, else every trigger).
         ``origin`` is "manual" (the user asked for it) or "automatic" (scheduler, app events); when it's not given,
-        a run labelled "Run now" is manual and anything else automatic."""
+        a run labelled "Run now" is manual and anything else automatic. ``trigger_data`` = named parts of the
+        payload (``{{trigger.<name>}}``); a File changed node started by hand reads its file now."""
         wf = self.get(wid)
         triggers = [n for n in wf["nodes"] if is_when(n["type"])]
         if trigger_id:
@@ -502,6 +531,10 @@ class WorkflowService:
             starts = [n for n in triggers if n["type"] == "trigger.manual"] or triggers
         if not starts:
             raise WorkflowError("Add a trigger to start this workflow")
+        if trigger_data is None and not payload and len(starts) == 1 and starts[0]["type"] == "trigger.file":
+            got = self._file_payload(starts[0].get("data") or {})
+            if got is not None:
+                payload, trigger_data = got
         if origin not in (MANUAL, AUTOMATIC):
             origin = MANUAL if label == MANUAL_LABEL else AUTOMATIC
         run = {"id": uuid.uuid4().hex[:10], "workflow_id": wid, "trigger": label, "origin": origin,
@@ -509,12 +542,15 @@ class WorkflowService:
                "steps": []}
         if warnings:
             run["warnings"] = list(warnings)
+        if trigger_data:
+            run["trigger_data"] = {k: v for k, v in trigger_data.items() if k != "content"}  # the content is the payload
         flag = threading.Event()
         with self._runs_lock:
             self._stops[run["id"]] = flag
             self._live[run["id"]] = wid
         self._store_run(run)
-        t = threading.Thread(target=self._execute, args=(wf, starts, payload, run), daemon=True, name=f"workflow-{wid}")
+        t = threading.Thread(target=self._execute, args=(wf, starts, payload, run, trigger_data), daemon=True,
+                             name=f"workflow-{wid}")
         t.start()
         if wait:
             t.join()
@@ -573,9 +609,10 @@ class WorkflowService:
         return {"time": now.strftime("%H:%M"), "date": now.strftime("%Y-%m-%d"),
                 "datetime": now.strftime("%Y-%m-%d %H:%M")}.get(field)
 
-    def _execute(self, wf: dict[str, Any], starts: list[dict], payload: str, run: dict[str, Any]) -> None:
+    def _execute(self, wf: dict[str, Any], starts: list[dict], payload: str, run: dict[str, Any],
+                 trigger_data: dict[str, Any] | None = None) -> None:
         try:
-            self._execute_graph(wf, starts, payload, run)
+            self._execute_graph(wf, starts, payload, run, trigger_data)
         except Exception as e:  # noqa: BLE001 - a run never stays "running" because the engine failed
             run.update(status="error", finished_at=now_iso(), error=str(e) or e.__class__.__name__)
             try:
@@ -606,7 +643,8 @@ class WorkflowService:
             time.sleep(0.01)
         return False
 
-    def _execute_graph(self, wf: dict[str, Any], starts: list[dict], payload: str, run: dict[str, Any]) -> None:
+    def _execute_graph(self, wf: dict[str, Any], starts: list[dict], payload: str, run: dict[str, Any],
+                       trigger_data: dict[str, Any] | None = None) -> None:
         nodes = {n["id"]: n for n in wf["nodes"]}
         # (source, exit) -> targets, in edge order; an edge without an exit leaves from "out".
         out_edges: dict[tuple[str, str], list[str]] = {}
@@ -631,7 +669,7 @@ class WorkflowService:
 
         with self._runs_lock:
             flag = self._stops.get(run["id"]) or threading.Event()
-        ctx = RunContext(payload, self._clock_value)
+        ctx = RunContext(payload, self._clock_value, trigger_data)
         queue: deque[tuple[str, str]] = deque()
         joins: dict[str, list[str]] = {}  # join node -> inputs that arrived, waiting for the other branches
         for s in starts:
@@ -776,6 +814,12 @@ class WorkflowService:
                                             **st})
                     except WorkflowError:
                         pass
+                watches: dict[str, list[dict[str, Any]]] = {}
+                if any(n.get("type") == "trigger.file" for n in w["nodes"]):
+                    try:
+                        watches[w["id"]] = self.watch_status(w["id"])
+                    except WorkflowError:
+                        pass
                 for n in w["nodes"]:
                     nd = n.get("data") or {}
                     base = {"workflow_id": w["id"], "workflow": w["name"], "node_id": n["id"]}
@@ -802,6 +846,16 @@ class WorkflowService:
                                                 "label": f"{lead} min before “{ev.get('title') or 'event'}”"})
                     elif n["type"] in ("trigger.vault", "trigger.repo"):
                         listening.append({**base, "label": "When a note changes" if n["type"] == "trigger.vault" else "When the repo changes"})
+                    elif n["type"] == "trigger.file":
+                        st = next((x for x in watches.get(w["id"], []) if x["node_id"] == n["id"]), None)
+                        item = {**base, "kind": "file", "node": node_name(n) or None, "label": filelib.describe(nd, st and st["vault"]),
+                                "watch_seconds": filelib.watch_of(nd)}
+                        if st:
+                            item["state"] = st["state"]
+                            for k in ("warning", "last_checked_at", "next_check_at", "changed_at"):
+                                if st.get(k):
+                                    item[k] = st[k]
+                        listening.append(item)
             planned.extend(self._compress(self.planned(start, d1, workflows=wfs)))
         planned.sort(key=lambda p: p["at"])
         return {"day": day, "today": now.strftime("%Y-%m-%d"),
@@ -870,8 +924,7 @@ class WorkflowService:
                 except Exception:  # noqa: BLE001 - new file
                     old = ""
                 text = (old.rstrip("\n") + "\n\n" + text) if old.strip() else text
-            self._own_writes[(d["vault_id"], path)] = time.time()
-            self.vaults.write_file(d["vault_id"], path, text)
+            self._write_doc(wf, d["vault_id"], path, text)
             return text if mode != "append" else render(d.get("content") or "{{input}}", vars, ctx)
         if kind == "repo.command":
             if not self.repos or not d.get("repo_id") or not (d.get("command") or "").strip():
@@ -959,7 +1012,9 @@ class WorkflowService:
             except (OSError, ValueError):
                 raw = {}
             sched = raw.get("schedules") if isinstance(raw, dict) else None
-            self._state = {"version": 1, "schedules": sched if isinstance(sched, dict) else {}}
+            watches = raw.get("watches") if isinstance(raw, dict) else None
+            self._state = {"version": 1, "schedules": sched if isinstance(sched, dict) else {},
+                           "watches": watches if isinstance(watches, dict) else {}}
         return self._state
 
     def _write_state(self) -> None:
@@ -995,10 +1050,12 @@ class WorkflowService:
 
     def _forget_schedules(self, wid: str) -> None:
         with self._state_lock:
-            sched = self._load_state()["schedules"]
-            gone = [k for k in sched if k.startswith(f"{wid}:")]
-            for k in gone:
-                del sched[k]
+            state = self._load_state()
+            gone = 0
+            for section in ("schedules", "watches"):
+                for k in [k for k in state[section] if k.startswith(f"{wid}:")]:
+                    del state[section][k]
+                    gone += 1
             if gone:
                 self._write_state()
 
@@ -1126,9 +1183,13 @@ class WorkflowService:
         Always on loops of the monitor's registry."""
         now = self.clock()
         alive: set[str] = set()
-        for wf, n in self._scheduled_nodes(("schedule", "calendar", "always")):
+        watched: set[str] = set()
+        for wf, n in self._scheduled_nodes(("schedule", "calendar", "always", "file")):
             d = n.get("data") or {}
-            if n["type"] == "trigger.schedule":
+            if n["type"] == "trigger.file":
+                watched.add(f"{wf['id']}:{n['id']}")
+                self._tick_file(wf, n, d, now)
+            elif n["type"] == "trigger.schedule":
                 self._tick_schedule(wf, n, d, now)
             elif n["type"] == "trigger.calendar" and self.calendars:
                 self._tick_calendar(wf, n, d, now)
@@ -1138,6 +1199,7 @@ class WorkflowService:
         with self._always_lock:
             for key in [k for k in self._always if k not in alive]:
                 del self._always[key]  # workflow turned off, node removed: the loop stops
+        self._watch_stopped(watched)
 
     # ------------------------------------------------------------ Always on
     def _always_zone(self, d: dict[str, Any], now: datetime) -> tuple[Any, str | None, str | None]:
@@ -1266,7 +1328,195 @@ class WorkflowService:
             for st in self._always.values():
                 if st.get("run_id") is None and st.get("next_at") is not None:
                     wait = min(wait, (st["next_at"] - now).total_seconds())
+        with self._watch_lock:
+            for key, at in self._watch_next.items():
+                if key in self._watch_alive:
+                    wait = min(wait, (at - now).total_seconds())
         return max(0.5, wait)
+
+    # ------------------------------------------------------------ File changed
+    def _vault_name(self, vault_id: str) -> str | None:
+        if not self.vaults:
+            return None
+        try:
+            return str(self.vaults.get_vault(vault_id).get("name") or "") or None
+        except Exception:  # noqa: BLE001 - deleted vault
+            return None
+
+    def _watched_path(self, vault_id: str, path: str) -> Path:
+        """The file on disk (raises when the vault is gone or the path leaves it)."""
+        if not self.vaults:
+            raise WorkflowError("Vaults aren't available")
+        return Path(self.vaults.abs_path(vault_id, path))
+
+    def _file_payload(self, d: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
+        """``(payload, trigger data)`` of a File changed node's file as it is now, or None (not set up, missing)."""
+        t = filelib.target_of(d)
+        if t is None:
+            return None
+        try:
+            p = self._watched_path(*t)
+            if not p.is_file():
+                return None
+            content = filelib.read_text(p)
+        except Exception:  # noqa: BLE001 - vault gone, unreadable file
+            return None
+        name = self._vault_name(t[0]) or t[0]
+        return content, {"vault": name, "vault_id": t[0], "path": t[1], "content": content}
+
+    def _watch_base(self, key: str) -> dict[str, Any] | None:
+        with self._state_lock:
+            e = self._load_state()["watches"].get(key)
+        return dict(e) if isinstance(e, dict) else None
+
+    def _set_watch_base(self, key: str, vault_id: str, path: str, md5: str, at: datetime,
+                        changed: bool = False) -> None:
+        with self._state_lock:
+            w = self._load_state()["watches"]
+            old = w.get(key) if isinstance(w.get(key), dict) else {}
+            entry = {"vault_id": vault_id, "path": path, "md5": md5,
+                     "since": at.astimezone(timezone.utc).isoformat(timespec="seconds")}
+            if changed:
+                entry["changed_at"] = entry["since"]
+            elif old.get("changed_at") and old.get("vault_id") == vault_id and old.get("path") == path:
+                entry["changed_at"] = old["changed_at"]
+            w[key] = entry
+            self._write_state()
+
+    def _watch_stopped(self, alive: set[str]) -> None:
+        """Watches whose workflow was turned off (or whose node was removed) stop: their baseline is dropped,
+        so turning the workflow on again starts from the file as it is then."""
+        with self._watch_lock:
+            gone = self._watch_alive - alive
+            self._watch_alive = set(alive)
+            for k in [k for k in self._watch_next if k not in alive]:
+                self._watch_next.pop(k, None)
+                self._watch_info.pop(k, None)
+        if gone:
+            with self._state_lock:
+                w = self._load_state()["watches"]
+                dropped = [k for k in gone if k in w]
+                for k in dropped:
+                    del w[k]
+                if dropped:
+                    self._write_state()
+
+    def _tick_file(self, wf: dict, n: dict, d: dict, now: datetime) -> None:
+        """Check the watched file when its watch time is up: MD5 against the baseline; fire once on a change."""
+        key = f"{wf['id']}:{n['id']}"
+        fire: tuple[str, dict[str, Any]] | None = None
+        with self._watch_lock:
+            self._watch_alive.add(key)
+            nxt = self._watch_next.get(key)
+            if nxt is not None and now < nxt:
+                return
+            self._watch_next[key] = now + timedelta(seconds=filelib.watch_of(d))
+            info: dict[str, Any] = {"checked_at": now}
+            self._watch_info[key] = info
+            target = filelib.target_of(d)
+            if target is None:
+                info["state"] = "unset"
+                return
+            vid, path = target
+            try:
+                p = self._watched_path(vid, path)
+                exists = p.is_file()
+            except Exception as e:  # noqa: BLE001 - vault deleted or moved
+                info.update(state="missing", warning=f"Can't reach the file: {e}")
+                return
+            if not exists:
+                info.update(state="missing", warning=f"“{path}” doesn't exist; the workflow starts when it is back and changed.")
+                return
+            try:
+                h = filelib.md5_file(p)
+            except OSError as e:
+                info.update(state="error", warning=f"Can't read the file: {e}")
+                return
+            base = self._watch_base(key)
+            if base is None or base.get("vault_id") != vid or base.get("path") != path or not base.get("md5"):
+                self._set_watch_base(key, vid, path, h, now)  # first check: the baseline
+                info["state"] = "baseline"
+                return
+            if base["md5"] == h:
+                info["state"] = "watching"
+                return
+            if self.running(wf["id"]):
+                info["state"] = "busy"  # the change stays pending: it fires at the first check after the run
+                return
+            try:
+                content = filelib.read_text(p)
+            except OSError as e:
+                info.update(state="error", warning=f"Can't read the file: {e}")
+                return
+            self._set_watch_base(key, vid, path, h, now, changed=True)
+            info["state"] = "changed"
+            name = self._vault_name(vid) or vid
+            fire = (content, {"vault": name, "vault_id": vid, "path": path, "content": content})
+        try:
+            self.start(wf["id"], n["id"], fire[0], f"File changed: {path}", origin=AUTOMATIC, trigger_data=fire[1])
+        except WorkflowError:
+            pass
+
+    def _write_doc(self, wf: dict[str, Any], vault_id: str, path: str, text: str) -> None:
+        """A workflow step writes a vault file. File changed nodes of the same workflow that watch it move their
+        baseline to the new content, so the workflow doesn't retrigger itself (other workflows still see the change)."""
+        with self._watch_lock:
+            self._own_writes[(vault_id, path)] = time.time()
+            self.vaults.write_file(vault_id, path, text)
+            rel = filelib.norm_path(path)
+            for n in wf.get("nodes") or []:
+                if n.get("type") != "trigger.file" or filelib.target_of(n.get("data") or {}) != (vault_id, rel):
+                    continue
+                key = f"{wf['id']}:{n['id']}"
+                base = self._watch_base(key)
+                if base is None or base.get("vault_id") != vault_id or base.get("path") != rel:
+                    continue  # no baseline yet: the first check takes the file as it is
+                try:
+                    h = filelib.md5_file(self._watched_path(vault_id, rel))
+                except Exception:  # noqa: BLE001
+                    continue
+                with self._state_lock:
+                    self._load_state()["watches"][key] = {**base, "md5": h}
+                    self._write_state()
+
+    def watch_status(self, wid: str) -> list[dict[str, Any]]:
+        """The state of each File changed node of a workflow, for the Inspector and the monitor:
+        off · unset (no file picked) · pending (not checked yet) · baseline · watching · changed · busy · missing · error."""
+        wf = self.get(wid)
+        out = []
+        for n in wf.get("nodes") or []:
+            if n.get("type") != "trigger.file":
+                continue
+            d = n.get("data") or {}
+            key = f"{wid}:{n['id']}"
+            target = filelib.target_of(d)
+            with self._watch_lock:
+                info = dict(self._watch_info.get(key) or {})
+                nxt = self._watch_next.get(key)
+            base = self._watch_base(key)
+            vault = self._vault_name(target[0]) if target else None
+            item: dict[str, Any] = {"node_id": n["id"], "watch_seconds": filelib.watch_of(d),
+                                    "vault_id": target[0] if target else None, "vault": vault,
+                                    "path": target[1] if target else None, "label": filelib.describe(d, vault)}
+            if not wf.get("enabled"):
+                state = "off"
+            elif target is None:
+                state = "unset"
+            else:
+                state = info.get("state") or "pending"
+            item["state"] = state
+            if info.get("warning") and state in ("missing", "error"):
+                item["warning"] = info["warning"]
+            if info.get("checked_at"):
+                item["last_checked_at"] = info["checked_at"].isoformat()
+            if nxt is not None and state != "off":
+                item["next_check_at"] = nxt.isoformat()
+            if base and target and base.get("vault_id") == target[0] and base.get("path") == target[1]:
+                item["md5"] = base.get("md5")
+                if base.get("changed_at"):
+                    item["changed_at"] = base["changed_at"]
+            out.append(item)
+        return out
 
     def _tick_schedule(self, wf: dict, n: dict, d: dict, now: datetime) -> None:
         """Fire the node's latest scheduled minute in ``(last fired, now]`` if it is at most ``SCHEDULE_GRACE`` old.

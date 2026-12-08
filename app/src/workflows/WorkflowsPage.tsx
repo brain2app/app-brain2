@@ -33,6 +33,7 @@ import { CATEGORIES, type Names, type PaletteItem, exitLabel, exitsOf, isWhen, k
 import { type FlowNode, fromFlow, fromFlowEdge, newFlowEdge, toFlow, toFlowEdge } from "./flow";
 import { WorkflowMonitor } from "./Monitor";
 import { AlwaysEditor } from "./AlwaysEditor";
+import { FileWatchEditor } from "./FileWatchEditor";
 import { ScheduleEditor } from "./ScheduleEditor";
 import { useClocks, useWorkflows } from "./store";
 
@@ -668,6 +669,7 @@ function Inspector({ node, step, onChange, onRemove, onRun, workflowId, enabled 
       )}
       {node.data.wtype === "trigger.schedule" && <ScheduleEditor nodeId={node.id} data={d} onChange={onChange} />}
       {node.data.wtype === "trigger.always" && <AlwaysEditor nodeId={node.id} workflowId={workflowId} enabled={enabled} data={d} onChange={onChange} />}
+      {node.data.wtype === "trigger.file" && <FileWatchEditor nodeId={node.id} workflowId={workflowId} enabled={enabled} data={d} onChange={onChange} />}
       {node.data.wtype === "trigger.vault" && (
         <>
           <Field label="Vault">{vaultSelect("vault_id")}</Field>

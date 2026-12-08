@@ -177,7 +177,8 @@ def test_registry_categories():
     assert W.category("filter") == "operator" and W.category("agent") == "do" and W.category("rocket") is None
     # Reserved ids are not implemented yet: they don't overlap the known types and are not "when" yet.
     assert not set(W.RESERVED_TYPES) & set(W.NODE_TYPES)
-    assert not W.is_when("trigger.file")
+    assert not W.is_when("trigger.message")
+    assert W.is_when("trigger.file")  # implemented in W4-10
     assert W.is_when("trigger.always")  # implemented in W4-09
 
 

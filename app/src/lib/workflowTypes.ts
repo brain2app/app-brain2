@@ -2,7 +2,7 @@
 export type NodeCategory = "when" | "operator" | "do";
 
 /** WHEN node types (they start a run; nothing connects into them). trigger.vault is legacy. */
-export type TriggerType = "trigger.manual" | "trigger.schedule" | "trigger.always" | "trigger.vault" | "trigger.repo" | "trigger.calendar";
+export type TriggerType = "trigger.manual" | "trigger.schedule" | "trigger.always" | "trigger.file" | "trigger.vault" | "trigger.repo" | "trigger.calendar";
 /** OPERATOR node types. filter is legacy. */
 export type OperatorType = "filter";
 /** DO node types (stored type strings never change: agent = Ask an echo, vault.write = Write a doc, repo.command = Run in terminal). */
@@ -57,6 +57,8 @@ export interface WfRun {
   steps: WfStep[];
   /** Things to know about this run (e.g. its schedule's clock no longer exists and the OS clock was used). */
   warnings?: string[];
+  /** Named parts of the trigger payload (File changed: vault, vault_id, path). */
+  trigger_data?: Record<string, string>;
 }
 
 export interface Workflow {
@@ -145,7 +147,21 @@ export interface WfMonitorDay {
   today: string;
   runs: WfRunSummary[];
   planned: WfPlanned[];
-  listening: { workflow_id: string; workflow: string; node_id: string; label: string }[];
+  /** WHEN nodes that wait for a change (File changed also says how often it checks and how its last check went). */
+  listening: {
+    workflow_id: string;
+    workflow: string;
+    node_id: string;
+    label: string;
+    kind?: "file";
+    node?: string | null;
+    watch_seconds?: number;
+    state?: FileWatchState;
+    warning?: string;
+    last_checked_at?: string;
+    next_check_at?: string;
+    changed_at?: string;
+  }[];
   /** Always on loops of the enabled workflows (only for today and later days). */
   ongoing?: (AlwaysStatus & { workflow_id: string; workflow: string; node: string | null })[];
 }
@@ -195,4 +211,25 @@ export interface TimezoneInfo {
   tz: string;
   offset: string;
   offset_minutes: number;
+}
+
+/** Where a File changed watch is: off (workflow inactive), unset (no file picked), pending (not checked yet),
+ * baseline (first check stored the file's MD5), watching (unchanged), changed (just fired), busy (a change waits for
+ * the workflow's current run), missing (file or vault not found: warning, never fires), error (unreadable). */
+export type FileWatchState = "off" | "unset" | "pending" | "baseline" | "watching" | "changed" | "busy" | "missing" | "error";
+
+/** GET /api/workflows/{id}/watch: the state of each File changed node of a workflow. */
+export interface FileWatchStatus {
+  node_id: string;
+  state: FileWatchState;
+  watch_seconds: number;
+  vault_id: string | null;
+  vault: string | null;
+  path: string | null;
+  label: string;
+  warning?: string;
+  last_checked_at?: string;
+  next_check_at?: string;
+  changed_at?: string;
+  md5?: string;
 }

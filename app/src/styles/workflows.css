@@ -174,3 +174,27 @@
 .wf-always-status .icon.spin { animation: spin 1.2s linear infinite; }
 .wf-mon-ongoing .wf-mon-listen.tone-error .icon { color: var(--danger); }
 .wf-mon-ongoing .wf-mon-listen .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* File changed: watch status and the vault file picker */
+.wf-always-status.tone-warn { border-color: color-mix(in srgb, var(--warning, var(--text-muted)) 50%, transparent); background: color-mix(in srgb, var(--warning, var(--text-muted)) 10%, transparent); }
+.wf-always-status.tone-warn > .icon { color: var(--warning, var(--text-muted)); }
+.wf-mon-listen.tone-warn .icon { color: var(--warning, var(--text-muted)); }
+.wf-mon-listen.tone-error .icon { color: var(--danger); }
+.wf-mon-listen .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.wf-fp { position: relative; display: flex; flex-direction: column; gap: 4px; }
+.wf-fp-field { position: relative; display: flex; align-items: center; }
+.wf-fp-lead { position: absolute; left: 9px; color: var(--text-faint); pointer-events: none; }
+.wf-fp-input.input { width: 100%; padding-left: 30px; padding-right: 30px; text-overflow: ellipsis; }
+.wf-fp-clear.icon-button { position: absolute; right: 4px; }
+.wf-fp-menu { position: absolute; top: calc(100% + 4px); left: 0; right: 0; z-index: 30; max-height: 280px; overflow: auto; padding: 4px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: var(--radius-m, 8px); box-shadow: var(--shadow); }
+.wf-fp-item { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: var(--radius-s, 6px); cursor: pointer; color: var(--text-normal); }
+.wf-fp-item > .icon { flex-shrink: 0; color: var(--text-muted); }
+.wf-fp-item.active { background: var(--bg-active); }
+.wf-fp-item.chosen > .icon { color: var(--accent); }
+.wf-fp-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.wf-fp-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.wf-fp-folder { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; color: var(--text-faint); }
+.wf-fp-vault { flex-shrink: 0; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; padding: 1px 6px; border-radius: 999px; background: var(--bg-secondary); border: 1px solid var(--border); color: var(--text-muted); }
+.wf-fp-empty { padding: 10px; text-align: center; }
+.wf-fp-hit { background: none; color: var(--accent); font-weight: 600; }
+.wf-fp-check { flex-shrink: 0; color: var(--accent); }

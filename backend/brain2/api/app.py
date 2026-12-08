@@ -994,6 +994,10 @@ def create_app(
     def workflow_always(wid: str):
         return workflows.always_status(wid)
 
+    @app.get("/api/workflows/{wid}/watch", dependencies=[api])
+    def workflow_watch(wid: str):
+        return workflows.watch_status(wid)
+
     @app.post("/api/workflows/{wid}/runs/{run_id}/stop", dependencies=[api])
     def stop_workflow_run(wid: str, run_id: str):
         return workflows.request_stop(wid, run_id)
