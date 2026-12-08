@@ -378,7 +378,7 @@ export function VaultSettingsSection() {
   const vaults = useApp((s) => s.vaults);
   return (
     <>
-      <h2>Vault settings</h2>
+      <h2>Vaults</h2>
       <p className="muted small">
         Connect a vault to a git repository (GitHub, GitLab, Azure DevOps, any https or SSH remote with a <code>main</code> branch) to
         sync it between machines and people. Each sync commits your changes on a branch named after you and the date, merges

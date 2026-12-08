@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { resolveSettingsSection } from "./components/settingsSections";
 import { api } from "./lib/api";
 import { normalizeSettings } from "./lib/theme";
 import { LinkResolver, dirname } from "./lib/links";
@@ -111,7 +112,7 @@ export const useApp = create<AppState>((set, get) => ({
     set({ sidebar });
   },
   openSettings(section = "general") {
-    set({ settingsSection: section });
+    set({ settingsSection: resolveSettingsSection(section) });
   },
   setCreateVaultOpen(open) {
     set({ createVaultOpen: open });

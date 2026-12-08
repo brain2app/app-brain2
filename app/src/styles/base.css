@@ -306,7 +306,9 @@ body.resizing-col, body.resizing-col * { cursor: col-resize !important; user-sel
 .modal-settings { width: 920px; height: 72vh; max-height: 680px; padding: 0; overflow: hidden; }
 .modal-settings > .modal-body { padding: 0; height: 100%; }
 .settings { display: flex; height: 100%; }
-.settings-nav { width: 220px; background: var(--bg-secondary); border-right: 1px solid var(--border); padding: 12px 8px; overflow: auto; flex-shrink: 0; }
+.settings-nav { width: 220px; background: var(--bg-secondary); border-right: 1px solid var(--border); padding: 12px 8px; overflow: auto; flex-shrink: 0; display: flex; flex-direction: column; }
+.settings-nav-bottom { margin-top: auto; position: sticky; bottom: -12px; margin-bottom: -12px; padding: 8px 0 12px; background: var(--bg-secondary); border-top: 1px solid var(--border); }
+.settings-nav > .settings-nav-group:last-of-type { padding-bottom: 12px; }
 .settings-group { font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-faint); font-weight: 600; padding: 12px 10px 6px; }
 .settings-nav-item { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 10px; border-radius: var(--radius-s); color: var(--text-muted); text-align: left; }
 .settings-nav-item:hover { background: var(--bg-hover); color: var(--text-normal); }
@@ -338,6 +340,12 @@ body.resizing-col, body.resizing-col * { cursor: col-resize !important; user-sel
 .coming { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
 .coming > .icon { color: var(--accent); }
 .coming h3 { margin: 8px 0 0; }
+.about-links { display: flex; flex-direction: column; gap: 8px; max-width: 460px; margin-top: 8px; }
+.about-link { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius-m); color: var(--text-normal); text-decoration: none; background: var(--bg-primary); }
+.about-link:hover { background: var(--bg-hover); }
+.about-link > .icon:first-child { color: var(--accent); }
+.about-link-text { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
+.about-link-out { color: var(--text-faint); flex-shrink: 0; }
 .coming ul { padding-left: 18px; line-height: 1.7; color: var(--text-muted); }
 
 .menu { position: fixed; z-index: 100; min-width: 200px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: var(--radius-m); box-shadow: var(--shadow); padding: 4px; animation: pop 0.08s ease-out; }

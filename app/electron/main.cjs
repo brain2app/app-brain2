@@ -148,11 +148,18 @@ function buildMenu() {
   const options = {
     label: "Options",
     submenu: [
-      { label: "System settings…", accelerator: "CmdOrCtrl+,", click: () => sendMenu("settings", "general") },
+      { label: "Settings…", accelerator: "CmdOrCtrl+,", click: () => sendMenu("settings", "general") },
+      { type: "separator" },
+      { label: "Files & Links…", click: () => sendMenu("settings", "files") },
+      { label: "Sync & Backup…", click: () => sendMenu("settings", "sync") },
       { label: "Account connectors…", click: () => sendMenu("settings", "connectors") },
-      { label: "System prompts…", click: () => sendMenu("settings", "system-prompts") },
-      { label: "Agent prompts…", click: () => sendMenu("settings", "agent-prompts") },
-      { label: "Sync & data…", click: () => sendMenu("settings", "sync") },
+      { label: "Vaults…", click: () => sendMenu("settings", "vaults") },
+      { type: "separator" },
+      { label: "Appearance…", click: () => sendMenu("settings", "general") },
+      { label: "Terminal…", click: () => sendMenu("settings", "terminal") },
+      { label: "Editor…", click: () => sendMenu("settings", "editor") },
+      { type: "separator" },
+      { label: "About Brain2", click: () => sendMenu("settings", "about") },
     ],
   };
   const template = [

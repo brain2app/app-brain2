@@ -166,8 +166,8 @@ function SidebarFooter() {
       <button className="icon-button" title="Account connectors" onClick={() => openSettings("connectors")}>
         <Icon name="hub" size={20} />
       </button>
-      <button className="icon-button" title="Sync & data" onClick={() => openSettings("sync")}>
-        <Icon name="sync" size={20} />
+      <button className="icon-button" title="Sync & Backup" onClick={() => openSettings("sync")}>
+        <Icon name="cloud_sync" size={20} />
       </button>
       <span className="spacer" />
       <button className="icon-button" title="Toggle terminal (Ctrl+`)" onClick={() => useTerminals.getState().toggle()}>

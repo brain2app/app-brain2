@@ -175,7 +175,7 @@ export function VaultReposDialog() {
   );
 }
 
-/** Checkbox list of every repo; each toggle saves right away (used in Vault settings). */
+/** Checkbox list of every repo; each toggle saves right away (used in Settings → Vaults). */
 export function VaultReposPicker({ vaultId }: { vaultId: string }) {
   const repos = useRepos((s) => s.repos);
   const loaded = useRepos((s) => s.loaded);
