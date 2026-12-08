@@ -18,7 +18,7 @@ import type {
 import type { BoardInfo, BoardTemplate, GhBoard, GhProjectRef, VaultKanban } from "./boardTypes";
 import type { EchoCliInfo, EchoInfo, EchoModelOptions, EchoRunResult } from "./echoTypes";
 import type { AlwaysStatus, Clock, FileWatchStatus, RepoValidation, RepoWatchStatus, CronPreview, MonitorSchedule, TimezoneInfo, WfEdge, WfNode, WfRun, Workflow, WfMonitorDay, WfPlanned } from "./workflowTypes";
-import type { Account, CalEvent, Calendar, CalendarSource, Connectors, DetectedProvider, EventInput, OAuthFlow, OAuthStatus, RemoteCalendar } from "./calTypes";
+import type { Account, AccountsRefresh, CalEvent, Calendar, CalendarSource, Connectors, DetectedProvider, EventInput, OAuthFlow, OAuthStatus, RemoteCalendar } from "./calTypes";
 
 export class ApiError extends Error {
   constructor(public status: number, message: string, public command?: string[]) {
@@ -189,6 +189,7 @@ export const accountsApi = {
   renameAccount: (id: string, nickname: string) => request<Account>("PATCH", `/api/accounts/${id}`, { nickname }),
   removeAccount: (id: string) => request<{ ok: true }>("DELETE", `/api/accounts/${id}`),
   remoteCalendars: (id: string) => request<RemoteCalendar[]>("GET", `/api/accounts/${id}/calendars`),
+  refreshAll: (force = true) => request<AccountsRefresh>("POST", "/api/accounts/refresh", undefined, { force: String(force) }),
 };
 
 export const calendarApi = {

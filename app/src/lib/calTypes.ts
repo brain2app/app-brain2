@@ -39,6 +39,14 @@ export interface Account {
   status: "ok" | "error";
   error: string | null;
   created_at: string;
+  /** A browser sign-in that expired or was revoked: show "Sign-in expired — reconnect". */
+  reconnect?: boolean;
+}
+
+export interface AccountsRefresh {
+  refreshed: number;
+  errors: number;
+  accounts: { id: string; provider: string; state: "ok" | "error" | "offline" | "skipped"; error?: string }[];
 }
 
 export interface Connectors {

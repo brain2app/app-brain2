@@ -7,7 +7,8 @@ import { ComingSoon, Dashboard, VaultsHome } from "./components/Dashboard";
 import { Dialogs, Toasts } from "./components/Dialogs";
 import { SettingsModal } from "./components/SettingsModal";
 import { Sidebar } from "./components/Sidebar";
-import { subscribeEvents } from "./lib/api";
+import { accountsApi, subscribeEvents } from "./lib/api";
+import { startAccountAutoRefresh } from "./connectors/autoRefresh";
 import { bridge, isElectron, isMac } from "./lib/bridge";
 import { emitFilesChanged } from "./lib/events";
 import { syncAppIcon } from "./lib/appIcon";
@@ -146,6 +147,9 @@ export function App() {
       })
       .catch((e) => setFatal(e instanceof Error ? e.message : String(e)));
   }, []);
+
+  // Renew Google / Microsoft sign-ins on open and when the window comes back from the background.
+  useEffect(() => startAccountAutoRefresh(() => accountsApi.refreshAll()), []);
 
   // Live updates from the backend (other windows, external editors, agents via API/MCP).
   useEffect(() => {

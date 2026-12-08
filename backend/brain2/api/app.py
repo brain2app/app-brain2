@@ -391,6 +391,7 @@ def create_app(
     async def lifespan(app: FastAPI):
         if watch:
             await asyncio.to_thread(vaults.start_watching)
+            accounts.start_refresh()  # renew Google/Microsoft sign-ins every time the app opens
             calendars.start_background_sync()
             repos.start_watching()
             workflows.start_scheduler()
@@ -895,6 +896,10 @@ def create_app(
         bus.publish({"type": "calendars.changed"})
         bus.publish({"type": "events.changed"})
         return {"ok": True}
+
+    @app.post("/api/accounts/refresh", dependencies=[api])
+    def refresh_accounts(force: bool = True):
+        return accounts.refresh_all(force=force)
 
     @app.get("/api/accounts/{account_id}/calendars", dependencies=[api])
     def account_calendars(account_id: str):
