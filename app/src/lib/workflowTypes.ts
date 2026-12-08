@@ -6,7 +6,7 @@ export type TriggerType = "trigger.manual" | "trigger.schedule" | "trigger.alway
 /** OPERATOR node types. filter is legacy (superseded by op.if = IF). */
 export type OperatorType = "op.if" | "op.case" | "op.aggregate" | "op.set_var" | "filter";
 /** DO node types (stored type strings never change: agent = Ask an echo, vault.write = Write a doc, repo.command = Run in terminal). */
-export type DoType = "agent" | "vault.write" | "repo.command";
+export type DoType = "agent" | "vault.write" | "doc.update" | "repo.command";
 export type WfNodeType = TriggerType | OperatorType | DoType;
 
 export interface WfNode {
@@ -36,7 +36,7 @@ export interface WfStep {
   exit?: string;
   /** CASE: the matched case label(s), empty when none matched. */
   case?: string;
-  /** Write a doc: the vault-relative path written, its vault and what happened (created, replaced, copy, appended). */
+  /** Write / Update a doc: the vault-relative path written, its vault and what happened (created, replaced, copy, appended). */
   path?: string;
   vault_id?: string;
   written?: string;

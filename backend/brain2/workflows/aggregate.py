@@ -37,7 +37,8 @@ KIND_LABELS: dict[str, str] = {
     "trigger.manual": "Run manually", "trigger.schedule": "On Schedule", "trigger.always": "Always on",
     "trigger.file": "File changed", "trigger.repo": "Repo changed", "trigger.calendar": "Calendar event",
     "trigger.vault": "Note changed", "op.if": "IF", "op.case": "CASE", "op.aggregate": "AGGREGATE TEXT",
-    "filter": "Only if…", "agent": "Ask an echo", "vault.write": "Write a doc", "repo.command": "Run in terminal",
+    "filter": "Only if…", "agent": "Ask an echo", "vault.write": "Write a doc", "doc.update": "Update a doc",
+    "repo.command": "Run in terminal",
 }
 
 

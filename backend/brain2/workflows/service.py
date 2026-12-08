@@ -21,7 +21,7 @@ are reported with an inferred origin (trigger label "Run now" = manual, anything
 While a run goes, a run context (``RunContext``) keeps every finished node's ``{output, exit, name}``, the run
 variables (``vars``, set by SET VARIABLE) and the trigger payload. Templates (``render``) can use ``{{input}}``,
 ``{{trigger}}``, ``{{date}}``, ``{{time}}``, ``{{workflow}}``, ``{{node.<id>}}`` / ``{{node."Node name"}}`` (optionally
-``.output`` / ``.exit`` / ``.name``; a CASE node also ``.case``, its matched case label; Write a doc ``.path``, the path written), ``{{var.NAME}}`` and ``{{clock.<id>.time}}`` (``.date``, ``.datetime``);
+``.output`` / ``.exit`` / ``.name``; a CASE node also ``.case``, its matched case label; Write / Update a doc ``.path``, the path written), ``{{var.NAME}}`` and ``{{clock.<id>.time}}`` (``.date``, ``.datetime``);
 anything unknown is left as written.
 
 Join nodes (``JOIN_TYPES``) don't run once per arrival: they wait until every branch that could still reach them
@@ -89,6 +89,10 @@ Write a doc (``vault.write``, rules in ``writedoc.py``) writes a note from a fol
 the note exists it overwrites it, writes a new copy next to it or stops (``if_exists``). Nodes from before wave 4
 (``path`` + ``mode``) keep running exactly as before. Its output is the path written.
 
+Update a doc (``doc.update``, rules in ``updatedoc.py``) changes a note in place: append, prepend (below the
+frontmatter), replace all, replace a heading's section or insert below a heading; a missing note is created or stops
+the run (``create_if_missing``). Its output is the path updated (``{{node.<id>.path}}``).
+
 Stored type strings never change, so older workflow files keep loading. ``RESERVED_TYPES`` lists the ids
 that later node kinds will use; they are rejected until their node is implemented.
 """
@@ -117,6 +121,7 @@ from . import cron as cronlib
 from . import filewatch as filelib
 from . import repowatch as repolib
 from . import setvar as varlib
+from . import updatedoc as updlib
 from . import writedoc as doclib
 from .clocks import OS_ALIASES, os_timezone_name
 from .monitor import MonitorRegistry
@@ -140,13 +145,13 @@ NODE_TYPES: dict[str, str] = {
     "filter": OPERATOR,  # legacy: "Only if…", superseded by op.if
     "agent": DO,  # Ask an echo
     "vault.write": DO,  # Write a doc
+    "doc.update": DO,  # Update a doc: append / prepend / replace / a heading's section of a note (updatedoc.py)
     "repo.command": DO,  # Run in terminal (legacy storage, superseded by terminal.run)
 }
 
 # Ids reserved for node kinds that are not implemented yet: still rejected by validation.
 RESERVED_TYPES: dict[str, str] = {
     "trigger.message": WHEN,
-    "doc.update": DO,
     "terminal.run": DO,
     "do.beep": DO,
     "do.open_file": DO,
@@ -498,6 +503,13 @@ class WorkflowService:
                     doclib.normalize(n["data"])
                 except doclib.WriteDocError as e:
                     raise WorkflowError(f"{node_name(n) or 'Write a doc'}: {e}") from None
+            elif n["type"] == "doc.update":
+                if not isinstance(n.get("data"), dict):
+                    n["data"] = {}
+                try:
+                    updlib.normalize(n["data"])
+                except updlib.UpdateDocError as e:
+                    raise WorkflowError(f"{node_name(n) or 'Update a doc'}: {e}") from None
         types = {n["id"]: n["type"] for n in nodes}
         edges = []
         seen: set[tuple[str, str, str]] = set()
@@ -1048,6 +1060,8 @@ class WorkflowService:
             return res.get("output") or ""
         if kind == "vault.write":
             return self._write_step(wf, node, vars, ctx)
+        if kind == "doc.update":
+            return self._update_step(wf, node, vars, ctx)
         if kind == "repo.command":
             if not self.repos or not d.get("repo_id") or not (d.get("command") or "").strip():
                 raise WorkflowError("Pick the repo and the command to run")
@@ -1116,6 +1130,43 @@ class WorkflowService:
             raise WorkflowError(f"{label}: {e}") from None
         output = t["content"] if mode == doclib.APPEND else path
         return output, DEFAULT_EXIT, {"path": path, "vault_id": vid, "written": action}
+
+    def _update_step(self, wf: dict, node: dict, vars: dict[str, str],
+                     ctx: RunContext) -> tuple[str, str, dict[str, str]]:
+        """Update a doc (updatedoc.py): renders the path, heading and content and rewrites the note in place (or
+        creates it when it is missing and the node allows it). The output is the path updated."""
+        label = node_name(node) or "Update a doc"
+        if not self.vaults or not (node.get("data") or {}).get("vault_id"):
+            raise WorkflowError("Pick the vault of the note")
+        try:
+            d = updlib.normalize(dict(node.get("data") or {}))
+            t = updlib.target(d, lambda s: render(s, vars, ctx))
+        except updlib.UpdateDocError as e:
+            raise WorkflowError(f"{label}: {e}") from None
+        vid, path = d["vault_id"], t["path"]
+        try:
+            p = self.vaults.abs_path(vid, path)
+        except Exception as e:  # noqa: BLE001 - missing vault, path escaping it
+            raise WorkflowError(f"{label}: {e}") from None
+        try:
+            if p.is_dir():
+                raise updlib.UpdateDocError(f"“{path}” is a folder")
+            if p.is_file():
+                old = updlib.decode(p.read_bytes())
+                text = updlib.apply(old, t["action"], t["content"], t["heading"], t["spacing"], t["if_heading_missing"])
+                written = "unchanged" if text == old else "updated"
+            elif t["create_if_missing"]:
+                old, text, written = None, updlib.created_text(t["action"], t["content"], t["heading"]), "created"
+            else:
+                raise updlib.UpdateDocError(f"“{path}” doesn't exist (the step is set not to create it)")
+        except updlib.UpdateDocError as e:
+            raise WorkflowError(f"{label}: {e}") from None
+        if written != "unchanged":
+            try:
+                self._write_doc(wf, vid, path, text, create_only=old is None)
+            except Exception as e:  # noqa: BLE001 - vault errors (bad name, created meanwhile) read as the step's error
+                raise WorkflowError(f"{label}: {e}") from None
+        return path, DEFAULT_EXIT, {"path": path, "vault_id": vid, "written": written, "action": t["action"]}
 
     def _step_env(self, ctx: RunContext) -> dict[str, str]:
         """The variables a terminal step gets: the global ones (any run), then this run's (which win)."""

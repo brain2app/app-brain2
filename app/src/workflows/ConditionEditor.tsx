@@ -113,7 +113,7 @@ export function useReferences(nodeId: string, nodes: FlowNode[], edges: Edge[]):
         // A CASE node also gives the label of the case that matched.
         if (n.data.wtype === "op.case") return [item, { label: `${title}: matched case`, value: caseRef(n, named), icon: "label" }];
         // A Write a doc node also gives the path it wrote (its output too, except for older append nodes).
-        if (n.data.wtype === "vault.write") return [item, { label: `${title}: path written`, value: nodeRef(n, named).replace(/\}\}$/, ".path}}"), icon: "description" }];
+        if (n.data.wtype === "vault.write" || n.data.wtype === "doc.update") return [item, { label: `${title}: path written`, value: nodeRef(n, named).replace(/\}\}$/, ".path}}"), icon: "description" }];
         return [item];
       }) },
       { section: "Variables", items: vars.map((v) => ({ label: v, value: `{{var.${v}}}`, icon: "variables" })) },

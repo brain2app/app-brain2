@@ -11,6 +11,7 @@ import { scheduleSummary } from "./cron";
 import { SETVAR_DEFAULTS, setVarSummary } from "./setvar";
 import { fileSummary } from "./filewatch";
 import { repoSummary } from "./repowatch";
+import { UPDATEDOC_DEFAULTS, updateDocSummary } from "./updatedoc";
 import { WRITEDOC_DEFAULTS, writeDocSummary } from "./writedoc";
 
 export interface NodeKind {
@@ -70,6 +71,7 @@ export const CATALOG: NodeKind[] = [
   { type: "filter", label: "Only if…", icon: "filter_alt", group: "operator", order: 900, legacy: true, hint: "Continue only when the input contains a text", defaults: { contains: "", negate: false } },
   // DO
   { type: "vault.write", label: "Write a doc", icon: "edit_note", group: "do", order: slot("do", "Write a doc"), hint: "Write a new note in a vault", defaults: { ...WRITEDOC_DEFAULTS } },
+  { type: "doc.update", label: "Update a doc", icon: "edit_square", group: "do", order: slot("do", "Update a doc"), hint: "Change a note: append, prepend, replace a section", defaults: { ...UPDATEDOC_DEFAULTS } },
   { type: "agent", label: "Ask an echo", icon: "graphic_eq", group: "do", order: slot("do", "Ask an echo"), hint: "An echo does a task with your prompt", defaults: { prompt: "{{input}}" } },
   { type: "repo.command", label: "Run in terminal", icon: "terminal", group: "do", order: slot("do", "Run in terminal"), hint: "A command in a repo's terminal", defaults: { command: "git status" } },
 ];
@@ -165,6 +167,8 @@ export function summary(n: WfNode, names: Names): string {
     }
     case "vault.write":
       return writeDocSummary(n.data as Record<string, unknown>, d.vault_id ? names.vault(d.vault_id as string) : undefined);
+    case "doc.update":
+      return updateDocSummary(n.data as Record<string, unknown>, d.vault_id ? names.vault(d.vault_id as string) : undefined);
     case "repo.command":
       return names.repo(d.repo_id as string) ? `${names.repo(d.repo_id as string)}: ${d.command || ""}` : "Pick a repo";
     case "op.if":

@@ -305,4 +305,13 @@
 .wf-writedoc-label { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .wf-writedoc-target { display: flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wf-writedoc-last { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--radius-s, 6px); background: var(--bg-secondary); color: var(--text-normal); }
+.wf-updatedoc-heading { display: flex; align-items: center; gap: 4px; }
+.wf-updatedoc-heading > .wf-cond-value { flex: 1; min-width: 0; }
 .wf-writedoc-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+/* Update a doc: the five actions in two columns; the last (the longest label) takes a full row. */
+.wf-updatedoc .segmented { margin-bottom: 0; }
+.wf-updatedoc-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.wf-updatedoc-actions button { min-width: 0; white-space: nowrap; }
+.wf-updatedoc-actions button:last-child { grid-column: 1 / -1; }
+.wf-updatedoc-actions button > span { overflow: hidden; text-overflow: ellipsis; }
+.wf-updatedoc .segmented button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
