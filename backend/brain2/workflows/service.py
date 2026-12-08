@@ -67,6 +67,12 @@ never prompting, in a background thread so a slow host doesn't hold the schedule
 ``{{trigger.branch}}``, ``{{trigger.old_sha}}`` and ``{{trigger.new_sha}}``. A legacy node (``{repo_id}``) is local
 on the current branch; a HEAD change seen by the repos watcher checks local nodes of that repo at once.
 
+Calendar event (``trigger.calendar``, rules in ``calevent.py``) fires for the events of a calendar: any event, one
+picked event, or any event happening at a date + hour; at the event's start plus a signed offset (legacy
+``minutes_before`` = before) or at a custom CRON time during the event's day (all-day events only fire at a custom
+time). Each fire has a dedupe key ``<workflow>:<node>:<event id>:<event start>`` kept in ``state.json``
+(``calendar``), so an event fires once, even across restarts; ``planned`` lists the coming fires for the monitor.
+
 Every node type belongs to one category (``NODE_TYPES``), shown in the editor in this order:
 
 WHEN        trigger.manual · trigger.schedule · trigger.always · trigger.file · trigger.repo · trigger.calendar · (legacy) trigger.vault
@@ -93,6 +99,7 @@ from typing import Any, Callable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import always as alwayslib
+from . import calevent as calevlib
 from . import cron as cronlib
 from . import filewatch as filelib
 from . import repowatch as repolib
@@ -109,7 +116,7 @@ NODE_TYPES: dict[str, str] = {
     "trigger.always": WHEN,  # Always on: re-runs after each run, with a pause (always.py)
     "trigger.file": WHEN,  # File changed: MD5 watch of one vault file (filewatch.py)
     "trigger.repo": WHEN,  # Repo changed: commit watch of a local or remote branch (repowatch.py)
-    "trigger.calendar": WHEN,
+    "trigger.calendar": WHEN,  # Calendar event: any / one event / a date + hour, at the event's or a custom time
     "trigger.vault": WHEN,  # legacy: "Note changed", superseded by trigger.file
     "filter": OPERATOR,  # legacy: "Only if…", superseded by op.if
     "agent": DO,  # Ask an echo
@@ -414,6 +421,13 @@ class WorkflowService:
                     repolib.normalize(n["data"])
                 except repolib.RepoWatchError as e:
                     raise WorkflowError(f"{node_name(n) or 'Repo changed'}: {e}") from None
+            elif n["type"] == "trigger.calendar":
+                if not isinstance(n.get("data"), dict):
+                    n["data"] = {}
+                try:
+                    calevlib.normalize(n["data"])
+                except calevlib.CalendarTriggerError as e:
+                    raise WorkflowError(f"{node_name(n) or 'Calendar event'}: {e}") from None
         types = {n["id"]: n["type"] for n in nodes}
         edges = []
         seen: set[tuple[str, str, str]] = set()
@@ -554,6 +568,10 @@ class WorkflowService:
                 payload, trigger_data = got
         if trigger_data is None and not payload and len(starts) == 1 and starts[0]["type"] == "trigger.repo":
             got = self._repo_manual_payload(wid, starts[0])
+            if got is not None:
+                payload, trigger_data = got
+        if trigger_data is None and not payload and len(starts) == 1 and starts[0]["type"] == "trigger.calendar":
+            got = self._calendar_manual_payload(starts[0].get("data") or {})
             if got is not None:
                 payload, trigger_data = got
         if origin not in (MANUAL, AUTOMATIC):
@@ -855,26 +873,7 @@ class WorkflowService:
                     base = {"workflow_id": w["id"], "workflow": w["name"], "node_id": n["id"]}
                     if n["type"] == "trigger.schedule":
                         continue  # below, from planned()
-                    if n["type"] == "trigger.calendar" and self.calendars:
-                        lead = max(0, int(nd.get("minutes_before") or 10))
-                        try:
-                            events = self.calendars.events((start + timedelta(minutes=lead)).astimezone(timezone.utc).isoformat(),
-                                                           (d1 + timedelta(minutes=lead)).astimezone(timezone.utc).isoformat(),
-                                                           [nd["calendar_id"]] if nd.get("calendar_id") else None)
-                        except Exception:  # noqa: BLE001 - calendars may be syncing
-                            events = []
-                        for ev in events:
-                            ev_start = str(ev.get("start") or "")
-                            if len(ev_start) <= 10:
-                                continue  # all-day events don't trigger
-                            try:
-                                at = datetime.fromisoformat(ev_start.replace("Z", "+00:00")).astimezone() - timedelta(minutes=lead)
-                            except ValueError:
-                                continue
-                            if start <= at < d1:
-                                planned.append({**base, "at": at.isoformat(),
-                                                "label": f"{lead} min before “{ev.get('title') or 'event'}”"})
-                    elif n["type"] == "trigger.vault":
+                    if n["type"] == "trigger.vault":
                         listening.append({**base, "label": "When a note changes"})
                     elif n["type"] == "trigger.repo":
                         st = next((x for x in repo_watches if x["node_id"] == n["id"]), None)
@@ -1057,8 +1056,10 @@ class WorkflowService:
                 raw = {}
             sched = raw.get("schedules") if isinstance(raw, dict) else None
             watches = raw.get("watches") if isinstance(raw, dict) else None
+            cal = raw.get("calendar") if isinstance(raw, dict) else None
             self._state = {"version": 1, "schedules": sched if isinstance(sched, dict) else {},
-                           "watches": watches if isinstance(watches, dict) else {}}
+                           "watches": watches if isinstance(watches, dict) else {},
+                           "calendar": cal if isinstance(cal, dict) else {}}
         return self._state
 
     def _write_state(self) -> None:
@@ -1096,7 +1097,7 @@ class WorkflowService:
         with self._state_lock:
             state = self._load_state()
             gone = 0
-            for section in ("schedules", "watches"):
+            for section in ("schedules", "watches", "calendar"):
                 for k in [k for k in state[section] if k.startswith(f"{wid}:")]:
                     del state[section][k]
                     gone += 1
@@ -1139,6 +1140,24 @@ class WorkflowService:
                         "at": t.astimezone(osz).isoformat(), "label": label, "clock_id": spec.clock_id,
                         "cron": spec.cron, "interval": spec.interval}
                 if warning:
+                    item["warning"] = warning
+                out.append(item)
+        for w, n in self._scheduled_nodes(("calendar",), workflows):
+            if n.get("type") != "trigger.calendar" or not self.calendars:
+                continue
+            spec = calevlib.spec_of(n.get("data") or {})
+            if spec is None:
+                continue
+            z, warning, clock_name = self._schedule_zone(spec.clock_id)
+            for at, ev, _key in self._calendar_fires(spec, z, start, end, limit=PLANNED_LIMIT):
+                label = calevlib.run_label(spec, ev.get("title"))
+                if spec.run_at == calevlib.CUSTOM and clock_name:
+                    label += f" ({clock_name})"
+                item = {"workflow_id": w["id"], "workflow": w.get("name"), "node_id": n["id"], "node": node_name(n),
+                        "at": at.astimezone(osz).isoformat(), "label": label, "kind": "calendar",
+                        "clock_id": spec.clock_id, "cron": spec.cron, "interval": None,
+                        "event_id": ev.get("id"), "event_title": ev.get("title") or "", "event_start": ev.get("start")}
+                if warning and spec.run_at == calevlib.CUSTOM:
                     item["warning"] = warning
                 out.append(item)
         out.sort(key=lambda p: datetime.fromisoformat(p["at"]))
@@ -1191,9 +1210,9 @@ class WorkflowService:
     @staticmethod
     def _compress(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """For the day monitor: a node's runs at a fixed spacing (3 or more) become one entry with ``repeat``."""
-        groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        groups: dict[tuple[str, str, Any], list[dict[str, Any]]] = {}
         for p in items:
-            groups.setdefault((p["workflow_id"], p["node_id"]), []).append(p)
+            groups.setdefault((p["workflow_id"], p["node_id"], p.get("event_id")), []).append(p)
         out: list[dict[str, Any]] = []
         for g in groups.values():
             ts = [datetime.fromisoformat(p["at"]) for p in g]
@@ -1851,25 +1870,95 @@ class WorkflowService:
         on = f" ({clock_name})" if clock_name else ""
         self._start_safe(wf, n, f"Scheduled run at {local:%Y-%m-%d %H:%M}", f"{spec.label}{on}", warning)
 
-    def _tick_calendar(self, wf: dict, n: dict, d: dict, now: datetime) -> None:
-        lead = max(0, int(d.get("minutes_before") or 10))
-        start = now.astimezone(timezone.utc)
-        end = start + timedelta(minutes=lead)
+    # ------------------------------------------------------------ Calendar event
+    def _calendar_name(self, cid: str | None) -> str | None:
+        if not cid or not self.calendars:
+            return None
         try:
-            events = self.calendars.events(start.isoformat(), end.isoformat(), [d["calendar_id"]] if d.get("calendar_id") else None)
+            return str(self.calendars.get(cid).get("name") or "") or None
+        except Exception:  # noqa: BLE001 - deleted calendar
+            return None
+
+    def _calendar_fires(self, spec: calevlib.CalSpec, z: Any, start: datetime, end: datetime,
+                        limit: int | None = None) -> list[tuple[datetime, dict[str, Any], str]]:
+        """Every fire of a Calendar event node in ``[start, end)``: ``(time, event, dedupe key suffix)``, sorted."""
+        if not self.calendars or end <= start:
+            return []
+        qa, qb = calevlib.query_range(spec, start, end)
+        try:
+            events = self.calendars.events(qa.astimezone(timezone.utc).isoformat(), qb.astimezone(timezone.utc).isoformat(),
+                                           [spec.calendar_id] if spec.calendar_id else None)
         except Exception:  # noqa: BLE001 - calendars may be syncing
-            return
+            return []
+        out: list[tuple[datetime, dict[str, Any], str]] = []
         for ev in events:
-            ev_start = str(ev.get("start") or "")
-            if ev_start < start.isoformat()[:len(ev_start)] and len(ev_start) > 10:
-                continue  # already started
-            k = f"{wf['id']}:{n['id']}:{ev.get('id')}:{ev_start}"
-            if k in self._fired:
+            if not calevlib.matches(spec, ev, z):
                 continue
-            self._fired[k] = True
-            text = f"Event: {ev.get('title') or '(no title)'}\nStarts: {ev_start}\n" + (f"Where: {ev['location']}\n" if ev.get("location") else "") \
-                + (f"\n{ev['description']}" if ev.get("description") else "")
-            self._start_safe(wf, n, text, f"Event: {ev.get('title') or 'event'}")
+            for at, key in calevlib.fire_times(spec, ev, z, start, end, limit=limit):
+                out.append((at, ev, key))
+        out.sort(key=lambda x: x[0])
+        return out[:limit] if limit is not None else out
+
+    def _calendar_seen(self, key: str) -> bool:
+        if key in self._fired:
+            return True
+        with self._state_lock:
+            return key in self._load_state()["calendar"]
+
+    def _calendar_mark(self, key: str, at: datetime, now: datetime) -> None:
+        """Persist a fired calendar key (before the run starts: a restart never fires it again); old keys go."""
+        self._fired[key] = True
+        with self._state_lock:
+            cal = self._load_state()["calendar"]
+            cal[key] = at.astimezone(timezone.utc).isoformat(timespec="seconds")
+            horizon = now - timedelta(days=calevlib.MAX_OFFSET_MINUTES // 1440 + 2)
+            for k, v in list(cal.items()):
+                try:
+                    if datetime.fromisoformat(str(v)) < horizon:
+                        del cal[k]
+                except ValueError:
+                    del cal[k]
+            self._write_state()
+
+    def _tick_calendar(self, wf: dict, n: dict, d: dict, now: datetime) -> None:
+        """Fire every event fire of the node due in ``(now - SCHEDULE_GRACE, now]`` that hasn't fired yet."""
+        spec = calevlib.spec_of(d)
+        if spec is None:
+            return
+        z, warning, clock_name = self._schedule_zone(spec.clock_id, now)
+        uses_clock = spec.run_at == calevlib.CUSTOM or spec.match == calevlib.SLOT
+        cal_name = self._calendar_name(spec.calendar_id)
+        for at, ev, suffix in self._calendar_fires(spec, z, now - SCHEDULE_GRACE, now + timedelta(microseconds=1)):
+            key = f"{wf['id']}:{n['id']}:{suffix}"
+            if self._calendar_seen(key):
+                continue
+            self._calendar_mark(key, at, now)
+            text, data = calevlib.payload(ev, cal_name or self._calendar_name(ev.get("calendar_id")))
+            label = calevlib.run_label(spec, ev.get("title"))
+            if spec.run_at == calevlib.CUSTOM and clock_name:
+                label += f" ({clock_name})"
+            try:
+                self.start(wf["id"], n["id"], text, label, origin=AUTOMATIC,
+                           warnings=[warning] if warning and uses_clock else None, trigger_data=data)
+            except WorkflowError:
+                pass
+
+    def _calendar_manual_payload(self, d: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
+        """A Calendar event node started by hand: its picked event (match = event), if the calendar has it."""
+        spec = calevlib.spec_of(d)
+        if spec is None or spec.match != calevlib.EVENT or not self.calendars:
+            return None
+        now = self.clock()
+        try:
+            events = self.calendars.events((now - timedelta(days=90)).astimezone(timezone.utc).isoformat(),
+                                           (now + timedelta(days=366)).astimezone(timezone.utc).isoformat(),
+                                           [spec.calendar_id] if spec.calendar_id else None)
+        except Exception:  # noqa: BLE001
+            return None
+        ev = next((e for e in events if str(e.get("id")) == spec.event_id), None)
+        if ev is None:
+            return None
+        return calevlib.payload(ev, self._calendar_name(ev.get("calendar_id")))
 
     def _start_safe(self, wf: dict, n: dict, payload: str, label: str, warning: str | None = None) -> None:
         try:

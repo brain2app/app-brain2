@@ -224,3 +224,9 @@
 /* Repo changed: the watch status box wraps long paths and URLs and clamps git's message */
 .wf-always-status.wf-repo-status > span:not(.icon) { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .wf-repo-status-detail { overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+
+/* Calendar event node (inspector) */
+.wf-calevent { display: flex; flex-direction: column; gap: 12px; }
+.wf-calevent-slot > .input[type="date"] { flex: 1 1 auto; min-width: 0; }
+.wf-calevent-slot > .input[type="time"] { flex: 0 0 120px; }
+.wf-calevent-dot { flex-shrink: 0; width: 8px; height: 8px; border-radius: 50%; margin: 0 4px; }

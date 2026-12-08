@@ -125,6 +125,11 @@ export interface WfPlanned {
   interval?: number | null;
   /** Set when the schedule's clock no longer exists (the OS clock is used). */
   warning?: string;
+  /** Calendar event nodes: the event this planned run is for. */
+  kind?: "calendar";
+  event_id?: string;
+  event_title?: string;
+  event_start?: string;
 }
 
 /** GET /api/workflows/cron: a CRON expression checked on a clock, with its next runs. */

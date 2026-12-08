@@ -33,6 +33,7 @@ import { CATEGORIES, type Names, type PaletteItem, exitLabel, exitsOf, isWhen, k
 import { type FlowNode, fromFlow, fromFlowEdge, newFlowEdge, toFlow, toFlowEdge } from "./flow";
 import { WorkflowMonitor } from "./Monitor";
 import { AlwaysEditor } from "./AlwaysEditor";
+import { CalendarEventEditor } from "./CalendarEventEditor";
 import { FileWatchEditor } from "./FileWatchEditor";
 import { RepoWatchEditor } from "./RepoWatchEditor";
 import { repoIssue, repoIssueTitle, sourceOf, validationKey } from "./repowatch";
@@ -642,7 +643,6 @@ function Inspector({ node, step, onChange, onRemove, onRun, workflowId, enabled 
   const vaults = useApp((s) => s.vaults);
   const repos = useRepos((s) => s.repos);
   const echoes = useEchoes((s) => s.echoes);
-  const calendars = useCalendars((s) => s.calendars);
   const set = (k: string) => (e: { target: { value: string } }) => onChange({ [k]: e.target.value });
   const vaultSelect = (k: string) => (
     <select className="select" value={d[k] ?? ""} onChange={set(k)}>
@@ -703,19 +703,7 @@ function Inspector({ node, step, onChange, onRemove, onRun, workflowId, enabled 
         </>
       )}
       {node.data.wtype === "trigger.repo" && <RepoWatchEditor nodeId={node.id} workflowId={workflowId} enabled={enabled} data={d} onChange={onChange} />}
-      {node.data.wtype === "trigger.calendar" && (
-        <>
-          <Field label="Calendar">
-            <select className="select" value={d.calendar_id ?? ""} onChange={set("calendar_id")}>
-              <option value="">Any calendar</option>
-              {calendars.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-            </select>
-          </Field>
-          <Field label="Minutes before the event">
-            <input className="input" type="number" min={0} value={d.minutes_before ?? 10} onChange={(e) => onChange({ minutes_before: Number(e.target.value) || 0 })} />
-          </Field>
-        </>
-      )}
+      {node.data.wtype === "trigger.calendar" && <CalendarEventEditor key={node.id} nodeId={node.id} data={d} onChange={onChange} />}
       {node.data.wtype === "agent" && (
         <>
           <Field label="Echo">

@@ -159,7 +159,7 @@ export function WorkflowMonitor() {
             ) : (
               <li key={`p${i}`} className="wf-mon-row planned" role="button" tabIndex={0} onClick={() => open(r.plan.workflow_id)}>
                 <span className="wf-mon-time">{clock(r.at)}</span>
-                <Icon name={r.plan.repeat ? "update" : "schedule"} size={18} className="wf-mon-icon" />
+                <Icon name={r.plan.kind === "calendar" ? "event" : r.plan.repeat ? "update" : "schedule"} size={18} className="wf-mon-icon" />
                 <span className="wf-mon-main">
                   <strong>{r.plan.workflow}</strong>
                   <span className="muted tiny">

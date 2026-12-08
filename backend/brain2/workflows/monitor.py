@@ -18,7 +18,8 @@ trigger.always      always      ``interval_seconds`` = pause between runs (defau
                                 optional ``window`` {from, to, weekdays} on ``clock_id``
 trigger.file        file        ``interval_seconds`` = watch time (default 60)
 trigger.repo        repo        ``interval_seconds`` = watch time (default 60)
-trigger.calendar    calendar    ``cron`` only when a custom time is set
+trigger.calendar    calendar    ``cron`` only when the time to execute is custom
+                                (``run_at: custom``, calevent.py)
 ==================  ==========  ===========================================================
 
 An entry's id is ``<workflow id>:<node id>``: the same key the scheduler uses for its fired state in
@@ -40,6 +41,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from . import always as alwayslib
+from . import calevent as calevlib
 from . import cron as cronlib
 
 DIR_NAME = "internal-monitor"
@@ -104,7 +106,7 @@ def entry_for(workflow: dict[str, Any], node: dict[str, Any]) -> dict[str, Any] 
         e["interval_seconds"] = _seconds(data, "watch_seconds", "interval_seconds")
     elif kind == "calendar":
         raw = data.get("cron")
-        if isinstance(raw, str) and raw.strip():
+        if calevlib.run_at_of(data) == calevlib.CUSTOM and isinstance(raw, str) and raw.strip():
             try:
                 e["cron"] = cronlib.validate(raw)
             except cronlib.CronError:

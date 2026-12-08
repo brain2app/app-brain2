@@ -33,7 +33,15 @@ type Data = Record<string, unknown>;
 
 const CHIP_LETTER = ["S", "M", "T", "W", "T", "F", "S"];
 
-export function ScheduleEditor({ nodeId, data, onChange }: { nodeId: string; data: Data; onChange: (patch: Data) => void }) {
+/** ``variant="calendar"``: the custom time of a Calendar event node, evaluated during each matching event's day
+ * (no start date, no list of next runs). */
+export function ScheduleEditor({ nodeId, data, onChange, variant = "schedule" }: {
+  nodeId: string;
+  data: Data;
+  onChange: (patch: Data) => void;
+  variant?: "schedule" | "calendar";
+}) {
+  const forCalendar = variant === "calendar";
   const clocks = useClocks((s) => s.clocks);
   const clocksLoaded = useClocks((s) => s.loaded);
   useEffect(() => {
@@ -173,7 +181,7 @@ export function ScheduleEditor({ nodeId, data, onChange }: { nodeId: string; dat
         <RecurrenceWidget rec={rec} edit={edit} setFreq={setFreq} />
       )}
 
-      <div className="wf-field">
+      {!forCalendar && <div className="wf-field">
         <span className="field-label" id={`${nodeId}-start`}>Starts</span>
         <div className="wf-sched-row">
           <input className="input" type="date" value={start} onChange={(e) => setStart(e.target.value)} aria-labelledby={`${nodeId}-start`} />
@@ -184,7 +192,7 @@ export function ScheduleEditor({ nodeId, data, onChange }: { nodeId: string; dat
           )}
         </div>
         <span className="muted tiny">{start ? `No run before this day on ${clockLabel}.` : "Empty = starts now."}</span>
-      </div>
+      </div>}
 
       <div className={`wf-sched-summary${error ? " has-error" : ""}`} aria-live="polite">
         {error ? (
@@ -210,7 +218,7 @@ export function ScheduleEditor({ nodeId, data, onChange }: { nodeId: string; dat
         {preview?.warning && <span className="wf-sched-warn tiny"><Icon name="warning" size={14} /> {preview.warning}</span>}
       </div>
 
-      {!error && (
+      {!error && !forCalendar && (
         <div className="wf-field">
           <span className="field-label">Next runs · {clock ? (clock.builtin ? "OS clock" : clock.name) : "OS clock"}</span>
           {checking && !preview ? (
@@ -224,7 +232,11 @@ export function ScheduleEditor({ nodeId, data, onChange }: { nodeId: string; dat
           )}
         </div>
       )}
-      <p className="muted tiny">Schedules run while BRAIN2 is open and the workflow is Active.</p>
+      <p className="muted tiny">
+        {forCalendar
+          ? `Runs at these times on ${clockLabel}, only on the days of the events that match (each day of an all-day event).`
+          : "Schedules run while BRAIN2 is open and the workflow is Active."}
+      </p>
     </div>
   );
 }
