@@ -79,7 +79,9 @@
 .mode-live .cm-codeblock-begin { border-radius: var(--radius-m) var(--radius-m) 0 0; padding-top: 6px !important; }
 .mode-live .cm-codeblock-end { border-radius: 0 0 var(--radius-m) var(--radius-m); padding-bottom: 6px !important; }
 .mode-live .cm-codeblock-begin.cm-codeblock-end { border-radius: var(--radius-m); }
-.mode-live .cm-blockquote { border-left: 3px solid var(--accent); padding-left: 14px !important; color: var(--text-muted); }
+.mode-live .cm-blockquote { --quote-pad: 14px; border-left: 3px solid var(--accent); padding-left: var(--quote-pad) !important; color: var(--text-muted); }
+/* A list inside a quote: the list's own indent comes after the quote's padding. */
+.mode-live .cm-blockquote.cm-list-line { padding-left: calc(var(--quote-pad) + var(--list-pad, 0em)) !important; }
 .mode-live .cm-frontmatter { font-family: var(--font-mono); font-size: 0.82em; color: var(--text-muted); background: var(--bg-secondary); padding: 0 12px !important; }
 /* List items: the marker sits in a fixed-width box so wrapped lines align with the text (hanging indent). */
 .mode-live .cm-list-prefix { display: inline-block; text-indent: 0; white-space: pre; }

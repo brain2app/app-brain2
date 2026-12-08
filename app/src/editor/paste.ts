@@ -117,16 +117,18 @@ function inCode(view: EditorView, pos: number): boolean {
 }
 
 /** Insert markdown at the selection. On an empty list item ("- |") a pasted list doesn't repeat the
- *  marker, and later lines follow the item's indentation. */
+ *  marker, and later lines follow the item's indentation (and, for a pasted list, its "> " quote prefix). */
 export function insertMarkdown(view: EditorView, md: string) {
   const { state } = view;
   const { from } = state.selection.main;
   const line = state.doc.lineAt(from);
   const before = state.sliceDoc(line.from, from);
   let text = md;
-  const item = /^(\s*)(?:[-*+]|\d+[.)])\s+(?:\[.\]\s+)?$/.exec(before);
-  if (item && LIST_LINE.test(text)) text = text.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, "");
-  const indent = /^\s*/.exec(before)![0];
+  const item = /^((?:[ \t]*>[ ]?)*)([ \t]*)(?:[-*+]|\d+[.)])\s+(?:\[.\]\s+)?$/.exec(before);
+  const list = !!item && LIST_LINE.test(text);
+  if (list) text = text.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, "");
+  // A list pasted on an empty quoted item stays in the quote; anything else keeps plain indentation.
+  const indent = list ? item[1] + item[2] : /^\s*/.exec(before)![0];
   if (indent) text = text.replace(/\n(?=.)/g, `\n${indent}`);
   view.dispatch(state.replaceSelection(text), { scrollIntoView: true, userEvent: "input.paste" });
 }

@@ -5,15 +5,60 @@
 //   so numbered lists nest correctly (2 spaces under "1. " is NOT a child in CommonMark).
 // - Enter on an empty item outdents it, or ends the list at the top level (no stray blank lines).
 // - Numbered lists are renumbered after items move between levels.
+// - All of this also works inside "> " blockquotes (nested quotes too): the quote prefix is kept on
+//   every line and indentation is added/removed after it ("> - a" -> ">   - a" or "> \t- a").
 import { ensureSyntaxTree } from "@codemirror/language";
 import { type ChangeSpec, type EditorState, Prec } from "@codemirror/state";
 import { type EditorView, keymap } from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
 
-/** lead whitespace, marker, spacing after the marker, optional task box. */
-export const LIST_LINE_RE = /^([ \t]*)([-*+]|\d+[.)])([ \t]+|$)(\[[ xX\-/]\][ \t]+)?/;
+/** quote prefix ("> ", "> > "), lead whitespace, marker, spacing after the marker, optional task box. */
+export const LIST_LINE_RE = /^((?:[ \t]*>[ ]?)*)([ \t]*)([-*+]|\d+[.)])([ \t]+|$)(\[[ xX\-/]\][ \t]+)?/;
+
+export interface ListLine {
+  quote: string;
+  lead: string;
+  marker: string;
+  space: string;
+  task: string;
+  /** Length of the whole prefix (quote + lead + marker + spacing + task box). */
+  length: number;
+}
+
+export function parseListLine(text: string): ListLine | null {
+  const m = LIST_LINE_RE.exec(text);
+  if (!m) return null;
+  return { quote: m[1], lead: m[2], marker: m[3], space: m[4], task: m[5] ?? "", length: m[0].length };
+}
 
 const leadOf = (text: string) => /^[ \t]*/.exec(text)![0];
+const quoteDepth = (quote: string) => quote.split(">").length - 1;
+
+/** Offset just after (at most) ``depth`` quote markers at the start of ``text``. */
+export function quoteEnd(text: string, depth: number): number {
+  let off = 0;
+  for (let i = 0; i < depth; i++) {
+    const m = /^[ \t]*>[ ]?/.exec(text.slice(off));
+    if (!m) break;
+    off += m[0].length;
+  }
+  return off;
+}
+
+/** Visual column (tab stops of 4) after ``s``. */
+function column(s: string): number {
+  let c = 0;
+  for (const ch of s) c = ch === "\t" ? c + 4 - (c % 4) : c + 1;
+  return c;
+}
+
+/** CommonMark indentation (columns) of ``lead`` inside ``quote``: the optional space after ">" may
+ *  come out of a tab, so "> \t" is only 2 columns deep. */
+function indentCols(quote: string, lead: string): number {
+  if (!quote) return column(lead);
+  const base = column(quote) + (quote.endsWith(">") ? 1 : 0);
+  return Math.max(0, column(quote + lead) - base);
+}
 
 function tree(state: EditorState, upTo: number) {
   return ensureSyntaxTree(state, Math.min(state.doc.length, upTo), 200);
@@ -22,11 +67,11 @@ function tree(state: EditorState, upTo: number) {
 /** The ListItem whose marker starts on ``line`` (null if the line isn't a list item line). */
 function itemOnLine(state: EditorState, lineNo: number): SyntaxNode | null {
   const line = state.doc.line(lineNo);
-  const m = LIST_LINE_RE.exec(line.text);
+  const m = parseListLine(line.text);
   if (!m) return null;
   const t = tree(state, line.to + 1);
   if (!t) return null;
-  for (let n: SyntaxNode | null = t.resolveInner(line.from + m[1].length, 1); n; n = n.parent) {
+  for (let n: SyntaxNode | null = t.resolveInner(line.from + m.quote.length + m.lead.length, 1); n; n = n.parent) {
     if (n.name === "ListItem") return state.doc.lineAt(n.from).number === lineNo ? n : null;
   }
   return null;
@@ -39,10 +84,14 @@ const parentItem = (item: SyntaxNode) => {
 
 /** Does this note indent its lists with tabs (Obsidian's default) or spaces? */
 function usesTabs(state: EditorState): boolean {
-  const text = state.doc.toString();
-  if (/^\t+(?:[-*+]|\d+[.)])[ \t]/m.test(text)) return true;
-  if (/^ +(?:[-*+]|\d+[.)])[ \t]/m.test(text)) return false;
-  return true;
+  let spaces = false;
+  for (const iter = state.doc.iterLines(); !iter.next().done; ) {
+    const m = parseListLine(iter.value);
+    if (!m || !m.space) continue;
+    if (/^\t+$/.test(m.lead)) return true;
+    if (/^ +$/.test(m.lead)) spaces = true;
+  }
+  return !spaces;
 }
 
 /** Top-most list items touched by the selection (sub-items move with their parent). */
@@ -85,12 +134,14 @@ function renumber(state: EditorState, positions: number[], moved: number[] = [])
     for (let it = list.firstChild; it; it = it.nextSibling) {
       if (it.name !== "ListItem") continue;
       const line = state.doc.lineAt(it.from);
-      const m = /^([ \t]*)(\d+)([.)])/.exec(line.text);
-      if (!m) continue;
+      const lm = parseListLine(line.text);
+      const num = lm ? /^(\d+)[.)]$/.exec(lm.marker) : null;
+      if (!lm || !num) continue;
       // A list that now starts with a moved item (e.g. the first child created by Tab) counts from 1.
-      if (n === null) n = moved.includes(it.from) ? 1 : Number(m[2]);
+      if (n === null) n = moved.includes(it.from) ? 1 : Number(num[1]);
       const want = String(n);
-      if (m[2] !== want) changes.push({ from: line.from + m[1].length, to: line.from + m[1].length + m[2].length, insert: want });
+      const at = line.from + lm.quote.length + lm.lead.length;
+      if (num[1] !== want) changes.push({ from: at, to: at + num[1].length, insert: want });
       n++;
     }
   }
@@ -122,18 +173,35 @@ export function indentListItem(view: EditorView): boolean {
   const moved: number[] = [];
   for (const item of items) {
     const line = state.doc.lineAt(item.from);
-    const lead = leadOf(line.text);
+    const own = parseListLine(line.text);
+    const quote = own?.quote ?? "";
+    const lead = own?.lead ?? leadOf(line.text);
+    const depth = quoteDepth(quote);
     moved.push(item.from);
     const prev = item.prevSibling?.name === "ListItem" ? item.prevSibling : null;
+    const ref = parseListLine(state.doc.lineAt(prev ? prev.from : item.from).text);
+    const refText = ref ? ref.marker.length + Math.max(1, ref.space.length) : 2;
     let delta = tabs ? "\t" : "  ";
-    if (!tabs) {
-      const ref = LIST_LINE_RE.exec(state.doc.lineAt(prev ? prev.from : item.from).text);
-      if (ref) delta = " ".repeat(ref[2].length + Math.max(1, ref[3].length));
-    }
+    if (!tabs && ref) delta = " ".repeat(refText);
     if (tabs && lead.includes(" ") && !lead.includes("\t")) delta = "    ";
+    if (quote) {
+      // Inside a quote CommonMark measures indentation after ">" and its optional space, so the
+      // columns an insert gains depend on what is already there: a tab after "> " is only 2 columns,
+      // and with no space after ">" (">- a") the first inserted space is eaten as that optional
+      // space. Keep the tab when it reaches the parent's text column, otherwise insert just enough
+      // spaces to reach it (">- a" -> ">   - b", "> - a" -> ">   - b", "> 1. a" -> ">    1. b").
+      const need = ref ? indentCols(ref.quote, ref.lead) + refText : 2;
+      const keepTab = delta === "\t" && quote.endsWith(" ") && indentCols(quote, lead + "\t") >= need;
+      if (!keepTab) {
+        let n = 1;
+        while (indentCols(quote, lead + " ".repeat(n)) < need && n < 64) n++;
+        delta = " ".repeat(n);
+      }
+    }
     for (const l of linesOf(state, item)) {
       const ln = state.doc.line(l);
-      if (ln.text.trim()) changes.push({ from: ln.from, insert: delta });
+      const off = quoteEnd(ln.text, depth);
+      if (ln.text.slice(off).trim()) changes.push({ from: ln.from + off, insert: delta });
     }
     touched.push(...siblingsOf(item));
   }
@@ -149,14 +217,24 @@ export function outdentListItem(view: EditorView): boolean {
   const touched: number[] = [];
   for (const item of items) {
     const parent = parentItem(item);
-    const lead = leadOf(state.doc.lineAt(item.from).text);
-    const parentLead = parent ? leadOf(state.doc.lineAt(parent.from).text) : "";
+    const own = parseListLine(state.doc.lineAt(item.from).text);
+    const quote = own?.quote ?? "";
+    const lead = own?.lead ?? leadOf(state.doc.lineAt(item.from).text);
+    const parentLine = parent ? parseListLine(state.doc.lineAt(parent.from).text) : null;
+    const parentLead = parentLine?.lead ?? "";
     if (!parent && !lead) continue; // already at the top level
-    const remove = lead.length - (lead.startsWith(parentLead) ? parentLead.length : 0);
+    let remove = lead.length - (lead.startsWith(parentLead) ? parentLead.length : 0);
+    // Parent written without the space after ">" (">- a" / ">   - b"): the child's optional space
+    // goes too, so the item comes back exactly as ">- b".
+    const back = parent && !parentLead && parentLine?.quote.endsWith(">") && quote.endsWith("> ") ? 1 : 0;
+    remove += back;
+    const depth = quoteDepth(quote);
     for (const l of linesOf(state, item)) {
       const ln = state.doc.line(l);
-      const n = Math.min(remove, leadOf(ln.text).length);
-      if (n) changes.push({ from: ln.from, to: ln.from + n });
+      let off = quoteEnd(ln.text, depth);
+      if (back && ln.text[off - 1] === " ") off--;
+      const n = Math.min(remove, leadOf(ln.text.slice(off)).length);
+      if (n) changes.push({ from: ln.from + off, to: ln.from + off + n });
     }
     touched.push(...siblingsOf(item), parent?.from ?? -1);
   }
@@ -164,17 +242,19 @@ export function outdentListItem(view: EditorView): boolean {
   return true;
 }
 
-/** Enter on an empty list item: outdent it (nested) or end the list (top level), like Obsidian. */
+/** Enter on an empty list item: outdent it (nested) or end the list (top level), like Obsidian.
+ *  Inside a quote the list ends but the quote goes on ("> - " -> "> "). */
 export function enterOnEmptyItem(view: EditorView): boolean {
   const { state } = view;
   const sel = state.selection;
   if (sel.ranges.length !== 1 || !sel.main.empty) return false;
   const line = state.doc.lineAt(sel.main.head);
-  const m = LIST_LINE_RE.exec(line.text);
-  if (!m || line.text.trim() !== m[0].trim() || sel.main.head !== line.to) return false;
+  const m = parseListLine(line.text);
+  if (!m || line.text.slice(m.length).trim() || sel.main.head !== line.to) return false;
   const item = itemOnLine(state, line.number);
-  if (m[1] && item && parentItem(item)) return outdentListItem(view);
-  view.dispatch({ changes: { from: line.from, to: line.to, insert: "" }, selection: { anchor: line.from }, userEvent: "delete" });
+  if (m.lead && item && parentItem(item)) return outdentListItem(view);
+  const keep = m.quote.endsWith(">") ? `${m.quote} ` : m.quote;
+  view.dispatch({ changes: { from: line.from, to: line.to, insert: keep }, selection: { anchor: line.from + keep.length }, userEvent: "delete" });
   return true;
 }
 
@@ -188,29 +268,30 @@ export function continueListItem(view: EditorView): boolean {
   if (sel.ranges.length !== 1 || !sel.main.empty) return false;
   const head = sel.main.head;
   const line = state.doc.lineAt(head);
-  const m = LIST_LINE_RE.exec(line.text);
-  if (!m || head < line.from + m[0].length) return false;
+  const m = parseListLine(line.text);
+  if (!m || head < line.from + m.length) return false;
   const item = itemOnLine(state, line.number);
   if (!item) return false;
-  const num = /^(\d+)([.)])$/.exec(m[2]);
-  const marker = num ? `${Number(num[1]) + 1}${num[2]}` : m[2];
-  const insert = `\n${m[1]}${marker}${m[3] || " "}${m[4] ? "[ ] " : ""}`;
+  const num = /^(\d+)([.)])$/.exec(m.marker);
+  const marker = num ? `${Number(num[1]) + 1}${num[2]}` : m.marker;
+  const insert = `\n${m.quote}${m.lead}${marker}${m.space || " "}${m.task ? "[ ] " : ""}`;
   commit(view, [{ from: head, insert }], num ? [item.from] : [], "input", [], head + insert.length);
   return true;
 }
 
 /** Backspace right after a list marker ("\t- |text"): drop the marker and its indentation, leaving
- *  a normal line (the text stays), instead of an invisible indent. */
+ *  a normal line (the text stays), instead of an invisible indent. A quote prefix ("> ") stays. */
 export function backspaceMarker(view: EditorView): boolean {
   const { state } = view;
   const sel = state.selection;
   if (sel.ranges.length !== 1 || !sel.main.empty) return false;
   const line = state.doc.lineAt(sel.main.head);
-  const m = LIST_LINE_RE.exec(line.text);
-  if (!m || sel.main.head !== line.from + m[0].length) return false;
+  const m = parseListLine(line.text);
+  if (!m || sel.main.head !== line.from + m.length) return false;
   const item = itemOnLine(state, line.number);
   const siblings = item ? siblingsOf(item) : [];
-  commit(view, [{ from: line.from, to: line.from + m[0].length, insert: "" }], siblings, "delete.backward", [], line.from);
+  const from = line.from + m.quote.length;
+  commit(view, [{ from, to: line.from + m.length, insert: "" }], siblings, "delete.backward", [], from);
   return true;
 }
 

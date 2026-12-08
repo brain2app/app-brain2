@@ -189,12 +189,24 @@ const MI_RE = /:(?:material\(([a-z0-9_]+)\)|mi-([a-z0-9_]+)):/g;
 const EMOJI_RE = /:([a-z0-9_+-]+):/g;
 const HIGHLIGHT_RE = /==([^=\n]+)==/g;
 
-const LIST_PREFIX_RE = /^([ \t]*)([-*+]|\d+[.)])([ \t]+|$)(\[[ xX\-/]\][ \t]+)?/;
+/** quote prefix ("> "), lead whitespace, marker, spacing, optional task box. */
+const LIST_PREFIX_RE = /^((?:[ \t]*>[ ]?)*)([ \t]*)([-*+]|\d+[.)])([ \t]+|$)(\[[ xX\-/]\][ \t]+)?/;
 
 /** Width (em) of a list item's marker box (bullet, number, or bullet + checkbox), without indentation. */
 function markerWidth(m: RegExpExecArray): number {
-  if (m[4]) return 1.75;
-  return /\d/.test(m[2]) ? Math.round((0.55 * m[2].length + 0.75) * 100) / 100 : 1.35;
+  if (m[5]) return 1.75;
+  return /\d/.test(m[3]) ? Math.round((0.55 * m[3].length + 0.75) * 100) / 100 : 1.35;
+}
+
+/** Offset just after (at most) ``depth`` quote markers ("> ") at the start of ``text``. */
+function quotePrefixEnd(text: string, depth: number): number {
+  let off = 0;
+  for (let i = 0; i < depth; i++) {
+    const m = /^[ \t]*>[ ]?/.exec(text.slice(off));
+    if (!m) break;
+    off += m[0].length;
+  }
+  return off;
 }
 
 function activeLines(state: EditorState, focused: boolean): Set<number> {
@@ -250,14 +262,19 @@ function build(view: EditorView, opts: LivePreviewOptions): DecorationSet {
     }
     const w = markerWidth(m);
     const pad = Math.round((offset + w) * 100) / 100;
+    // Inside a blockquote the quote's own padding (--quote-pad, see editor.css) comes first.
     const guides = xs.length
-      ? ` background-image: ${xs.map(() => "linear-gradient(var(--list-guide), var(--list-guide))").join(", ")}; background-position: ${xs.map((x) => `${x}em 0`).join(", ")}; background-size: ${xs.map(() => "1px 100%").join(", ")}; background-repeat: no-repeat;`
+      ? ` background-image: ${xs.map(() => "linear-gradient(var(--list-guide), var(--list-guide))").join(", ")}; background-position: ${xs.map((x) => `calc(var(--quote-pad, 0px) + ${x}em) 0`).join(", ")}; background-size: ${xs.map(() => "1px 100%").join(", ")}; background-repeat: no-repeat;`
       : "";
-    decos.push(Decoration.line({ class: "cm-list-line", attributes: { style: `padding-left: ${pad}em; text-indent: -${w}em;${guides}` } }).range(first.from));
-    if (m[1]) decos.push(hide.range(first.from, first.from + m[1].length));
+    const padStyle = `--list-pad: ${pad}em; padding-left: ${pad}em;`;
+    decos.push(Decoration.line({ class: "cm-list-line", attributes: { style: `${padStyle} text-indent: -${w}em;${guides}` } }).range(first.from));
+    // Raw indentation after the quote prefix ("> ") is hidden; the quote mark itself is handled by QuoteMark.
+    const quoteLen = m[1].length;
+    const depth = m[1].split(">").length - 1;
+    if (m[2]) decos.push(hide.range(first.from + quoteLen, first.from + quoteLen + m[2].length));
     decos.push(
       Decoration.mark({ class: "cm-list-prefix", inclusive: true, attributes: { style: `min-width: ${w}em` } }).range(
-        first.from + m[1].length,
+        first.from + quoteLen + m[2].length,
         first.from + m[0].length,
       ),
     );
@@ -270,13 +287,15 @@ function build(view: EditorView, opts: LivePreviewOptions): DecorationSet {
     for (let l = first.number + 1; l <= last; l++) {
       if (skip.some(([a, b]) => l >= a && l <= b)) continue;
       const line = doc.line(l);
-      if (!line.text.trim()) continue;
-      const lead = /^[ \t]*/.exec(line.text)![0].length;
+      const off = quotePrefixEnd(line.text, depth);
+      const rest = line.text.slice(off);
+      if (!rest.trim()) continue;
+      const lead = /^[ \t]*/.exec(rest)![0].length;
       // An unindented line right after an item is a plain line visually (Obsidian), even though
       // markdown reads it as a "lazy" continuation of the item.
       if (!lead) continue;
-      decos.push(Decoration.line({ class: "cm-list-line cm-list-cont", attributes: { style: `padding-left: ${pad}em;${guides}` } }).range(line.from));
-      if (lead) decos.push(hide.range(line.from, line.from + lead));
+      decos.push(Decoration.line({ class: "cm-list-line cm-list-cont", attributes: { style: `${padStyle}${guides}` } }).range(line.from));
+      decos.push(hide.range(line.from + off, line.from + off + lead));
     }
   };
 

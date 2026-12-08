@@ -5,8 +5,9 @@
 import { EditorSelection, Prec, type SelectionRange } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 
-/** A list marker ("- ", "1. ", "- [ ] "): Home goes after it first, like the bullet widget suggests. */
-const MARKER = /^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?/;
+/** A list marker ("- ", "1. ", "- [ ] ", also after a "> " quote prefix): Home goes after it first,
+ *  like the bullet widget suggests. */
+export const MARKER = /^(?:[ \t]*>[ ]?)*[ \t]*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?/;
 
 function sameRow(view: EditorView, a: number, aSide: -1 | 1, b: number, bSide: -1 | 1): boolean | null {
   const ca = view.coordsAtPos(a, aSide);
