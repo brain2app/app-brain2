@@ -1,3 +1,4 @@
+import { DEFAULT_TERMINAL_LOOK, type TerminalLook } from "../terminal/look";
 export type FileKind = "markdown" | "pdf" | "text" | "json" | "yaml" | "excalidraw" | "image" | "media" | "other";
 
 export interface Vault {
@@ -125,6 +126,8 @@ export interface Settings {
   showFormatBar: boolean;
   /** Width of the left pane in split view (0.2–0.8). */
   splitRatio: number;
+  /** Vaults whose git sync opens its terminal ("Visible sync"); the others sync in the background. */
+  visibleSyncVaults: string[];
   propertiesInDocument: "visible" | "hidden" | "source";
   strictLineBreaks: boolean;
   vimMode: boolean;
@@ -140,6 +143,8 @@ export interface Settings {
   autosaveDelay: number;
   /** Last folder used to clone / create repositories. */
   reposFolder: string;
+  /** Terminal colors, font, background image and opacity. */
+  terminal: TerminalLook;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -160,6 +165,8 @@ export const DEFAULT_SETTINGS: Settings = {
   showInlineTitle: true,
   showFormatBar: true,
   splitRatio: 0.5,
+  visibleSyncVaults: [],
+  terminal: DEFAULT_TERMINAL_LOOK,
   propertiesInDocument: "visible",
   strictLineBreaks: false,
   vimMode: false,
@@ -180,8 +187,10 @@ export interface BrainEvent {
   type:
     | "vaults.changed" | "vault.changed" | "vault.icons" | "settings.changed"
     | "terminals.changed" | "terminal.job" | "repos.changed" | "repo.changed" | "vault.sync"
-    | "accounts.changed" | "calendars.changed" | "events.changed" | "boards.changed" | "board.content";
+    | "accounts.changed" | "calendars.changed" | "events.changed" | "boards.changed" | "board.content" | "echoes.changed" | "echo.run" | "workflows.changed" | "workflow.run";
   board_id?: string;
+  workflow_id?: string;
+  run?: unknown;
   vault_id?: string;
   repo_id?: string;
   terminal_id?: string;

@@ -1,7 +1,7 @@
 {
   "name": "brain2",
   "productName": "BRAIN2",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "BRAIN2 — Personal Assistant Harness",
   "private": true,
   "main": "electron/main.cjs",
@@ -38,6 +38,7 @@
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/addon-web-links": "^0.12.0",
     "@xterm/xterm": "^6.0.0",
+    "@xyflow/react": "12.12.1",
     "codemirror": "^6.0.2",
     "d3-force": "^3.0.1",
     "dompurify": "^3.5.0",
@@ -50,6 +51,8 @@
     "material-symbols": "^0.49.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "turndown": "7.2.4",
+    "turndown-plugin-gfm": "1.0.2",
     "zustand": "^5.1.0"
   },
   "devDependencies": {
@@ -60,6 +63,7 @@
     "@types/markdown-it": "^14.2.0",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
+    "@types/turndown": "5.0.5",
     "@vitejs/plugin-react": "^6.3.0",
     "concurrently": "^10.0.7",
     "cross-env": "^10.1.0",
@@ -106,16 +110,12 @@
       "icon": "../res/brain2-icon.icns",
       "category": "public.app-category.productivity",
       "target": [
-        "dmg",
         "zip"
       ],
       "hardenedRuntime": true,
       "entitlements": "build/entitlements.mac.plist",
       "entitlementsInherit": "build/entitlements.mac.plist",
       "notarize": false
-    },
-    "dmg": {
-      "title": "BRAIN2 ${version}"
     },
     "win": {
       "icon": "../res/brain2-icon.ico",
@@ -134,8 +134,7 @@
       "icon": "build/icons",
       "category": "Office",
       "target": [
-        "AppImage",
-        "tar.gz"
+        "AppImage"
       ],
       "synopsis": "Personal Assistant Harness — vaults, repos, calendars"
     }

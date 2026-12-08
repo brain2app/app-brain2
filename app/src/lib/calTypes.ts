@@ -1,6 +1,6 @@
 // Types for account connectors and calendars.
 
-export type ProviderKind = "account" | "llm" | "chat";
+export type ProviderKind = "account" | "llm" | "chat" | "notes";
 
 export interface ProviderInfo {
   id: string; // google | microsoft | apple | openai | anthropic | deepseek | claude-code | codex | slack

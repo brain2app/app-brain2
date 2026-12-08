@@ -18,7 +18,8 @@ const escapeHtml = (s: string) =>
 
 export const TAG_CHARS = String.raw`[^\s#!@$%^&*(),.?":{}|<>\[\]'\x60~+=;\\]`;
 const TAG_AT_RE = new RegExp(String.raw`^#(${TAG_CHARS}+)`);
-const MI_RE = /^:mi-([a-z0-9_]+):/;
+/** :material(name): (and the older :mi-name:) -> a Material Symbol in the text color. */
+const MI_RE = /^:(?:material\(([a-z0-9_]+)\)|mi-([a-z0-9_]+)):/;
 
 function wikilinkRule(state: StateInline, silent: boolean): boolean {
   const src = state.src;
@@ -58,7 +59,7 @@ function materialIconRule(state: StateInline, silent: boolean): boolean {
   if (!m) return false;
   if (!silent) {
     const token = state.push("material_icon", "", 0);
-    token.meta = { name: m[1] };
+    token.meta = { name: m[1] ?? m[2] };
   }
   state.pos += m[0].length;
   return true;
@@ -134,6 +135,7 @@ function createMd(breaks: boolean): MD {
     },
   });
   md.use(emojiPlugin).use(footnote);
+  md.disable("lheading"); // no setext headings ("text" + "---" under it), like Obsidian
   md.inline.ruler.before("link", "wikilink", wikilinkRule);
   md.inline.ruler.before("emphasis", "tag", tagRule);
   md.inline.ruler.before("emphasis", "material_icon", materialIconRule);

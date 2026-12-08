@@ -145,7 +145,8 @@ def test_external_edits_are_picked_up(svc):
     root = Path(v["path"])
     (root / "external.md").write_text("# External #ext")
     deadline = time.time() + 5
-    while time.time() < deadline and not svc.list_files(v["id"]):
+    # The file is indexed just before its event is published: wait for both.
+    while time.time() < deadline and not (svc.list_files(v["id"]) and any(e.get("origin") == "fs" for e in events)):
         time.sleep(0.1)
     assert [f["path"] for f in svc.list_files(v["id"])] == ["external.md"]
     assert any(e.get("origin") == "fs" for e in events)

@@ -25,7 +25,8 @@
 .cm-panel.cm-search input, .cm-panel.cm-search button { font: inherit; }
 .cm-textfield { background: var(--bg-primary); border: 1px solid var(--border); border-radius: var(--radius-s); padding: 3px 6px; }
 .cm-button { background: var(--bg-primary); background-image: none; border: 1px solid var(--border); border-radius: var(--radius-s); padding: 3px 8px; }
-.cm-tooltip { background: var(--bg-primary); border: 1px solid var(--border); border-radius: var(--radius-m); box-shadow: var(--shadow); overflow: hidden; }
+/* !important: CodeMirror injects its own (light) tooltip theme after our stylesheet. */
+.cm-editor .cm-tooltip { background: var(--bg-primary) !important; color: var(--text-normal); border: 1px solid var(--border) !important; border-radius: var(--radius-m); box-shadow: var(--shadow); overflow: hidden; }
 .cm-tooltip-autocomplete > ul { font-family: var(--font-interface); font-size: 13px; max-height: 280px; }
 .cm-tooltip-autocomplete > ul > li { padding: 4px 10px; }
 .cm-tooltip-autocomplete > ul > li[aria-selected] { background: var(--bg-active); color: var(--text-normal); }
@@ -82,6 +83,7 @@
 .mode-live .cm-frontmatter { font-family: var(--font-mono); font-size: 0.82em; color: var(--text-muted); background: var(--bg-secondary); padding: 0 12px !important; }
 /* List items: the marker sits in a fixed-width box so wrapped lines align with the text (hanging indent). */
 .mode-live .cm-list-prefix { display: inline-block; text-indent: 0; white-space: pre; }
+.mode-live .cm-list-line { --list-guide: color-mix(in srgb, var(--text-faint) 35%, transparent); }
 .mode-live .cm-bullet { color: var(--text-faint); display: inline-block; width: 1em; text-align: center; transform: scale(1.3); }
 .mode-live .cm-hr-widget { display: inline-block; width: 100%; height: 1px; background: var(--border); vertical-align: middle; }
 .mode-live .cm-task-done { color: var(--text-faint); text-decoration: line-through; }
@@ -144,3 +146,17 @@
 .format-bar .icon-button:hover { color: var(--text-normal); background: var(--bg-hover); }
 .format-bar-sep { width: 1px; height: 18px; background: var(--border); margin: 0 4px; flex-shrink: 0; }
 .view-content.with-format-bar > .note-container { padding-top: 44px; }
+/* ":" emoji / Material icon picker */
+.cm-tooltip.cm-emoji-picker, .cm-emoji-picker { width: 340px; padding: 8px; display: flex; flex-direction: column; gap: 6px; font-family: var(--font-interface); }
+.emoji-picker-top { display: flex; align-items: center; gap: 6px; padding: 0 8px; border: 1px solid var(--border); border-radius: var(--radius-s); background: var(--bg-secondary); color: var(--text-faint); }
+.emoji-picker-top .material-symbols-outlined { font-size: 18px; }
+.emoji-picker-search { flex: 1; min-width: 0; border: 0; outline: none; background: transparent; color: var(--text-normal); font: inherit; font-size: 13px; padding: 6px 0; }
+.emoji-picker-grid { display: grid; grid-template-columns: repeat(8, 1fr); gap: 2px; max-height: 216px; overflow: auto; }
+.emoji-picker-grid button { height: 36px; border-radius: var(--radius-s); display: flex; align-items: center; justify-content: center; color: var(--text-normal); }
+.emoji-picker-grid button .material-symbols-outlined { font-size: 22px; }
+.emoji-picker-grid button .emoji-icon { font-size: 21px; width: auto; }
+.emoji-picker-grid button.active { background: var(--bg-active, var(--bg-hover)); outline: 1px solid var(--border); }
+.emoji-picker-empty { grid-column: 1 / -1; padding: 12px 4px; text-align: center; }
+.emoji-picker-footer { white-space: pre; overflow: hidden; text-overflow: ellipsis; font-family: var(--font-mono); }
+/* Material icons in notes: plain text color, never tinted. */
+.mi-inline { color: inherit !important; }

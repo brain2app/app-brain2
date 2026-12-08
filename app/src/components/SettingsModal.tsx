@@ -12,9 +12,11 @@ import { Icon } from "./Icon";
 import { Modal } from "./Modal";
 import { VaultSettingsSection } from "../vaultSync";
 import { ConnectorsSection } from "../connectors/ConnectorsSection";
+import { SCHEMES, type TerminalLook, imageToDataUrl, lookOf, panelBackground, xtermTheme } from "../terminal/look";
 
 const SECTIONS: { id: string; label: string; icon: string; group: string }[] = [
   { id: "general", label: "Appearance", icon: "palette", group: "System settings" },
+  { id: "terminal", label: "Terminal", icon: "terminal", group: "System settings" },
   { id: "editor", label: "Editor", icon: "edit_note", group: "System settings" },
   { id: "files", label: "Files & links", icon: "folder", group: "System settings" },
   { id: "vaults", label: "Vault settings", icon: "inventory_2", group: "System settings" },
@@ -657,6 +659,7 @@ export function SettingsModal() {
               </Row>
             </>
           )}
+          {section === "terminal" && <TerminalSection />}
           {section === "vaults" && <VaultSettingsSection />}
           {section === "about" && (
             <>
@@ -699,5 +702,93 @@ export function SettingsModal() {
         </div>
       </div>
     </Modal>
+  );
+}
+
+// ============================================================================ terminal
+function ColorRow({ title, value, fallback, onChange }: { title: string; value: string; fallback: string; onChange: (v: string) => void }) {
+  const hex = /^#[0-9a-f]{6}$/i.test(value || fallback) ? value || fallback : "#888888";
+  return (
+    <Row title={title} description={value ? undefined : "From the color scheme"}>
+      <div className="row">
+        <input type="color" className="color-input" value={hex} onChange={(e) => onChange(e.target.value)} />
+        <button className="btn btn-small" disabled={!value} onClick={() => onChange("")}>Reset</button>
+      </div>
+    </Row>
+  );
+}
+
+function TerminalSection() {
+  const settings = useApp((s) => s.settings);
+  const update = useApp((s) => s.updateSettings);
+  const look = lookOf(settings.terminal);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [err, setErr] = useState("");
+  const set = (patch: Partial<TerminalLook>) => update({ terminal: { ...look, ...patch } });
+  const theme = xtermTheme({ ...look, opacity: 1, backgroundImage: "" }, currentAccentHex());
+  const scheme = SCHEMES[look.scheme] ?? SCHEMES.brain2;
+  const sample: [string, string | undefined][] = [
+    ["~/notes", theme.blue], [" on ", undefined], ["main", theme.magenta], [" $ ", theme.green], ["git status", undefined],
+  ];
+  return (
+    <>
+      <h2>Terminal</h2>
+      <div className="terminal-preview" style={{ ...panelBackground(look), fontFamily: `${look.fontFamily || "var(--font-mono)"}, monospace`, fontSize: look.fontSize, lineHeight: look.lineHeight, color: theme.foreground }}>
+        <div>{sample.map(([t, c], i) => <span key={i} style={{ color: c }}>{t}</span>)}</div>
+        <div><span style={{ color: theme.red }}>modified:</span> Report.md   <span style={{ color: theme.yellow }}>?? Ideas.md</span></div>
+        <div><span style={{ color: theme.cyan }}>❯</span> <span className="terminal-preview-cursor" style={{ background: theme.cursor }}>&nbsp;</span></div>
+      </div>
+      <p className="muted small">Press <kbd>Shift</kbd>+<kbd>Enter</kbd> in the terminal to start a new line without running the command.</p>
+      <h3>Colors</h3>
+      <Row title="Color scheme" description="Text, background and the 16 ANSI colors programs use.">
+        <select className="select" value={look.scheme} onChange={(e) => set({ scheme: e.target.value })}>
+          {Object.entries(SCHEMES).map(([id, sc]) => <option key={id} value={id}>{sc.label}</option>)}
+        </select>
+      </Row>
+      <ColorRow title="Text color" value={look.foreground} fallback={scheme.foreground} onChange={(v) => set({ foreground: v })} />
+      <ColorRow title="Background color" value={look.background} fallback={scheme.background} onChange={(v) => set({ background: v })} />
+      <ColorRow title="Cursor color" value={look.cursor} fallback={scheme.cursor || currentAccentHex()} onChange={(v) => set({ cursor: v })} />
+      <h3>Font</h3>
+      <Row title="Font" description="Empty = the app's monospace font. Nerd Fonts keep prompt icons working.">
+        <FontInput value={look.fontFamily} onChange={(v) => set({ fontFamily: v })} mono />
+      </Row>
+      <Row title="Font size" description={`${look.fontSize} px`}>
+        <input type="range" className="slider" min={9} max={24} step={1} value={look.fontSize}
+          style={{ "--fill": `${((look.fontSize - 9) / 15) * 100}%` } as React.CSSProperties}
+          onChange={(e) => set({ fontSize: Number(e.target.value) })} />
+      </Row>
+      <Row title="Line height" description={look.lineHeight.toFixed(2)}>
+        <input type="range" className="slider" min={1} max={2} step={0.05} value={look.lineHeight}
+          style={{ "--fill": `${(look.lineHeight - 1) * 100}%` } as React.CSSProperties}
+          onChange={(e) => set({ lineHeight: Number(e.target.value) })} />
+      </Row>
+      <h3>Background</h3>
+      <Row title="Background image" description={look.backgroundImage ? "Shown behind the text, under the background color." : "None"}>
+        <div className="row">
+          <input ref={fileRef} type="file" accept="image/*" hidden onChange={async (e) => {
+            const f = e.target.files?.[0];
+            e.target.value = "";
+            if (!f) return;
+            try {
+              setErr("");
+              set({ backgroundImage: await imageToDataUrl(f), opacity: look.opacity === 1 ? 0.8 : look.opacity });
+            } catch (x) {
+              setErr(x instanceof Error ? x.message : String(x));
+            }
+          }} />
+          <button className="btn btn-small" onClick={() => fileRef.current?.click()}>Choose image…</button>
+          <button className="btn btn-small" disabled={!look.backgroundImage} onClick={() => set({ backgroundImage: "" })}>Remove</button>
+        </div>
+      </Row>
+      {err && <div className="danger-text small">{err}</div>}
+      <Row title="Background opacity" description={`${Math.round(look.opacity * 100)}% — lower lets the image (or the app) show through.`}>
+        <input type="range" className="slider" min={0.2} max={1} step={0.05} value={look.opacity}
+          style={{ "--fill": `${((look.opacity - 0.2) / 0.8) * 100}%` } as React.CSSProperties}
+          onChange={(e) => set({ opacity: Number(e.target.value) })} />
+      </Row>
+      <Row title="Reset everything">
+        <button className="btn btn-small" onClick={() => update({ terminal: lookOf(undefined) })}>Reset terminal look</button>
+      </Row>
+    </>
   );
 }

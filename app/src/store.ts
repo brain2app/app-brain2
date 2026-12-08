@@ -22,6 +22,10 @@ export type Route =
   | { module: "calendar"; calendarId: string }
   | { module: "boards" }
   | { module: "board"; boardId: string }
+  | { module: "echoes" }
+  | { module: "workflows" }
+  | { module: "workflow"; workflowId: string }
+  | { module: "echo"; echoId: string }
   | { module: "coming"; name: string };
 
 export type RepoPage = "files" | "commits" | "pushes" | "branches" | "tags" | "pulls";
@@ -205,6 +209,10 @@ interface WorkspaceState {
   splitRight(id?: string): void;
   /** Move a tab to the other pane. */
   moveToPane(id: string, pane: Pane): void;
+  /** Drag and drop: put tab ``id`` in ``pane``, before/after ``targetId`` (or at the end). */
+  placeTab(id: string, pane: Pane, targetId?: string | null, after?: boolean): void;
+  /** Open ``path`` in a new tab of ``pane`` (splitting the view when it's the right pane). */
+  openInPane(path: string, pane: Pane): void;
   closeSplit(): void;
   setMode(id: string, mode: ViewMode): void;
   goBack(): void;
@@ -479,6 +487,27 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     const s = get();
     const tabs = s.tabs.map((t) => (t.id === id ? { ...t, pane: pane === 1 ? (1 as Pane) : undefined } : t));
     set(normalizePanes({ ...s, tabs, activeId: id }));
+    persist(get());
+  },
+  placeTab(id, pane, targetId, after) {
+    const s = get();
+    const moving = s.tabs.find((t) => t.id === id);
+    if (!moving) return;
+    const list = s.tabs.filter((t) => t.id !== id);
+    const moved: Tab = { ...moving, pane: pane === 1 ? 1 : undefined };
+    const at = targetId ? list.findIndex((t) => t.id === targetId) : -1;
+    if (at < 0) list.push(moved);
+    else list.splice(after ? at + 1 : at, 0, moved);
+    // Pinned tabs always stay grouped on the left.
+    const tabs = [...list.filter((x) => x.pinned), ...list.filter((x) => !x.pinned)];
+    set(normalizePanes({ ...s, tabs, activeId: id }));
+    persist(get());
+  },
+  openInPane(path, pane) {
+    const s = get();
+    const mode = useApp.getState().settings.defaultViewMode;
+    const tab: Tab = { id: newTabId(), type: "file", path, mode, back: [], forward: [], ...(pane === 1 ? { pane } : {}) };
+    set({ ...normalizePanes({ ...s, tabs: [...s.tabs, tab], activeId: tab.id }), selected: path });
     persist(get());
   },
   closeSplit() {

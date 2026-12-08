@@ -6,25 +6,27 @@ import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { terminalSocketUrl } from "../lib/api";
 import { bridge } from "../lib/bridge";
+import { DEFAULT_TERMINAL_LOOK, type TerminalLook, xtermTheme } from "./look";
 
 function cssVar(name: string, fallback: string): string {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
 }
 
+let look: TerminalLook = DEFAULT_TERMINAL_LOOK;
+
 export function terminalTheme() {
-  // The terminal is always dark (very dark gray), whatever the app theme.
-  return {
-    background: cssVar("--terminal-bg", "#161616"),
-    foreground: "#d4d4d4",
-    cursor: cssVar("--accent", "#1a9cf0"),
-    cursorAccent: "#161616",
-    selectionBackground: "rgba(120,160,255,0.35)",
-  };
+  return xtermTheme(look, cssVar("--accent", "#1a9cf0"));
 }
 
 function fontFamily() {
-  const mono = cssVar("--font-mono", "");
+  const mono = look.fontFamily || cssVar("--font-mono", "");
   return `${mono ? `${mono}, ` : ""}"MesloLGS NF", "JetBrainsMono Nerd Font", "Hack Nerd Font", Menlo, Consolas, monospace`;
+}
+
+/** Shift+Enter: a new line instead of running the command. Sends ESC+CR (what Option+Enter
+ *  sends), which zsh/bash insert as a line break and Claude Code / Codex treat as "newline". */
+function newlineKey(e: KeyboardEvent): boolean {
+  return e.key === "Enter" && e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey;
 }
 
 export class Session {
@@ -40,8 +42,9 @@ export class Session {
     this.term = new Terminal({
       allowProposedApi: true,
       cursorBlink: true,
-      fontSize: 13,
-      lineHeight: 1.15,
+      fontSize: look.fontSize,
+      lineHeight: look.lineHeight,
+      allowTransparency: true,
       scrollback: 8000,
       fontFamily: fontFamily(),
       theme: terminalTheme(),
@@ -52,6 +55,12 @@ export class Session {
     this.host = document.createElement("div");
     this.host.className = "xterm-host";
     this.term.open(this.host);
+    this.term.attachCustomKeyEventHandler((e) => {
+      if (!newlineKey(e)) return true;
+      if (e.type === "keydown") this.send({ type: "input", data: "\x1b\r" });
+      e.preventDefault();
+      return false; // swallow keydown + keypress so xterm doesn't also send a plain Enter
+    });
     this.term.onData((data) => this.send({ type: "input", data }));
     this.term.onBinary((data) => this.send({ type: "input", data }));
     this.term.onResize(({ cols, rows }) => this.send({ type: "resize", cols, rows }));
@@ -107,6 +116,8 @@ export class Session {
   restyle() {
     this.term.options.theme = terminalTheme();
     this.term.options.fontFamily = fontFamily();
+    this.term.options.fontSize = look.fontSize;
+    this.term.options.lineHeight = look.lineHeight;
     this.fitNow();
   }
 
@@ -138,6 +149,7 @@ export function pruneSessions(alive: Set<string>) {
   for (const id of [...sessions.keys()]) if (!alive.has(id)) dropSession(id);
 }
 
-export function restyleSessions() {
+export function restyleSessions(next?: TerminalLook) {
+  if (next) look = next;
   sessions.forEach((s) => s.restyle());
 }

@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS calendar_sources (
   error       TEXT,
   UNIQUE (calendar_id, account_id, remote_id)
 );
+CREATE TABLE IF NOT EXISTS calendar_migrations (name TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS events (
   id          TEXT PRIMARY KEY,
   calendar_id TEXT NOT NULL REFERENCES calendars(id) ON DELETE CASCADE,
@@ -57,7 +58,9 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE INDEX IF NOT EXISTS events_range ON events(calendar_id, start_key, end_key);
 """
 
-PALETTE = ["#4f8ff7", "#30a46c", "#e5484d", "#f5a524", "#8e4ec6", "#00a2c7", "#d6409f", "#978365"]
+#: ``"accent"`` follows the theme's accent color (the UI resolves it); it is the first calendar's default.
+ACCENT = "accent"
+PALETTE = [ACCENT, "#30a46c", "#e5484d", "#f5a524", "#8e4ec6", "#00a2c7", "#d6409f", "#978365"]
 SYNC_BACK = timedelta(days=90)
 SYNC_AHEAD = timedelta(days=365)
 SYNC_EVERY = 15 * 60
@@ -92,8 +95,20 @@ class CalendarService:
         self._stop = threading.Event()
         with db._lock:  # noqa: SLF001
             db._conn.executescript(SCHEMA)  # noqa: SLF001
+            self._follow_theme_accent(db._conn)  # noqa: SLF001
 
     # ---------------------------------------------------------------- calendars
+
+    @staticmethod
+    def _follow_theme_accent(conn) -> None:
+        """Once: calendars still on the old default blue follow the theme accent, and connected
+        sources stop carrying the provider's own color (they show their calendar's color)."""
+        if conn.execute("SELECT 1 FROM calendar_migrations WHERE name = 'theme-accent'").fetchone():
+            return
+        conn.execute("UPDATE calendars SET color = ? WHERE lower(color) = '#4f8ff7'", (ACCENT,))
+        conn.execute("UPDATE calendar_sources SET color = NULL")
+        conn.execute("INSERT INTO calendar_migrations(name) VALUES ('theme-accent')")
+        conn.commit()
     def _cal(self, cid: str) -> dict[str, Any]:
         row = self.db.one("SELECT * FROM calendars WHERE id = ?", (cid,))
         if not row:

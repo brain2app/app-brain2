@@ -113,7 +113,7 @@ def test_ics_expansion():
 def test_connectors_listing_and_config(client):
     c = client.get("/api/connectors").json()
     kinds = {p["kind"] for p in c["providers"]}
-    assert kinds == {"account", "llm", "chat"}
+    assert kinds == {"account", "llm", "chat", "notes"}
     google = next(p for p in c["providers"] if p["id"] == "google")
     assert google["needs_setup"] and not google["configured"]
     assert client.post("/api/accounts/oauth/start", json={"provider": "google"}).status_code == 400
@@ -265,3 +265,26 @@ def test_google_calendar_permission_unticked():
     r = httpx.Response(403, json={"error": {"message": "Request had insufficient authentication scopes."}})
     with pytest.raises(P.ProviderError, match="tick"):
         P._raise_for(r, "Calendars")
+
+
+def test_calendars_follow_the_theme_accent(tmp_path):
+    """New calendars start on the theme accent; existing ones on the old default blue move to it
+    once, and connected sources drop the provider's color so they show their calendar's."""
+    from brain2.accounts.service import AccountService
+    from brain2.calendars.service import ACCENT, CalendarService
+    from brain2.db import Database
+
+    db = Database(tmp_path / "db.sqlite", tmp_path / "settings.json")
+    accounts = AccountService(db, MemorySecrets())
+    svc = CalendarService(db, accounts)
+    first = svc.create("Mine")
+    assert first["color"] == ACCENT and svc.create("Other")["color"] != ACCENT
+    picked = svc.create("Picked", color="#e5484d")
+    with db._lock:  # simulate a calendar created before the accent existed
+        db._conn.execute("UPDATE calendars SET color = '#4F8FF7' WHERE id = ?", (first["id"],))
+        db._conn.execute("DELETE FROM calendar_migrations")
+        db._conn.commit()
+    CalendarService(db, accounts)
+    colors = {c["id"]: c["color"] for c in CalendarService(db, accounts).list()}
+    assert colors[first["id"]] == ACCENT and colors[picked["id"]] == "#e5484d"
+    db.close()

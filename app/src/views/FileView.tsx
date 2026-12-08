@@ -3,8 +3,13 @@ import type { Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import * as yaml from "js-yaml";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { absolutePath, copyText, deletePath, movePath, openLink, revealInOS, saveAttachments } from "../actions";
+import { exportToPdf } from "../export/pdfExport";
+import { absolutePath, copyText, deletePath, movePath, openLink, revealInOS, saveAttachments, sendToTerminalItem } from "../actions";
 import { markdownCompletions } from "../editor/completions";
+import { listKeymap } from "../editor/lists";
+import { insertMarkdown, plainToMarkdown, smartPaste } from "../editor/paste";
+import { emojiPicker } from "../editor/emojiPicker";
+import { lineBoundaryKeymap } from "../editor/lineBoundary";
 import { livePreview, refreshLivePreview } from "../editor/livePreview";
 import {
   baseExtensions,
@@ -210,19 +215,22 @@ function TextDocumentView({ tab, file, active }: { tab: Tab; file: FileEntry; ac
     () =>
       onFilesChanged(async (paths) => {
         if (!paths.includes(pathRef.current) || currentRef.current !== savedRef.current) return;
+        const path = pathRef.current;
+        const before = savedRef.current;
         try {
-          const info = await api.readFile(vaultId, pathRef.current);
+          const info = await api.readFile(vaultId, path);
           const content = info.content ?? "";
-          if (content === currentRef.current) return;
+          // Our own save coming back, or the user typed while we were reading: never replace their
+          // text (that's what used to "eat" freshly typed lines and jump the scroll on Enter).
+          if (content === before || pathRef.current !== path) return;
+          if (currentRef.current !== before || savedRef.current !== before) return;
           savedRef.current = currentRef.current = content;
           setText(content);
           const view = viewRef.current;
           if (view) {
-            const sel = view.state.selection.main;
-            view.dispatch({
-              changes: { from: 0, to: view.state.doc.length, insert: content },
-              selection: { anchor: Math.min(sel.anchor, content.length) },
-            });
+            // Patch only the changed span so the cursor and scroll position stay where they are.
+            const change = minimalChange(view.state.doc.toString(), content);
+            if (change) view.dispatch({ changes: change, annotations: Transaction.addToHistory.of(false) });
             savedRef.current = currentRef.current = content;
           }
         } catch {
@@ -305,7 +313,11 @@ function TextDocumentView({ tab, file, active }: { tab: Tab; file: FileEntry; ac
     ];
     if (isMarkdown) {
       ext.push(
+        listKeymap,
         markdownKeymap,
+        smartPaste(),
+        emojiPicker(),
+        lineBoundaryKeymap,
         wrapOnType,
         placeholder("Start writing…"),
         autocompletion({
@@ -330,9 +342,32 @@ function TextDocumentView({ tab, file, active }: { tab: Tab; file: FileEntry; ac
                 render: (md) => renderMarkdown(md, { resolver: ws().resolver, path: pathRef.current }).html,
                 propertiesMode: () => useApp.getState().settings.propertiesInDocument,
                 drawingSvg: (p) => drawingSvg(vaultId, p),
+                menu: (e, items) => useApp.getState().showMenu(e, items),
               }),
         ),
         EditorView.domEventHandlers({
+          // Right-click in the note: edit actions + "Send to terminal".
+          contextmenu: (e, view) => {
+            if (e.defaultPrevented) return false; // tables, widgets… have their own menus
+            e.preventDefault();
+            const sel = view.state.selection.main;
+            useApp.getState().showMenu(e, [
+              { label: "Cut", icon: "content_cut", disabled: sel.empty, action: () => { view.focus(); document.execCommand("cut"); } },
+              { label: "Copy", icon: "content_copy", disabled: sel.empty, action: () => { view.focus(); document.execCommand("copy"); } },
+              {
+                label: "Paste",
+                icon: "content_paste",
+                action: () => {
+                  navigator.clipboard.readText().then((t) => t && insertMarkdown(view, plainToMarkdown(t))).catch(reportError);
+                  view.focus();
+                },
+              },
+              { label: "Select all", icon: "select_all", action: () => { view.focus(); view.dispatch({ selection: { anchor: 0, head: view.state.doc.length } }); } },
+              { separator: true },
+              sendToTerminalItem(pathRef.current),
+            ]);
+            return true;
+          },
           paste: (e, view) => {
             const files = Array.from(e.clipboardData?.files ?? []);
             if (!files.length) return false;
@@ -405,6 +440,7 @@ function TextDocumentView({ tab, file, active }: { tab: Tab; file: FileEntry; ac
               render: (md) => renderMarkdown(md, { resolver: ws().resolver, path: pathRef.current }).html,
               propertiesMode: () => useApp.getState().settings.propertiesInDocument,
               drawingSvg: (p) => drawingSvg(vaultId, p),
+                menu: (e, items) => useApp.getState().showMenu(e, items),
             }),
       ),
     });
@@ -523,6 +559,8 @@ function TextDocumentView({ tab, file, active }: { tab: Tab; file: FileEntry; ac
                 { label: "Live preview", icon: mode === "live" ? "check" : "visibility", action: () => setMode("live") },
                 { label: "Source mode", icon: mode === "source" ? "check" : "code", action: () => setMode("source") },
                 { label: "Reading view", icon: mode === "reading" ? "check" : "chrome_reader_mode", action: () => setMode("reading") },
+                { separator: true },
+                { label: "Export to PDF…", icon: "picture_as_pdf", action: () => exportToPdf(tab.path) },
               ]
             : []
         }

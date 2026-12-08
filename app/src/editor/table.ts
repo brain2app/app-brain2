@@ -61,9 +61,38 @@ export function parseTable(src: string): TableModel {
   };
 }
 
-/** Escapes characters that would break the table structure. */
+/** Escapes characters that would break the table structure. Line breaks inside a cell become `<br>`
+ *  (markdown tables can't hold real newlines; Obsidian and GitHub both render `<br>`). */
 export function cleanCell(text: string): string {
-  return text.replace(/\r?\n/g, " ").replace(/(^|[^\\])\|/g, "$1\\|").replace(/(^|[^\\])\|/g, "$1\\|");
+  return text.replace(/\r?\n/g, "<br>").replace(/(^|[^\\])\|/g, "$1\\|").replace(/(^|[^\\])\|/g, "$1\\|");
+}
+
+/** Cell markdown as shown while editing: `<br>` shown as a real line break. */
+export function editableCell(text: string): string {
+  return text.replace(/<br\s*\/?>/gi, "\n");
+}
+
+export function setAlign(m: TableModel, col: number, align: Align): TableModel {
+  return { ...m, align: m.align.map((a, i) => (i === col ? align : a)) };
+}
+
+export function moveRow(m: TableModel, from: number, to: number): TableModel {
+  if (to < 0 || to >= m.rows.length) return m;
+  const rows = [...m.rows];
+  const [r] = rows.splice(from, 1);
+  rows.splice(to, 0, r);
+  return { ...m, rows };
+}
+
+export function moveColumn(m: TableModel, from: number, to: number): TableModel {
+  if (to < 0 || to >= m.header.length) return m;
+  const mv = <T,>(arr: T[]) => {
+    const a = [...arr];
+    const [x] = a.splice(from, 1);
+    a.splice(to, 0, x);
+    return a;
+  };
+  return { ...m, header: mv(m.header), align: mv(m.align), rows: m.rows.map(mv) };
 }
 
 export function serializeTable(m: TableModel): string {

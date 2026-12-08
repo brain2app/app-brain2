@@ -33,7 +33,7 @@ def sh(cwd, *args):
 
 @pytest.fixture
 def terms():
-    m = TerminalManager(shell=["/bin/sh"])
+    m = TerminalManager(shell=[os.environ.get("B2_TEST_SH", "/bin/sh")])
     yield m
     m.close_all()
 
@@ -60,6 +60,8 @@ def test_helpers():
     assert web_url("https://user@github.com/a/c.git") == "https://github.com/a/c"
     assert command_line(["git", "commit", "-m", "it's"], "posix") == "git commit -m 'it'\"'\"'s'"
     assert command_line(["git", "x y"], "powershell") == "git 'x y'"
+    # URLs are quoted so zsh's url-quote-magic can't escape the "; b2done" typed after them
+    assert command_line(["git", "ls-remote", "https://github.com/a/b"], "posix") == "git ls-remote 'https://github.com/a/b'"
 
 
 def test_terminal_job_exit_codes(terms, tmp_path):

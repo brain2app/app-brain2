@@ -16,8 +16,8 @@ const contrast = (a: string, b: string) => {
 };
 
 describe("built-in themes", () => {
-  it("has the six themes in order", () => {
-    expect(SKIN_DEFS.map((s) => s.name)).toEqual(["The Minimal", "The former", "The Solar", "The Gruver", "The typer", "The catpuccin"]);
+  it("has the seven themes in order", () => {
+    expect(SKIN_DEFS.map((s) => s.name)).toEqual(["The Minimal", "The former", "The Solar", "The Gruver", "The typer", "The catpuccin", "The Dracula"]);
   });
 
   it("keeps body text readable in both schemes", () => {

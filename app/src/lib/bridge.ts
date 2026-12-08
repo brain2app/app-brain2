@@ -3,11 +3,15 @@
 interface Bridge {
   config: { baseUrl: string; token: string; platform: string };
   pickFolder(): Promise<string | null>;
+  pickFile?(opts?: { defaultPath?: string; filters?: { name: string; extensions: string[] }[] }): Promise<string | null>;
   openWindow(query: Record<string, string>): Promise<void>;
   reveal(fullPath: string): Promise<void>;
   openPath(fullPath: string): Promise<void>;
   openExternal(url: string): Promise<void>;
   trashItem?(fullPath: string): Promise<void>;
+  setIcon?(pngDataUrl: string): void;
+  renderPdf?(html: string, options: Record<string, unknown>): Promise<Uint8Array>;
+  savePdf?(bytes: Uint8Array, defaultName: string): Promise<string | null>;
   onMenu(cb: (action: string, payload?: string) => void): () => void;
 }
 
@@ -69,6 +73,9 @@ export const modKey = isMac ? "⌘" : "Ctrl";
 
 export const bridge = {
   pickFolder: () => window.brain2?.pickFolder() ?? Promise.resolve(null),
+  /** OS file dialog (desktop app); null when cancelled or in the browser. */
+  pickFile: (opts?: { defaultPath?: string; filters?: { name: string; extensions: string[] }[] }) =>
+    window.brain2?.pickFile?.(opts) ?? Promise.resolve(null),
   openWindow(query: Record<string, string>) {
     if (window.brain2) return window.brain2.openWindow(query);
     const url = new URL(location.href);

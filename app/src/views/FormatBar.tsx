@@ -4,9 +4,9 @@ import { Icon } from "../components/Icon";
 import {
   CODE_TEMPLATE,
   HR_TEMPLATE,
-  TABLE_TEMPLATE,
   calloutTemplate,
   insertBlock,
+  insertTable,
   insertLink,
   setHeading,
   toggleLinePrefix,
@@ -63,7 +63,7 @@ export function FormatBar({ view }: { view: () => EditorView | null }) {
     { sep: true },
     { icon: "link", title: "Link", run: (v) => insertLink(v) },
     { icon: "note_stack", title: `Internal link [[…]] (${modKey}+K)`, run: (v) => wrap(v, "[[", "]]") },
-    { icon: "table", title: "Table", run: (v) => insertBlock(v, TABLE_TEMPLATE) },
+    { icon: "table", title: "Table", run: (v) => insertTable(v) },
     { icon: "data_object", title: "Code block", run: (v) => insertBlock(v, CODE_TEMPLATE) },
     {
       icon: "chat_info",

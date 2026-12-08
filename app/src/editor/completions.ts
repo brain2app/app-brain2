@@ -1,6 +1,4 @@
 import type { Completion, CompletionContext, CompletionResult } from "@codemirror/autocomplete";
-import emojiData from "markdown-it-emoji/lib/data/full.mjs";
-import { MATERIAL_ICONS } from "../lib/icons";
 import { basename, dirname, displayName, splitExt } from "../lib/links";
 import type { FileEntry } from "../lib/types";
 
@@ -9,20 +7,6 @@ export interface CompletionSources {
   tags: () => string[];
 }
 
-const EMOJI_OPTIONS: Completion[] = Object.entries(emojiData).map(([name, ch]) => ({
-  label: `:${name}:`,
-  displayLabel: `${ch}  ${name}`,
-  type: "text",
-  apply: `:${name}:`,
-}));
-
-const ICON_OPTIONS: Completion[] = MATERIAL_ICONS.map((name) => ({
-  label: `:mi-${name}:`,
-  displayLabel: name,
-  detail: "material icon",
-  type: "constant",
-  apply: `:mi-${name}:`,
-}));
 
 export function markdownCompletions(src: CompletionSources) {
   return (ctx: CompletionContext): CompletionResult | null => {
@@ -79,13 +63,6 @@ export function markdownCompletions(src: CompletionSources) {
       };
     }
 
-    // :emoji: and :mi-icon:
-    const emo = ctx.matchBefore(/:[a-z0-9_+-]{2,}$/);
-    if (emo) {
-      const q = emo.text.slice(1);
-      const options = q.startsWith("mi-") ? ICON_OPTIONS : [...EMOJI_OPTIONS, ...ICON_OPTIONS];
-      return { from: emo.from, options, validFor: /^:[a-z0-9_+-]*$/ };
-    }
     return null;
   };
 }

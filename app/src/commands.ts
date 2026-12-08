@@ -7,6 +7,7 @@ import { getActiveEditor } from "./lib/editorRegistry";
 import { reportError, useApp, useWorkspace } from "./store";
 import { openTerminalHere, useTerminals } from "./terminal/store";
 import { startVaultSync } from "./vaultSync";
+import { exportToPdf } from "./export/pdfExport";
 
 const vaultGitUrl = () => useApp.getState().vaults.find((v) => v.id === useWorkspace.getState().vaultId)?.connections?.git?.[0];
 
@@ -61,6 +62,7 @@ export function commands(): Command[] {
     { id: "daily-note", name: "Open today's daily note", icon: "today", when: inVault, run: () => openDailyNote() },
     { id: "search", name: "Search in vault", icon: "manage_search", hotkey: `${modKey}+⇧+F`, when: inVault, run: () => ws().set({ leftOpen: true, leftTab: "search" }) },
     { id: "graph", name: "Open graph view", icon: "graph_3", hotkey: `${modKey}+G`, when: inVault, run: () => ws().openGraph() },
+    { id: "export-pdf", name: "Export to PDF", icon: "picture_as_pdf", when: () => /\.(md|markdown)$/i.test(activeFile() ?? ""), run: () => exportToPdf() },
     { id: "toggle-reading", name: "Toggle reading view", icon: "chrome_reader_mode", hotkey: `${modKey}+E`, when: () => !!activeFile(), run: toggleReading },
     {
       id: "toggle-source",

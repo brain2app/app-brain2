@@ -41,7 +41,7 @@ export function findHeadingLine(text: string, heading: string): number | null {
   return i >= 0 ? i : null;
 }
 
-async function hydrateEmbeds(root: HTMLElement, vaultId: string, fromPath: string, depth: number) {
+export async function hydrateEmbeds(root: HTMLElement, vaultId: string, fromPath: string, depth: number) {
   const resolver = useWorkspace.getState().resolver;
   const embeds = Array.from(root.querySelectorAll<HTMLElement>(".internal-embed:not([data-hydrated])"));
   for (const el of embeds) {

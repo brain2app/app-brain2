@@ -37,6 +37,8 @@
 .cal-palette { display: grid; grid-template-columns: repeat(6, 32px); gap: 10px; justify-content: center; padding: 6px 0 4px; }
 .cal-swatch { width: 32px; height: 32px; border-radius: 50%; border: 2px solid transparent; box-shadow: inset 0 0 0 2px var(--bg-primary); }
 .cal-swatch.active { border-color: var(--text-normal); }
+.cal-swatch.accent { position: relative; }
+.cal-swatch.accent::after { content: "A"; position: absolute; inset: 0; display: grid; place-items: center; font-size: 12px; font-weight: 700; color: var(--accent-text); }
 .cal-color-modal { width: 320px; }
 
 /* ---------------------------------------------------------------- main + toolbar */

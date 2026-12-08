@@ -23,6 +23,13 @@ const GROUPS: { kind: ProviderKind; title: string; description: string; add: str
     empty: "No LLM providers connected yet.",
   },
   {
+    kind: "notes",
+    title: "Notes apps",
+    description: "Notion: sign in once, then add “Notion as a vault” from Create vault.",
+    add: "Connect Notion",
+    empty: "No notes apps connected yet.",
+  },
+  {
     kind: "chat",
     title: "Chat providers",
     description: "Chat platforms for the Message queues module. You can connect them now; BRAIN2 doesn't use them yet.",

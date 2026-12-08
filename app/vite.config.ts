@@ -18,7 +18,7 @@ const MOBILE_CSP =
 const CSP =
   "default-src 'self'; script-src 'self'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data: blob:; " +
   "img-src 'self' data: blob: https: http://127.0.0.1:*; media-src 'self' blob: http://127.0.0.1:*; " +
-  "connect-src 'self' http://127.0.0.1:* ws://127.0.0.1:* ws:; frame-src 'self' http://127.0.0.1:*; object-src 'none'";
+  "connect-src 'self' http://127.0.0.1:* ws://127.0.0.1:* ws:; frame-src 'self' http://127.0.0.1:* blob:; object-src 'none'";
 
 const PKG = JSON.parse(readFileSync(resolve(__dirname, "package.json"), "utf8")) as { version: string };
 

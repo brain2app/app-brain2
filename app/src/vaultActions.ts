@@ -5,6 +5,7 @@ import type { Vault } from "./lib/types";
 import { pickIcon } from "./components/IconPicker";
 import { contextFolder, useTerminals } from "./terminal/store";
 import { startVaultSync } from "./vaultSync";
+import { chooseVaultRepos } from "./views/VaultRepos";
 import { type MenuItem, confirmDialog, lastMenuPos, promptDialog, reportError, useApp, useWorkspace } from "./store";
 
 export function revealVault(v: Vault) {
@@ -65,14 +66,17 @@ export function vaultMenu(v: Vault): MenuItem[] {
     { label: "Change icon…", icon: "mood", action: () => setVaultIcon(v) },
     { label: "Reveal in file manager", icon: "folder_open", action: () => revealVault(v) },
     {
-      label: "Open in terminal",
+      label: "Open in a new terminal",
       icon: "terminal",
-      // In the open vault: the focused note's folder (or the vault root when no note is focused).
+      // Always a new terminal (click as often as you like). In the open vault: the focused note's
+      // folder, or the vault root when no note is focused.
       action: () => {
         const here = app.route.module === "vault" && app.route.vaultId === v.id ? contextFolder() : undefined;
-        useTerminals.getState().openAt(here ?? v.path, here && here !== v.path ? undefined : v.name).catch(reportError);
+        const cwd = here ?? v.path;
+        useTerminals.getState().create({ cwd, title: cwd === v.path ? v.name : cwd.split(/[\\/]/).filter(Boolean).pop() }).catch(reportError);
       },
     },
+    { label: "Repos in explorer…", icon: "folder_code", action: () => chooseVaultRepos(v.id) },
     ...(v.connections?.git?.length
       ? [{ label: "Sync with git", icon: "sync", action: () => startVaultSync(v.id) }]
       : [{ label: "Connect a git repository…", icon: "cloud_sync", action: () => app.openSettings("vaults") }]),

@@ -1,6 +1,6 @@
 // BRAIN2 Electron main process.
 // Starts the Python backend (local mode), creates windows and the native menu.
-const { app, BrowserWindow, Menu, dialog, ipcMain, session, shell } = require("electron");
+const { app, BrowserWindow, Menu, dialog, ipcMain, nativeImage, session, shell } = require("electron");
 const { spawn } = require("node:child_process");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
@@ -100,7 +100,10 @@ function createWindow(query = {}) {
     minWidth: 720,
     minHeight: 480,
     title: "BRAIN2",
-    backgroundColor: "#1e1e1e",
+    // See-through window: the app paints itself opaque, except the terminal (its opacity setting).
+    // Windows only supports transparency on frameless windows, so it gets a blurred acrylic backdrop.
+    backgroundColor: "#00000000",
+    ...(isWin ? { backgroundMaterial: "acrylic" } : { transparent: true }),
     ...(!isMac && fs.existsSync(ICON_PNG) ? { icon: ICON_PNG } : {}),
     titleBarStyle: isMac ? "hiddenInset" : "default",
     trafficLightPosition: { x: 14, y: 14 },
@@ -220,9 +223,68 @@ function buildMenu() {
 ipcMain.on("brain2:config", (event) => {
   event.returnValue = { ...backendConfig, platform: process.platform };
 });
+// Export to PDF: print a self-contained HTML page (the rendered note) in a hidden window.
+const PDF_KEYS = ["pageSize", "landscape", "scale", "margins", "printBackground", "preferCSSPageSize",
+  "displayHeaderFooter", "headerTemplate", "footerTemplate", "generateDocumentOutline"];
+ipcMain.handle("brain2:pdf-render", async (_e, html, options) => {
+  if (typeof html !== "string" || html.length > 50_000_000) throw new Error("Nothing to export");
+  const opts = Object.fromEntries(PDF_KEYS.filter((k) => options && k in options).map((k) => [k, options[k]]));
+  const file = path.join(app.getPath("temp"), `brain2-export-${process.pid}-${Date.now()}.html`);
+  fs.writeFileSync(file, html, "utf8");
+  const win = new BrowserWindow({
+    show: false,
+    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, javascript: true },
+  });
+  // Links in the exported page never navigate the hidden window.
+  win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  win.webContents.on("will-navigate", (ev) => ev.preventDefault());
+  try {
+    await win.loadFile(file);
+    // Wait for fonts and images (vault images come from the local API).
+    await win.webContents.executeJavaScript(`Promise.race([
+      Promise.all([document.fonts.ready, ...Array.from(document.images).map((i) => i.complete ? 0 :
+        new Promise((r) => { i.onload = i.onerror = r; }))]),
+      new Promise((r) => setTimeout(r, 10000)),
+    ]).then(() => true)`);
+    return await win.webContents.printToPDF(opts);
+  } finally {
+    win.destroy();
+    fs.rm(file, { force: true }, () => {});
+  }
+});
+ipcMain.handle("brain2:pdf-save", async (event, bytes, defaultName) => {
+  const owner = BrowserWindow.fromWebContents(event.sender);
+  const safe = String(defaultName || "Export.pdf").replace(/[\\/:*?"<>|]/g, "-");
+  const res = await dialog.showSaveDialog(owner, {
+    defaultPath: path.join(app.getPath("documents"), safe),
+    filters: [{ name: "PDF", extensions: ["pdf"] }],
+  });
+  if (res.canceled || !res.filePath) return null;
+  fs.writeFileSync(res.filePath, Buffer.from(bytes));
+  shell.showItemInFolder(res.filePath);
+  return res.filePath;
+});
+
+// The renderer repaints the icon in the theme's accent color (Dock on macOS, taskbar elsewhere).
+ipcMain.on("brain2:set-icon", (_e, dataUrl) => {
+  if (typeof dataUrl !== "string" || !dataUrl.startsWith("data:image/png;base64,") || dataUrl.length > 4_000_000) return;
+  const img = nativeImage.createFromDataURL(dataUrl);
+  if (img.isEmpty()) return;
+  if (isMac) app.dock?.setIcon(img);
+  else BrowserWindow.getAllWindows().forEach((w) => w.setIcon(img));
+});
 ipcMain.handle("brain2:pick-folder", async (event) => {
   const win = BrowserWindow.fromWebContents(event.sender);
   const r = await dialog.showOpenDialog(win, { properties: ["openDirectory", "createDirectory"] });
+  return r.canceled ? null : r.filePaths[0];
+});
+ipcMain.handle("brain2:pick-file", async (event, opts) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  const r = await dialog.showOpenDialog(win, {
+    properties: ["openFile"],
+    ...(opts && opts.defaultPath ? { defaultPath: opts.defaultPath } : {}),
+    ...(opts && opts.filters ? { filters: opts.filters } : {}),
+  });
   return r.canceled ? null : r.filePaths[0];
 });
 ipcMain.handle("brain2:open-window", (_e, query) => {

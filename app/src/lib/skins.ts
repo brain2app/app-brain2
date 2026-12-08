@@ -2,7 +2,7 @@
 // (generated at startup), the settings previews and the starting colours of custom themes.
 // Each theme is inspired by (not copied from) the Obsidian theme named in `source`.
 
-export type SkinId = "minimal" | "former" | "solar" | "gruver" | "typer" | "catppuccin";
+export type SkinId = "minimal" | "former" | "solar" | "gruver" | "typer" | "catppuccin" | "dracula";
 
 /** The colours a theme picks for one color scheme. Everything else is derived. */
 export interface SkinColors {
@@ -215,6 +215,39 @@ export const SKIN_DEFS: SkinDef[] = [
       syntax: { keyword: "#cba6f7", string: "#a6e3a1", number: "#fab387", func: "#89b4fa", type: "#f9e2af", attr: "#89dceb", meta: "#f38ba8" },
       bold: "#f38ba8",
       italic: "#a6e3a1",
+    },
+  },
+  {
+    id: "dracula",
+    name: "The Dracula",
+    description: "The classic dark theme: deep purple background, pink and green accents.",
+    source: "https://draculatheme.com/obsidian",
+    vars: {
+      "--font-interface": SANS, "--font-text": SANS, "--font-mono": MONO,
+      "--line-height": "1.6", "--readable-width": "700px",
+      "--radius-s": "4px", "--radius-m": "8px", "--radius-l": "12px",
+      ...sizes([1.8, 1.5, 1.3, 1.15, 1.05, 1]), "--heading-weight": "700",
+    },
+    // Alucard (Dracula's official light variant) and Dracula.
+    light: {
+      bg1: "#fffbeb", bg2: "#f5f1e0", bg3: "#e9e5d3", border: "#dedccf",
+      text: "#1f1f1f", muted: "#6c664b", faint: "#a8a38c",
+      accent: "#644ac9", link: "#036a96", code: "#f5f1e0",
+      headings: ["#644ac9", "#a3144d", "#14710a", "#a34d14", "#036a96", "#846e15"],
+      highlight: "rgba(132, 110, 21, 0.22)",
+      syntax: { keyword: "#a3144d", string: "#846e15", number: "#644ac9", func: "#14710a", type: "#036a96", attr: "#14710a", meta: "#6c664b" },
+      bold: "#a34d14",
+      italic: "#846e15",
+    },
+    dark: {
+      bg1: "#282a36", bg2: "#21222c", bg3: "#343746", border: "#44475a",
+      text: "#f8f8f2", muted: "#a5abc8", faint: "#6272a4",
+      accent: "#bd93f9", link: "#8be9fd", code: "#21222c",
+      headings: ["#bd93f9", "#ff79c6", "#50fa7b", "#ffb86c", "#8be9fd", "#f1fa8c"],
+      highlight: "rgba(241, 250, 140, 0.25)",
+      syntax: { keyword: "#ff79c6", string: "#f1fa8c", number: "#bd93f9", func: "#50fa7b", type: "#8be9fd", attr: "#50fa7b", meta: "#6272a4" },
+      bold: "#ffb86c",
+      italic: "#f1fa8c",
     },
   },
 ];

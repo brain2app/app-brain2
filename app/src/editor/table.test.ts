@@ -25,7 +25,7 @@ describe("markdown tables", () => {
   });
 
   it("escapes pipes and newlines typed into a cell", () => {
-    expect(cleanCell("a|b\nc")).toBe("a\\|b c");
+    expect(cleanCell("a|b\nc")).toBe("a\\|b<br>c");
     expect(cleanCell("a\\|b")).toBe("a\\|b");
   });
 });

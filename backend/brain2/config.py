@@ -1,6 +1,6 @@
 """Runtime configuration: where BRAIN2 keeps its data.
 
-Layout of the BRAIN2 home directory (mirrors ``spike-repo-organization``)::
+Layout of the BRAIN2 home directory::
 
     <home>/
       brain2.db            SQLite index (the single source of indexing truth)

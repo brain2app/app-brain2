@@ -84,7 +84,11 @@ def command_line(argv: list[str], flavor: str) -> str:
     safe = re.compile(r"^[A-Za-z0-9_@%+=:,./~-]+$")
     parts = []
     for i, a in enumerate(argv):
-        if safe.match(a) and not (flavor == "powershell" and i > 0 and a.startswith("@")):
+        # URLs are always quoted: zsh's url-quote-magic (oh-my-zsh) escapes the characters typed
+        # after an unquoted URL, which turned "url; b2done" into "url\; b2done".
+        if "://" in a and flavor in ("posix", "fish") and "'" not in a and "\\" not in a:
+            parts.append(f"'{a}'")
+        elif safe.match(a) and not (flavor == "powershell" and i > 0 and a.startswith("@")):
             parts.append(a)
         else:
             parts.append(quote(a, flavor))
@@ -135,9 +139,9 @@ def init_script(flavor: str, cwd: str | None) -> str:
 
 
 SUFFIX = {
-    "posix": "; b2done {id} $?",
-    "fish": "; b2done {id} $status",
-    "powershell": "; b2done {id} $? $LASTEXITCODE",
+    "posix": " ; b2done {id} $?",
+    "fish": " ; b2done {id} $status",
+    "powershell": " ; b2done {id} $? $LASTEXITCODE",
 }
 
 

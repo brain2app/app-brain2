@@ -59,6 +59,12 @@ PROVIDERS: list[dict[str, Any]] = [
             "email and that password. Your real Apple ID password is never needed."
         ),
     },
+    {
+        "id": "notion", "kind": "notes", "name": "Notion", "icon": "description", "connect": "oauth",
+        "needs_setup": False, "usable": True, "config_fields": [],
+        "help": ("Sign in with Notion in your browser and choose what BRAIN2 can see — the same official connection "
+                 "ChatGPT and Claude use. No Notion app or key to create."),
+    },
     {"id": "openai", "kind": "llm", "name": "ChatGPT (OpenAI)", "icon": "smart_toy", "connect": "apikey",
      "needs_setup": False, "usable": False, "config_fields": [], "help": "API key from platform.openai.com."},
     {"id": "anthropic", "kind": "llm", "name": "Claude (Anthropic)", "icon": "smart_toy", "connect": "apikey",
@@ -136,6 +142,10 @@ def _token_request(provider: str, config: dict[str, str], data: dict[str, str], 
     r = c.post(o["token"].format(tenant=config.get("tenant") or "common"), data=data)
     body = _json(r)
     if r.status_code >= 400:
+        if body.get("error") == "invalid_grant" and data.get("grant_type") == "refresh_token":
+            # Google: apps left in "Testing" mode get sign-ins that end after 7 days; a password
+            # change or removing BRAIN2's access in the Google account also ends them.
+            raise ProviderError("The sign-in expired or was revoked — reconnect this account")
         raise ProviderError(body.get("error_description") or body.get("error") or f"Token request failed ({r.status_code})")
     tokens = {
         "access_token": body["access_token"],

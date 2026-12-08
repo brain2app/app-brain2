@@ -17,6 +17,8 @@ import "./styles/markdown.css";
 import "./styles/modules.css";
 import "./styles/calendar.css";
 import "./styles/boards.css";
+import "./styles/echoes.css";
+import "./styles/workflows.css";
 import { installSkins } from "./lib/skins";
 import { App } from "./App";
 import { ConnectServer } from "./components/ConnectServer";

@@ -104,7 +104,9 @@ export function baseExtensions(opts: { lineNumbers: boolean; folding: boolean; s
 export function languageFor(kind: FileKind): Extension {
   switch (kind) {
     case "markdown":
-      return yamlFrontmatter({ content: markdown({ base: markdownLanguage, codeLanguages: languages }) });
+      return yamlFrontmatter({ content: // No "setext" headings (text with a --- / === line under it), like Obsidian: a "-" typed under
+      // a line starts a list instead of turning the line above into a heading.
+      markdown({ base: markdownLanguage, codeLanguages: languages, extensions: { remove: ["SetextHeading"] } }) });
     case "json":
       return json();
     case "yaml":

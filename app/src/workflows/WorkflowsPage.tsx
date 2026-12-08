@@ -1,0 +1,794 @@
+// Workflow module: a visual canvas (n8n-like) that connects triggers, echoes, vaults and repos.
+import {
+  Background,
+  BackgroundVariant,
+  type Connection,
+  Controls,
+  type Edge,
+  Handle,
+  MiniMap,
+  type Node,
+  type NodeProps,
+  Position,
+  ReactFlow,
+  ReactFlowProvider,
+  addEdge,
+  applyEdgeChanges,
+  applyNodeChanges,
+  type EdgeChange,
+  type NodeChange,
+  useReactFlow,
+} from "@xyflow/react";
+import "@xyflow/react/dist/style.css";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useCalendars } from "../calendars/store";
+import { Icon } from "../components/Icon";
+import { MarkdownBlock } from "../components/MarkdownBlock";
+import { Spinner } from "../components/Spinner";
+import { useEchoes } from "../echoes/store";
+import { workflowApi } from "../lib/api";
+import type { WfNode, WfNodeType, WfRun, WfStep, Workflow } from "../lib/workflowTypes";
+import { useRepos } from "../repos/store";
+import { type MenuItem, confirmDialog, promptDialog, reportError, useApp } from "../store";
+import { CATALOG, KIND, type Names, isTrigger, summary } from "./catalog";
+import { WorkflowMonitor } from "./Monitor";
+import { useWorkflows } from "./store";
+
+const pref = (k: string) => localStorage.getItem(`brain2.workflow.${k}`) === "1";
+const setPref = (k: string, on: boolean) => localStorage.setItem(`brain2.workflow.${k}`, on ? "1" : "0");
+/** Grid / snap step, in canvas pixels. */
+const GRID = 20;
+
+const ago = (iso?: string | null) => {
+  if (!iso) return "";
+  const s = Math.round((Date.now() - new Date(iso).getTime()) / 1000);
+  if (s < 60) return "just now";
+  if (s < 3600) return `${Math.round(s / 60)} min ago`;
+  if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+  return new Date(iso).toLocaleDateString();
+};
+
+const RUN_LABEL: Record<WfRun["status"], string> = { running: "Running", done: "Finished", error: "Failed", stopped: "Stopped" };
+
+function useNames(): Names {
+  const vaults = useApp((s) => s.vaults);
+  const repos = useRepos((s) => s.repos);
+  const echoes = useEchoes((s) => s.echoes);
+  const calendars = useCalendars((s) => s.calendars);
+  return useMemo(
+    () => ({
+      vault: (id) => vaults.find((v) => v.id === id)?.name,
+      repo: (id) => repos.find((r) => r.id === id)?.name,
+      echo: (id) => echoes.find((e) => e.id === id)?.name,
+      calendar: (id) => calendars.find((c) => c.id === id)?.name,
+    }),
+    [vaults, repos, echoes, calendars],
+  );
+}
+
+function useSources() {
+  useEffect(() => {
+    useEchoes.getState().load().catch(() => undefined);
+    useRepos.getState().load().catch(() => undefined);
+    useCalendars.getState().load().catch(() => undefined);
+  }, []);
+}
+
+async function removeWorkflow(wf: Workflow): Promise<boolean> {
+  const ok = await confirmDialog(`Delete “${wf.name}”?`, "The workflow and its run history are deleted. Notes, repos and echoes it used are not touched.", {
+    okLabel: "Delete",
+    danger: true,
+  });
+  if (!ok) return false;
+  try {
+    await workflowApi.remove(wf.id);
+    await useWorkflows.getState().load();
+    return true;
+  } catch (e) {
+    reportError(e);
+    return false;
+  }
+}
+
+async function newWorkflow() {
+  const name = await promptDialog("New workflow", { label: "Name", okLabel: "Create" });
+  if (!name?.trim()) return;
+  try {
+    const wf = await workflowApi.create({ name: name.trim() });
+    await useWorkflows.getState().load();
+    useApp.getState().navigate({ module: "workflow", workflowId: wf.id });
+  } catch (e) {
+    reportError(e);
+  }
+}
+
+function workflowMenu(wf: Workflow, onDeleted?: () => void): MenuItem[] {
+  return [
+    {
+      label: "Duplicate",
+      icon: "content_copy",
+      action: () =>
+        workflowApi
+          .duplicate(wf.id)
+          .then(() => useWorkflows.getState().load())
+          .catch(reportError),
+    },
+    { separator: true },
+    { label: "Delete", icon: "delete", danger: true, action: async () => (await removeWorkflow(wf)) && onDeleted?.() },
+  ];
+}
+
+// ---------------------------------------------------------------------------- list
+export function WorkflowsHome() {
+  const { workflows, loaded, live } = useWorkflows();
+  const [tab, setTab] = useState<"workflows" | "monitor">(() => (localStorage.getItem("brain2.workflow.tab") === "monitor" ? "monitor" : "workflows"));
+  const pick = (t: "workflows" | "monitor") => (setTab(t), localStorage.setItem("brain2.workflow.tab", t));
+  const navigate = useApp((s) => s.navigate);
+  const showMenu = useApp((s) => s.showMenu);
+  useEffect(() => {
+    useWorkflows.getState().load().catch(() => undefined);
+  }, []);
+  const error = useWorkflows((s) => s.error);
+  if (error)
+    return (
+      <div className="page center">
+        <div className="hero">
+          <Icon name="error" size={56} />
+          <h2>Workflow could not load</h2>
+          <p className="muted">{error}</p>
+          <button className="btn" onClick={() => useWorkflows.getState().load().catch(() => undefined)}>
+            <Icon name="refresh" size={18} /> Try again
+          </button>
+        </div>
+      </div>
+    );
+  if (!loaded) return <div className="page center"><Spinner /></div>;
+  return (
+    <div className={`page${workflows.length ? "" : " center"}`}>
+      {workflows.length ? (
+        <div className="page-inner">
+          <div className="page-head">
+            <h1 className="page-title">Workflow</h1>
+            <div className="segmented wf-home-tabs">
+              <button className={tab === "workflows" ? "active" : ""} onClick={() => pick("workflows")}>
+                <Icon name="conversion_path" size={16} /> Workflows
+              </button>
+              <button className={tab === "monitor" ? "active" : ""} onClick={() => pick("monitor")}>
+                <Icon name="monitor_heart" size={16} /> Monitor
+              </button>
+            </div>
+            <span className="spacer" />
+            <button className="btn btn-primary" onClick={newWorkflow}>
+              <Icon name="add" size={18} /> Add new
+            </button>
+          </div>
+          {tab === "monitor" ? <WorkflowMonitor /> : <div className="card-grid">
+            {workflows.map((wf) => {
+              const run = live[wf.id] ?? wf.last_run;
+              const triggers = wf.nodes.filter((n) => isTrigger(n.type)).length;
+              return (
+                <div key={wf.id} className="card echo-card wf-card" role="button" tabIndex={0}
+                  onClick={() => navigate({ module: "workflow", workflowId: wf.id })}
+                  onContextMenu={(e) => (e.preventDefault(), showMenu(e, workflowMenu(wf)))}>
+                  <Icon name="conversion_path" size={26} />
+                  <strong>{wf.name}</strong>
+                  <span className="muted small board-card-sub">
+                    {triggers} trigger{triggers === 1 ? "" : "s"} · {wf.nodes.length - triggers} step{wf.nodes.length - triggers === 1 ? "" : "s"}
+                    {run ? ` · ${RUN_LABEL[run.status].toLowerCase()} ${ago(run.started_at)}` : ""}
+                  </span>
+                  <span className={`kind-badge${wf.enabled ? " wf-on" : ""}`}>{wf.enabled ? "Active" : "Off"}</span>
+                  <div className="echo-card-actions" onClick={(e) => e.stopPropagation()}>
+                    <button className="icon-button" title="Run now" onClick={() => workflowApi.run(wf.id).catch(reportError)}>
+                      <Icon name="play_arrow" size={18} />
+                    </button>
+                    <button className="icon-button" title="More" onClick={(e) => showMenu(e, workflowMenu(wf))}>
+                      <Icon name="more_horiz" size={18} />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>}
+        </div>
+      ) : (
+        <div className="hero">
+          <Icon name="conversion_path" size={56} />
+          <h2>Create your first workflow</h2>
+          <p className="muted">
+            Connect what happens (a schedule, a changed note, a repo checkout, a calendar event) to what your echoes should do, and where
+            the result goes.
+          </p>
+          <button className="btn btn-primary btn-large" onClick={newWorkflow}>
+            <Icon name="add" size={20} /> Add new
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------- editor
+export function WorkflowPage({ workflowId }: { workflowId: string }) {
+  const [wf, setWf] = useState<Workflow | null>(null);
+  const [missing, setMissing] = useState(false);
+  useSources();
+  useEffect(() => {
+    workflowApi
+      .get(workflowId)
+      .then(setWf)
+      .catch(() => setMissing(true));
+    workflowApi
+      .runs(workflowId)
+      .then((r) => r[0] && !useWorkflows.getState().live[workflowId] && useWorkflows.getState().setRun(r[0]))
+      .catch(() => undefined);
+  }, [workflowId]);
+  if (missing)
+    return (
+      <div className="page center">
+        <div className="hero">
+          <Icon name="conversion_path" size={56} />
+          <h2>This workflow no longer exists</h2>
+          <button className="btn" onClick={() => useApp.getState().navigate({ module: "workflows" })}>All workflows</button>
+        </div>
+      </div>
+    );
+  if (!wf) return <div className="page center"><Spinner /></div>;
+  return (
+    <ReactFlowProvider>
+      <Editor key={wf.id} initial={wf} />
+    </ReactFlowProvider>
+  );
+}
+
+type FlowNode = Node<{ wtype: WfNodeType; config: Record<string, unknown> }, "wf">;
+
+const toFlow = (n: WfNode): FlowNode => ({ id: n.id, type: "wf", position: { x: n.x, y: n.y }, data: { wtype: n.type, config: n.data ?? {} } });
+const fromFlow = (n: FlowNode): WfNode => ({ id: n.id, type: n.data.wtype, x: Math.round(n.position.x), y: Math.round(n.position.y), data: n.data.config });
+const toGrid = (p: { x: number; y: number }) => ({ x: Math.round(p.x / GRID) * GRID, y: Math.round(p.y / GRID) * GRID });
+const newId = () => Math.random().toString(36).slice(2, 10);
+
+const CanvasCtx = createContext<{ names: Names; steps: Record<string, WfStep> }>({ names: null as unknown as Names, steps: {} });
+
+function WfNodeView({ id, data, selected }: NodeProps<FlowNode>) {
+  const { names, steps } = useContext(CanvasCtx);
+  const kind = KIND[data.wtype];
+  const step = steps[id];
+  const trigger = isTrigger(data.wtype);
+  const text = summary({ id, type: data.wtype, x: 0, y: 0, data: data.config }, names);
+  return (
+    <div className={`wf-node${trigger ? " is-trigger" : ""}${selected ? " selected" : ""}${step ? ` st-${step.status}` : ""}`}>
+      {!trigger && <Handle type="target" position={Position.Left} />}
+      <div className="wf-node-icon">
+        <Icon name={kind.icon} size={20} />
+      </div>
+      <div className="wf-node-text">
+        <span className="wf-node-kind">{trigger ? "Trigger" : "Step"}</span>
+        <strong>{(data.config.title as string) || kind.label}</strong>
+        <span className="wf-node-sub">{text}</span>
+      </div>
+      {step && (
+        <span className="wf-node-status" title={step.error || step.status}>
+          <Icon name={step.status === "done" ? "check_circle" : step.status === "error" ? "error" : step.status === "skipped" ? "block" : "progress_activity"} size={16} />
+        </span>
+      )}
+      <Handle type="source" position={Position.Right} />
+    </div>
+  );
+}
+
+const NODE_TYPES = { wf: WfNodeView };
+
+function Editor({ initial }: { initial: Workflow }) {
+  const navigate = useApp((s) => s.navigate);
+  const names = useNames();
+  const flow = useReactFlow();
+  const [name, setName] = useState(initial.name);
+  const [enabled, setEnabled] = useState(initial.enabled);
+  const [nodes, setNodes] = useState<FlowNode[]>(() => initial.nodes.map(toFlow));
+  const [edges, setEdges] = useState<Edge[]>(() => initial.edges.map((e) => ({ ...e })));
+  const [selected, setSelected] = useState<string | null>(null);
+  const selectedRef = useRef(selected);
+  selectedRef.current = selected;
+  const [panel, setPanel] = useState<"node" | "runs">("node");
+  const [grid, setGrid] = useState(() => pref("grid"));
+  const [snap, setSnap] = useState(() => pref("snap"));
+  const snapRef = useRef(snap);
+  snapRef.current = snap;
+  const [saveState, setSaveState] = useState<"saved" | "dirty" | "saving">("saved");
+  const live = useWorkflows((s) => s.live[initial.id]);
+  const wrap = useRef<HTMLDivElement>(null);
+  const timer = useRef<number | undefined>(undefined);
+  const latest = useRef({ name, enabled, nodes, edges });
+  latest.current = { name, enabled, nodes, edges };
+
+  const save = useCallback(async () => {
+    window.clearTimeout(timer.current);
+    timer.current = undefined;
+    const s = latest.current;
+    setSaveState("saving");
+    try {
+      await workflowApi.update(initial.id, {
+        name: s.name.trim() || "Untitled workflow",
+        enabled: s.enabled,
+        nodes: s.nodes.map(fromFlow),
+        edges: s.edges.map((e) => ({ id: e.id, source: e.source, target: e.target })),
+        viewport: flow.getViewport(),
+      });
+      setSaveState("saved");
+      useWorkflows.getState().load().catch(() => undefined);
+    } catch (e) {
+      setSaveState("dirty");
+      reportError(e);
+    }
+  }, [initial.id, flow]);
+  const dirty = useCallback(() => {
+    setSaveState("dirty");
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(save, 600);
+  }, [save]);
+  useEffect(
+    () => () => {
+      if (timer.current) save();
+    },
+    [save],
+  );
+
+  const steps = useMemo(() => {
+    const map: Record<string, WfStep> = {};
+    for (const s of live?.steps ?? []) map[s.node_id] = s;
+    return map;
+  }, [live]);
+
+  const onNodesChange = useCallback(
+    (changes: NodeChange<FlowNode>[]) => {
+      setNodes((ns) => applyNodeChanges(changes, ns));
+      if (changes.some((c) => c.type === "remove" || (c.type === "position" && !c.dragging) || c.type === "add")) dirty();
+      for (const c of changes) if (c.type === "remove" && c.id === selected) setSelected(null);
+    },
+    [dirty, selected],
+  );
+  const onEdgesChange = useCallback(
+    (changes: EdgeChange[]) => {
+      setEdges((es) => applyEdgeChanges(changes, es));
+      if (changes.some((c) => c.type === "remove")) dirty();
+    },
+    [dirty],
+  );
+  const onConnect = useCallback(
+    (c: Connection) => {
+      const target = latest.current.nodes.find((n) => n.id === c.target);
+      if (!target || isTrigger(target.data.wtype)) return;
+      setEdges((es) => addEdge({ ...c, id: `e${newId()}` }, es));
+      dirty();
+    },
+    [dirty],
+  );
+
+  /** Adds a node; a step added while a node is selected is connected after it (n8n style). */
+  const addNode = (type: WfNodeType, at?: { x: number; y: number }) => {
+    const kind = KIND[type];
+    const after = selected ? latest.current.nodes.find((n) => n.id === selected) : null;
+    let position = at;
+    if (!position && after) position = { x: after.position.x + 290, y: after.position.y };
+    if (!position) {
+      const r = wrap.current!.getBoundingClientRect();
+      position = flow.screenToFlowPosition({ x: r.left + r.width / 2 - 120, y: r.top + r.height / 2 - 40 });
+    }
+    if (snapRef.current) position = toGrid(position);
+    const node: FlowNode = { id: newId(), type: "wf", position, data: { wtype: type, config: { ...kind.defaults } }, selected: true };
+    setNodes((ns) => [...ns.map((n) => ({ ...n, selected: false })), node]);
+    if (after && !isTrigger(type)) setEdges((es) => [...es, { id: `e${newId()}`, source: after.id, target: node.id }]);
+    setSelected(node.id);
+    setPanel("node");
+    dirty();
+    // Keep the new node in view.
+    window.setTimeout(() => flow.fitView({ padding: 0.12, maxZoom: 1, duration: 250 }), 30);
+  };
+
+  const updateConfig = (id: string, patch: Record<string, unknown>) => {
+    setNodes((ns) => ns.map((n) => (n.id === id ? { ...n, data: { ...n.data, config: { ...n.data.config, ...patch } } } : n)));
+    dirty();
+  };
+  const removeNode = (id: string) => {
+    setNodes((ns) => ns.filter((n) => n.id !== id));
+    setEdges((es) => es.filter((e) => e.source !== id && e.target !== id));
+    setSelected(null);
+    dirty();
+  };
+
+  const run = async (triggerId?: string) => {
+    try {
+      if (timer.current) await save();
+      const r = await workflowApi.run(initial.id, triggerId);
+      useWorkflows.getState().setRun(r);
+    } catch (e) {
+      reportError(e);
+    }
+  };
+
+  const sel = nodes.find((n) => n.id === selected) ?? null;
+  const menu = workflowMenu({ ...initial, name }, () => navigate({ module: "workflows" }));
+
+  return (
+    <div className="page wf-page">
+      <div className="board-head wf-head">
+        <button className="icon-button" title="All workflows" onClick={() => navigate({ module: "workflows" })}>
+          <Icon name="arrow_back" size={20} />
+        </button>
+        <Icon name="conversion_path" size={22} />
+        <input className="wf-name" value={name} maxLength={120} onChange={(e) => (setName(e.target.value), dirty())} aria-label="Workflow name" />
+        <span className="spacer" />
+        {live && (
+          <span className={`wf-run-state st-${live.status}`}>
+            <Icon name={live.status === "running" ? "progress_activity" : live.status === "done" ? "check_circle" : live.status === "error" ? "error" : "block"} size={16} />
+            {RUN_LABEL[live.status]} {live.status !== "running" && ago(live.finished_at ?? live.started_at)}
+          </span>
+        )}
+        <span className={`save-state ${saveState} muted tiny`}>{saveState === "saved" ? "Saved" : saveState === "saving" ? "Saving…" : "Edited"}</span>
+        <button className="switch-row" title="Active workflows start by themselves from their triggers" role="switch" aria-checked={enabled}
+          onClick={() => (setEnabled(!enabled), dirty())}>
+          <span className={`toggle small${enabled ? " on" : ""}`}><span /></span>
+          {enabled ? "Active" : "Off"}
+        </button>
+        <button className="switch-row" title="Show grid lines on the canvas" role="switch" aria-checked={grid}
+          onClick={() => (setGrid(!grid), setPref("grid", !grid))}>
+          <span className={`toggle small${grid ? " on" : ""}`}><span /></span>
+          Grid
+        </button>
+        <button className="switch-row" title={`Snap nodes to a ${GRID}px grid while moving them`} role="switch" aria-checked={snap}
+          onClick={() => {
+            setSnap(!snap);
+            setPref("snap", !snap);
+            // Turning snap on lines up the nodes already on the canvas.
+            if (!snap && latest.current.nodes.some((n) => n.position.x % GRID || n.position.y % GRID)) {
+              setNodes((ns) => ns.map((n) => ({ ...n, position: toGrid(n.position) })));
+              dirty();
+            }
+          }}>
+          <span className={`toggle small${snap ? " on" : ""}`}><span /></span>
+          Snap
+        </button>
+        <button className={`btn btn-small${panel === "runs" ? " active" : ""}`} onClick={() => setPanel(panel === "runs" ? "node" : "runs")}>
+          <Icon name="history" size={16} /> Runs
+        </button>
+        <button className="btn btn-primary btn-small" onClick={() => run()}>
+          <Icon name="play_arrow" size={16} /> Run
+        </button>
+        <button className="icon-button" title="More" onClick={(e) => useApp.getState().showMenu(e, menu)}>
+          <Icon name="more_horiz" size={18} />
+        </button>
+      </div>
+      <div className="wf-body">
+        <Palette onAdd={addNode} />
+        <div
+          className="wf-canvas"
+          ref={wrap}
+          onDragOver={(e) => e.dataTransfer.types.includes("application/x-brain2-wfnode") && (e.preventDefault(), (e.dataTransfer.dropEffect = "copy"))}
+          onDrop={(e) => {
+            const type = e.dataTransfer.getData("application/x-brain2-wfnode") as WfNodeType;
+            if (!type) return;
+            e.preventDefault();
+            addNode(type, flow.screenToFlowPosition({ x: e.clientX - 110, y: e.clientY - 30 }));
+          }}
+        >
+          <CanvasCtx.Provider value={{ names, steps }}>
+            <ReactFlow
+              nodes={nodes}
+              edges={edges}
+              nodeTypes={NODE_TYPES}
+              onNodesChange={onNodesChange}
+              onEdgesChange={onEdgesChange}
+              onConnect={onConnect}
+              onSelectionChange={({ nodes: s }) => {
+                const id = s.length === 1 ? s[0].id : null;
+                if (id === selectedRef.current) return;
+                setSelected(id);
+                if (id) setPanel("node");
+              }}
+              onMoveEnd={(_, vp) => vp && dirty()}
+              defaultViewport={initial.viewport ?? { x: 40, y: 40, zoom: 1 }}
+              fitView={!initial.viewport}
+              fitViewOptions={{ maxZoom: 1, padding: 0.3 }}
+              deleteKeyCode={["Backspace", "Delete"]}
+              colorMode={document.documentElement.dataset.theme === "light" ? "light" : "dark"}
+              defaultEdgeOptions={{ type: "smoothstep", animated: live?.status === "running" }}
+              proOptions={{ hideAttribution: true }}
+              snapToGrid={snap}
+              snapGrid={[GRID, GRID]}
+            >
+              {grid ? (
+                <>
+                  <Background id="minor" variant={BackgroundVariant.Lines} gap={GRID} lineWidth={0.5} className="wf-grid-minor" />
+                  <Background id="major" variant={BackgroundVariant.Lines} gap={GRID * 5} lineWidth={1} className="wf-grid-major" />
+                </>
+              ) : (
+                <Background gap={GRID} size={1.2} />
+              )}
+              <Controls showInteractive={false} />
+              {nodes.length > 6 && <MiniMap pannable zoomable className="wf-minimap" style={{ width: 160, height: 100 }} />}
+            </ReactFlow>
+          </CanvasCtx.Provider>
+          {nodes.length <= 1 && (
+            <div className="wf-tip muted small">
+              <Icon name="lightbulb" size={16} /> Select the trigger, then pick a step on the left: it's added and connected after it. Drag from a
+              node's right dot to another node to connect them.
+            </div>
+          )}
+        </div>
+        <aside className="wf-side">
+          {panel === "runs" ? (
+            <RunsPanel workflowId={initial.id} nodes={nodes} />
+          ) : sel ? (
+            <Inspector key={sel.id} node={sel} step={steps[sel.id]} onChange={(p) => updateConfig(sel.id, p)} onRemove={() => removeNode(sel.id)}
+              onRun={isTrigger(sel.data.wtype) ? () => run(sel.id) : undefined} />
+          ) : (
+            <div className="wf-side-empty muted small">
+              <Icon name="ads_click" size={28} />
+              Select a node to set it up.
+            </div>
+          )}
+        </aside>
+      </div>
+    </div>
+  );
+}
+
+function Palette({ onAdd }: { onAdd: (t: WfNodeType) => void }) {
+  const item = (k: (typeof CATALOG)[number]) => (
+    <button key={k.type} className="wf-pal-item" draggable title={k.hint}
+      onDragStart={(e) => (e.dataTransfer.setData("application/x-brain2-wfnode", k.type), (e.dataTransfer.effectAllowed = "copy"))}
+      onClick={() => onAdd(k.type)}>
+      <Icon name={k.icon} size={18} />
+      <span>
+        <strong>{k.label}</strong>
+        <span className="muted tiny">{k.hint}</span>
+      </span>
+    </button>
+  );
+  return (
+    <aside className="wf-palette">
+      <span className="wf-pal-title">Triggers</span>
+      {CATALOG.filter((k) => k.group === "trigger").map(item)}
+      <button className="wf-pal-item" disabled title="Arrives with the Message queues module">
+        <Icon name="forum" size={18} />
+        <span>
+          <strong>New message</strong>
+          <span className="muted tiny">Coming with Message queues</span>
+        </span>
+      </button>
+      <span className="wf-pal-title">Steps</span>
+      {CATALOG.filter((k) => k.group === "step").map(item)}
+    </aside>
+  );
+}
+
+// ---------------------------------------------------------------------------- inspector
+function Field({ label, children, hint }: { label: string; children: React.ReactNode; hint?: string }) {
+  return (
+    <label className="wf-field">
+      <span className="field-label">{label}</span>
+      {children}
+      {hint && <span className="muted tiny">{hint}</span>}
+    </label>
+  );
+}
+
+const VARS_HINT = "Use {{input}} (previous step's result), {{trigger}}, {{date}}, {{time}}.";
+
+function Inspector({ node, step, onChange, onRemove, onRun }: {
+  node: FlowNode;
+  step?: WfStep;
+  onChange: (patch: Record<string, unknown>) => void;
+  onRemove: () => void;
+  onRun?: () => void;
+}) {
+  const kind = KIND[node.data.wtype];
+  const d = node.data.config as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+  const vaults = useApp((s) => s.vaults);
+  const repos = useRepos((s) => s.repos);
+  const echoes = useEchoes((s) => s.echoes);
+  const calendars = useCalendars((s) => s.calendars);
+  const set = (k: string) => (e: { target: { value: string } }) => onChange({ [k]: e.target.value });
+  const vaultSelect = (k: string) => (
+    <select className="select" value={d[k] ?? ""} onChange={set(k)}>
+      <option value="">Choose a vault…</option>
+      {vaults.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}
+    </select>
+  );
+  const repoSelect = (k: string) => (
+    <select className="select" value={d[k] ?? ""} onChange={set(k)}>
+      <option value="">Choose a repo…</option>
+      {repos.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+    </select>
+  );
+  const folder = d.folder as { kind?: string; id?: string } | undefined;
+  return (
+    <div className="wf-inspector">
+      <div className="wf-insp-head">
+        <Icon name={kind.icon} size={20} />
+        <strong>{kind.label}</strong>
+        <span className="spacer" />
+        {onRun && (
+          <button className="btn btn-small" onClick={onRun} title="Start a run from this trigger">
+            <Icon name="play_arrow" size={16} /> Run
+          </button>
+        )}
+        <button className="icon-button danger" title="Delete this node" onClick={onRemove}>
+          <Icon name="delete" size={18} />
+        </button>
+      </div>
+      <p className="muted tiny">{kind.hint}</p>
+      <Field label="Title (optional)">
+        <input className="input" value={d.title ?? ""} placeholder={kind.label} onChange={set("title")} />
+      </Field>
+
+      {node.data.wtype === "trigger.manual" && <p className="muted small">Starts when you press Run, here or on the workflow list.</p>}
+      {node.data.wtype === "trigger.schedule" && (
+        <>
+          <Field label="Repeat">
+            <select className="select" value={d.every ?? "daily"} onChange={set("every")}>
+              <option value="minutes">Every few minutes</option>
+              <option value="daily">Every day</option>
+              <option value="weekdays">Weekdays (Mon–Fri)</option>
+            </select>
+          </Field>
+          {d.every === "minutes" ? (
+            <Field label="Every (minutes)">
+              <input className="input" type="number" min={1} value={d.minutes ?? 60} onChange={(e) => onChange({ minutes: Number(e.target.value) || 1 })} />
+            </Field>
+          ) : (
+            <Field label="At">
+              <input className="input" type="time" value={d.time ?? "09:00"} onChange={set("time")} />
+            </Field>
+          )}
+          <p className="muted tiny">Schedules run while BRAIN2 is open and the workflow is Active.</p>
+        </>
+      )}
+      {node.data.wtype === "trigger.vault" && (
+        <>
+          <Field label="Vault">{vaultSelect("vault_id")}</Field>
+          <Field label="Folder" hint="Empty = the whole vault">
+            <input className="input" value={d.folder ?? ""} placeholder="e.g. Inbox" onChange={set("folder")} />
+          </Field>
+          <Field label="Files" hint="A name pattern, e.g. *.md or Daily*">
+            <input className="input" value={d.pattern ?? "*.md"} onChange={set("pattern")} />
+          </Field>
+        </>
+      )}
+      {node.data.wtype === "trigger.repo" && (
+        <Field label="Repository" hint="Starts on checkout, commit or pull, from BRAIN2 or any terminal">{repoSelect("repo_id")}</Field>
+      )}
+      {node.data.wtype === "trigger.calendar" && (
+        <>
+          <Field label="Calendar">
+            <select className="select" value={d.calendar_id ?? ""} onChange={set("calendar_id")}>
+              <option value="">Any calendar</option>
+              {calendars.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+            </select>
+          </Field>
+          <Field label="Minutes before the event">
+            <input className="input" type="number" min={0} value={d.minutes_before ?? 10} onChange={(e) => onChange({ minutes_before: Number(e.target.value) || 0 })} />
+          </Field>
+        </>
+      )}
+      {node.data.wtype === "agent" && (
+        <>
+          <Field label="Echo">
+            <select className="select" value={d.echo_id ?? ""} onChange={set("echo_id")}>
+              <option value="">Choose an echo…</option>
+              {echoes.map((e) => <option key={e.id} value={e.id}>{e.name} · {e.kind === "api" ? "API" : "Terminal"}</option>)}
+            </select>
+          </Field>
+          {!echoes.length && (
+            <button className="btn btn-small" onClick={() => useApp.getState().navigate({ module: "echoes" })}>
+              <Icon name="add" size={16} /> Create an echo first
+            </button>
+          )}
+          <Field label="Works in" hint="Terminal agents start in this folder and have full access to it">
+            <select className="select" value={folder?.id ? `${folder.kind}:${folder.id}` : ""}
+              onChange={(e) => {
+                const [k, id] = e.target.value.split(":");
+                onChange({ folder: id ? { kind: k, id } : null });
+              }}>
+              <option value="">No specific folder</option>
+              <optgroup label="Vaults">{vaults.map((v) => <option key={v.id} value={`vault:${v.id}`}>{v.name}</option>)}</optgroup>
+              <optgroup label="Repos">{repos.map((r) => <option key={r.id} value={`repo:${r.id}`}>{r.name}</option>)}</optgroup>
+            </select>
+          </Field>
+          <div className="wf-field">
+            <span className="field-label">Prompt for this step</span>
+            <MarkdownBlock docKey={`${node.id}:prompt`} value={d.prompt ?? ""} onChange={(t) => onChange({ prompt: t })} placeholder="What should the echo do here?" />
+            <span className="muted tiny">{VARS_HINT}</span>
+          </div>
+        </>
+      )}
+      {node.data.wtype === "vault.write" && (
+        <>
+          <Field label="Vault">{vaultSelect("vault_id")}</Field>
+          <Field label="Note path" hint={VARS_HINT}>
+            <input className="input" value={d.path ?? ""} onChange={set("path")} />
+          </Field>
+          <Field label="Mode">
+            <select className="select" value={d.mode ?? "append"} onChange={set("mode")}>
+              <option value="append">Append to the note</option>
+              <option value="overwrite">Replace the note</option>
+            </select>
+          </Field>
+          <Field label="Content" hint={VARS_HINT}>
+            <textarea className="input" rows={4} value={d.content ?? "{{input}}"} onChange={set("content")} />
+          </Field>
+        </>
+      )}
+      {node.data.wtype === "repo.command" && (
+        <>
+          <Field label="Repository">{repoSelect("repo_id")}</Field>
+          <Field label="Command" hint={`Runs in the repo's terminal tab. ${VARS_HINT}`}>
+            <input className="input mono" value={d.command ?? ""} onChange={set("command")} />
+          </Field>
+        </>
+      )}
+      {node.data.wtype === "filter" && (
+        <>
+          <Field label="Continue if the input contains" hint="Empty = continue when the input isn't empty">
+            <input className="input" value={d.contains ?? ""} onChange={set("contains")} />
+          </Field>
+          <label className="check">
+            <input type="checkbox" checked={!!d.negate} onChange={(e) => onChange({ negate: e.target.checked })} /> Invert (continue when it does NOT contain it)
+          </label>
+        </>
+      )}
+
+      {step && (
+        <div className="wf-last">
+          <span className="field-label">Last run · {step.status}</span>
+          {step.error && <pre className="danger-text small">{step.error}</pre>}
+          {step.output && <pre className="wf-pre">{step.output}</pre>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------- runs
+function RunsPanel({ workflowId, nodes }: { workflowId: string; nodes: FlowNode[] }) {
+  const live = useWorkflows((s) => s.live[workflowId]);
+  const [runs, setRuns] = useState<WfRun[] | null>(null);
+  const [open, setOpen] = useState<string | null>(null);
+  useEffect(() => {
+    workflowApi.runs(workflowId).then(setRuns).catch(reportError);
+  }, [workflowId, live?.status, live?.steps.length]);
+  const label = (id: string) => {
+    const n = nodes.find((x) => x.id === id);
+    return n ? (n.data.config.title as string) || KIND[n.data.wtype].label : "Removed step";
+  };
+  if (!runs) return <Spinner />;
+  if (!runs.length) return <div className="wf-side-empty muted small"><Icon name="history" size={28} />No runs yet. Press Run to try the workflow.</div>;
+  return (
+    <div className="wf-runs">
+      <span className="field-label">Runs</span>
+      {runs.map((r) => (
+        <div key={r.id} className={`wf-run st-${r.status}`}>
+          <button className="wf-run-head" onClick={() => setOpen(open === r.id ? null : r.id)}>
+            <Icon name={r.status === "running" ? "progress_activity" : r.status === "done" ? "check_circle" : r.status === "error" ? "error" : "block"} size={16} />
+            <span>
+              <strong>{r.trigger}</strong>
+              <span className="muted tiny">{RUN_LABEL[r.status]} · {ago(r.started_at)}</span>
+            </span>
+            <Icon name={open === r.id ? "expand_less" : "expand_more"} size={18} />
+          </button>
+          {open === r.id && (
+            <ol className="wf-run-steps">
+              {r.steps.map((s, i) => (
+                <li key={i} className={`st-${s.status}`}>
+                  <strong>{label(s.node_id)}</strong> <span className="muted tiny">{s.status}</span>
+                  {s.error && <pre className="danger-text small">{s.error}</pre>}
+                  {s.output && <pre className="wf-pre">{s.output}</pre>}
+                </li>
+              ))}
+            </ol>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}

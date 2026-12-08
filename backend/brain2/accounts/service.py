@@ -24,6 +24,7 @@ from ..gitcli import which
 from . import providers as P
 from .builtin import builtin_client, detect_provider
 from .secrets import SecretStore
+from ..notion import mcp as N
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS accounts (
@@ -215,6 +216,8 @@ class AccountService:
         return {**found, "ready": bool(info and self._configured(info))}
 
     def start_oauth(self, provider: str, nickname: str | None = None, login_hint: str | None = None) -> dict[str, str]:
+        if provider == "notion":
+            return self._start_notion(nickname)
         if provider not in P.OAUTH:
             raise AccountError("This provider does not use browser sign-in")
         info = P.BY_ID[provider]
@@ -236,6 +239,54 @@ class AccountService:
         server.start()
         return {"flow_id": flow_id,
                 "auth_url": P.auth_url(provider, cfg, redirect_uri, state, challenge, flow["login_hint"])}
+
+    def _start_notion(self, nickname: str | None) -> dict[str, str]:
+        """Notion's hosted MCP server: register BRAIN2 on the fly, then PKCE sign-in in the browser."""
+        verifier, challenge = N.pkce_pair()
+        state = pysecrets.token_urlsafe(24)
+        flow_id = uuid.uuid4().hex[:12]
+        server = _CallbackServer(self, flow_id)
+        redirect_uri = f"http://127.0.0.1:{server.port}/callback"
+        with self.http() as client:
+            reg = N.register_client(redirect_uri, client)
+        flow = {"provider": "notion", "client": reg, "verifier": verifier, "state": state, "redirect_uri": redirect_uri,
+                "nickname": nickname, "status": "pending", "created": time.time(), "server": server, "login_hint": None}
+        with self._lock:
+            self._gc_flows()
+            self._flows[flow_id] = flow
+        server.start()
+        return {"flow_id": flow_id, "auth_url": N.authorize_url(reg["client_id"], redirect_uri, state, challenge)}
+
+    def _complete_notion(self, f: dict[str, Any], code: str) -> tuple[bool, str]:
+        with self.http() as client:
+            tokens = N.exchange_code(client, f["client"], code, f["verifier"], f["redirect_uri"])
+        name = email = None
+        try:  # who signed in (best effort; the connection works without it)
+            with N.NotionMCP(tokens, lambda t: tokens.update(t)) as mcp:
+                me = mcp.call("notion-get-self")
+                d = me["data"] if isinstance(me["data"], dict) else {}
+                user = d.get("user") if isinstance(d.get("user"), dict) else d
+                email = user.get("email") or (user.get("person") or {}).get("email")
+                name = d.get("workspace_name") or d.get("workspace") or user.get("name")
+        except Exception:  # noqa: BLE001
+            pass
+        account = self._insert("notion", f["nickname"] or name, email, tokens)
+        f.update(status="done", account=account)
+        return True, f"Connected {account['nickname']}."
+
+    def notion(self, account_id: str) -> N.NotionMCP:
+        """An MCP session for a connected Notion account (token rotations are saved to the keychain)."""
+        row = self._row(account_id)
+        if row["provider"] != "notion":
+            raise AccountError("Not a Notion account")
+        tokens = self.secrets.get_json(f"account:{account_id}") or {}
+        if not tokens.get("access_token"):
+            raise AccountError("Missing Notion sign-in — reconnect this account")
+
+        def save(t: dict[str, Any]) -> None:
+            self.secrets.set_json(f"account:{account_id}", t)
+
+        return N.NotionMCP(tokens, save)
 
     def _gc_flows(self) -> None:
         for fid, f in list(self._flows.items()):
@@ -272,6 +323,12 @@ class AccountService:
             msg = params.get("error_description") or params["error"]
             f.update(status="error", error=msg)
             return False, msg
+        if f["provider"] == "notion":
+            try:
+                return self._complete_notion(f, params.get("code", ""))
+            except Exception as e:  # noqa: BLE001 - surfaced to the user
+                f.update(status="error", error=str(e))
+                return False, str(e)
         try:
             with self.http() as client:
                 tokens = P.exchange_code(f["provider"], f["config"], params.get("code", ""), f["verifier"],
