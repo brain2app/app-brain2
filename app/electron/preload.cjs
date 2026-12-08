@@ -15,6 +15,7 @@ contextBridge.exposeInMainWorld("brain2", {
   setIcon: (pngDataUrl) => ipcRenderer.send("brain2:set-icon", pngDataUrl),
   renderPdf: (html, options) => ipcRenderer.invoke("brain2:pdf-render", html, options),
   savePdf: (bytes, defaultName) => ipcRenderer.invoke("brain2:pdf-save", bytes, defaultName),
+  saveTextFile: (text, defaultName, filters) => ipcRenderer.invoke("brain2:save-text", text, defaultName, filters),
   onMenu: (callback) => {
     const listener = (_event, action, payload) => callback(action, payload);
     ipcRenderer.on("brain2:menu", listener);

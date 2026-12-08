@@ -17,6 +17,7 @@ from pydantic import BaseModel
 
 from .. import __version__
 from ..config import Config, load_config
+from ..configsync import config_router
 from ..db import Database
 from ..accounts.providers import ProviderError
 from ..accounts.secrets import default_secrets
@@ -516,6 +517,9 @@ def create_app(
         result = db.update_settings(values)
         bus.publish({"type": "settings.changed"})
         return result
+
+    # one JSON with every user setting, never a secret (Settings > Sync & Backup)
+    app.include_router(config_router(db, bus.publish, [api]))
 
     # ---------------------------------------------------------------- vault registry
     @app.get("/api/vaults", dependencies=[api])
