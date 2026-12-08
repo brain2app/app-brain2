@@ -30,9 +30,16 @@ has arrived or died (skipped, other exit taken, never reached), then run once wi
 the run ends as ``"stopped"``.
 
 Triggers fire only while BRAIN2 runs: a scheduler thread checks schedules and calendar events every
-20 s, and vault/repo triggers react to the app's own change events. An On Schedule trigger may name a ``clock``
-(``clocks.ClockService``: the OS clock or a user clock in another timezone); its times are counted on that clock.
-A clock that no longer exists falls back to the OS clock and the run records a warning (``run["warnings"]``).
+20 s, and vault/repo triggers react to the app's own change events. An On Schedule trigger runs a CRON expression
+(``cron.py``; data ``{cron, clock_id, widget?}``; older ``{every, time, minutes, clock}`` data is converted when
+read, see ``cron.schedule_spec``) on a clock (``clocks.ClockService``: the OS clock or a user clock in another
+timezone); its times are counted on that clock. A clock that no longer exists falls back to the OS clock and the
+run records a warning (``run["warnings"]``).
+
+Each scheduled minute fires once: the last fired minute of every schedule node is kept in
+``internal-workflows/state.json`` (machine-local scheduler state, never synced), so a restart never fires the same
+minute twice, and a run missed by more than ``SCHEDULE_GRACE`` (the app was closed, the computer slept) is skipped.
+``planned(start, end)`` lists the upcoming scheduled runs for the monitor.
 
 Every node type belongs to one category (``NODE_TYPES``), shown in the editor in this order:
 
@@ -57,7 +64,10 @@ from datetime import datetime, timedelta, timezone
 from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any, Callable
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from . import cron as cronlib
+from .clocks import OS_ALIASES, os_timezone_name
 
 WHEN, OPERATOR, DO = "when", "operator", "do"
 CATEGORIES = (WHEN, OPERATOR, DO)
@@ -132,6 +142,10 @@ VAR_RE = re.compile(r"\{\{\s*([^{}]+?)\s*\}\}")
 NODE_REF_RE = re.compile(r'node\.(?:"([^"]+)"|([\w-]+))(?:\.(output|exit|name))?')
 VAR_REF_RE = re.compile(r"var\.([\w-]+)")
 CLOCK_REF_RE = re.compile(r"clock\.([\w-]+)\.(time|date|datetime)")
+WF_ID_RE = re.compile(r"[0-9a-f]{6,32}")
+STATE_FILE = "state.json"  # scheduler state (last fired minute per schedule node); machine-local, never synced
+SCHEDULE_GRACE = timedelta(minutes=5)  # a scheduled minute later than this is skipped, not run late
+PLANNED_LIMIT = 5000  # most planned runs listed per schedule node and range
 
 
 class WorkflowError(Exception):
@@ -223,6 +237,8 @@ class WorkflowService:
         self._lock = threading.Lock()
         self._runs_lock = threading.Lock()
         self._fired: dict[str, Any] = {}  # schedule/calendar de-duplication
+        self._state: dict[str, Any] | None = None  # state.json, loaded on first use
+        self._state_lock = threading.Lock()
         self._own_writes: dict[tuple[str, str], float] = {}  # (vault, path) written by a workflow
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -231,7 +247,7 @@ class WorkflowService:
 
     # ------------------------------------------------------------ storage
     def _file(self, wid: str) -> Path:
-        if not re.fullmatch(r"[0-9a-f]{6,32}", wid or ""):
+        if not WF_ID_RE.fullmatch(wid or ""):
             raise WorkflowNotFound("Workflow not found")
         return self.root / f"{wid}.json"
 
@@ -240,8 +256,8 @@ class WorkflowService:
             return []
         out = []
         for f in self.root.glob("*.json"):
-            if f.name.endswith(".runs.json"):
-                continue
+            if f.name.endswith(".runs.json") or not WF_ID_RE.fullmatch(f.stem):
+                continue  # run lists, scheduler state, monitor files
             try:
                 wf = json.loads(f.read_text(encoding="utf-8"))
             except (OSError, ValueError):
@@ -279,6 +295,8 @@ class WorkflowService:
                 raise WorkflowError("Every step needs a unique id")
             ids.add(n["id"])
             n.setdefault("data", {})
+            if n["type"] == "trigger.schedule":
+                self._check_schedule(n)
         types = {n["id"]: n["type"] for n in nodes}
         edges = []
         seen: set[tuple[str, str, str]] = set()
@@ -299,6 +317,24 @@ class WorkflowService:
                 edges.append(edge)
         wf["nodes"], wf["edges"] = nodes, edges
         wf["enabled"] = bool(wf.get("enabled", False))
+
+    @staticmethod
+    def _check_schedule(n: dict[str, Any]) -> None:
+        """A CRON expression typed by the user must be readable (legacy data is converted when read)."""
+        d = n.get("data")
+        if not isinstance(d, dict):
+            n["data"] = d = {}
+        raw = d.get("cron")
+        if raw is None or (isinstance(raw, str) and not raw.strip()):
+            d.pop("cron", None)
+            return
+        if not isinstance(raw, str):
+            raise WorkflowError("The CRON expression must be text")
+        try:
+            cronlib.validate(raw)
+        except cronlib.CronError as e:
+            raise WorkflowError(f"{node_name(n) or 'On Schedule'}: {e}") from None
+        d["cron"] = " ".join(raw.split())
 
     def create(self, data: dict[str, Any]) -> dict[str, Any]:
         wf = {"name": data.get("name"), "enabled": False, "nodes": data.get("nodes") or [
@@ -331,6 +367,7 @@ class WorkflowService:
             raise WorkflowNotFound("Workflow not found")
         f.unlink()
         self._runs_file(wid).unlink(missing_ok=True)
+        self._forget_schedules(wid)
         self.publish({"type": "workflows.changed"})
 
     def duplicate(self, wid: str) -> dict[str, Any]:
@@ -427,7 +464,8 @@ class WorkflowService:
     def clock_usage(self, clock_id: str) -> list[str]:
         """Names of the workflows with an On Schedule trigger that uses this clock."""
         return [w["name"] for w in self.list()
-                if any(n["type"] == "trigger.schedule" and (n.get("data") or {}).get("clock") == clock_id for n in w["nodes"])]
+                if any(n["type"] == "trigger.schedule" and cronlib.clock_of(n.get("data") or {}) == clock_id
+                       for n in w["nodes"])]
 
     def _clock_value(self, clock_id: str, field: str) -> str | None:
         """``{{clock.<id>.<field>}}``: "os" (or "local") is the computer's clock; any other id is a user clock."""
@@ -612,24 +650,8 @@ class WorkflowService:
                     nd = n.get("data") or {}
                     base = {"workflow_id": w["id"], "workflow": w["name"], "node_id": n["id"]}
                     if n["type"] == "trigger.schedule":
-                        every = nd.get("every") or "daily"
-                        if every == "minutes":
-                            minutes = max(1, int(nd.get("minutes") or 60))
-                            k = self._fired.get(f"{w['id']}:{n['id']}:sched")
-                            nxt = (k + timedelta(minutes=minutes)) if isinstance(k, datetime) else start + timedelta(minutes=minutes)
-                            while nxt < start:
-                                nxt += timedelta(minutes=minutes)
-                            if nxt < d1:
-                                count = int((d1 - nxt).total_seconds() // (minutes * 60)) + 1
-                                planned.append({**base, "at": nxt.isoformat(), "label": f"Every {minutes} min",
-                                                "repeat": {"minutes": minutes, "count": count}})
-                            continue
-                        hh, _, mm = (nd.get("time") or "09:00").partition(":")
-                        for at, label in self._daily_times(nd, d0, d1, int(hh) if hh.isdigit() else -1,
-                                                           int(mm) if mm.isdigit() else (0 if not mm else -1)):
-                            if at >= now:
-                                planned.append({**base, "at": at.isoformat(), "label": label})
-                    elif n["type"] == "trigger.calendar" and self.calendars:
+                        continue  # below, from planned()
+                    if n["type"] == "trigger.calendar" and self.calendars:
                         lead = max(0, int(nd.get("minutes_before") or 10))
                         try:
                             events = self.calendars.events((start + timedelta(minutes=lead)).astimezone(timezone.utc).isoformat(),
@@ -650,38 +672,11 @@ class WorkflowService:
                                                 "label": f"{lead} min before “{ev.get('title') or 'event'}”"})
                     elif n["type"] in ("trigger.vault", "trigger.repo"):
                         listening.append({**base, "label": "When a note changes" if n["type"] == "trigger.vault" else "When the repo changes"})
+            planned.extend(self._compress(self.planned(start, d1, workflows=wfs)))
         planned.sort(key=lambda p: p["at"])
         return {"day": day, "today": now.strftime("%Y-%m-%d"),
                 "runs": sorted(runs.values(), key=lambda r: r["started_at"], reverse=True),
                 "planned": planned, "listening": listening}
-
-    def _daily_times(self, nd: dict, d0: datetime, d1: datetime, hh: int, mm: int) -> list[tuple[datetime, str]]:
-        """The daily / weekdays schedule times inside the local day ``[d0, d1)``, as local datetimes.
-        With a user clock the time of day (and the weekday) is counted on that clock, so it can fall at any
-        local hour, or twice / never in one local day."""
-        if not (0 <= hh < 24 and 0 <= mm < 60):
-            return []
-        every = nd.get("every") or "daily"
-        kind = "Daily" if every == "daily" else "Weekdays"
-        tz = self.clocks.tz_of(nd.get("clock")) if self.clocks is not None and nd.get("clock") else None
-        if not tz:
-            at = d0.replace(hour=hh, minute=mm)
-            if every == "weekdays" and at.weekday() >= 5:
-                return []
-            return [(at, f"{kind} at {at:%H:%M}")]
-        z = ZoneInfo(tz)
-        name = self.clocks.name_of(nd.get("clock"))
-        out = []
-        first = d0.astimezone(z).date() - timedelta(days=1)
-        for i in range(3):
-            day = first + timedelta(days=i)
-            if every == "weekdays" and day.weekday() >= 5:
-                continue
-            at_clock = datetime(day.year, day.month, day.day, hh, mm, tzinfo=z)
-            at = at_clock.astimezone(d0.tzinfo)
-            if d0 <= at < d1:
-                out.append((at, f"{kind} at {hh:02d}:{mm:02d} ({name})"))
-        return out
 
     @staticmethod
     def _step(node: dict, data: str, output: str, status: str) -> dict[str, Any]:
@@ -793,6 +788,180 @@ class WorkflowService:
         except WorkflowError:
             pass
 
+    # ------------------------------------------------------------ schedules (CRON on clocks)
+    def _os_zone(self, now: datetime | None = None) -> Any:
+        """The computer's timezone, DST-aware when it can be found (the IANA zone the OS uses), else the
+        fixed offset of ``now`` (e.g. a test clock in another offset)."""
+        now = now or self.clock()
+        tz = now.tzinfo
+        if isinstance(tz, ZoneInfo):
+            return tz
+        try:
+            z = ZoneInfo(os_timezone_name())
+            if now.astimezone(z).utcoffset() == now.utcoffset():
+                return z
+        except (ZoneInfoNotFoundError, ValueError, OSError):
+            pass
+        return tz or timezone.utc
+
+    def _schedule_zone(self, clock_id: str | None, now: datetime | None = None) -> tuple[Any, str | None, str | None]:
+        """``(timezone, warning, clock name)`` for a schedule's clock: the OS clock has no name; a clock that
+        doesn't exist (any more) gives the OS timezone and a warning."""
+        if (clock_id or "") in OS_ALIASES:
+            return self._os_zone(now), None, None
+        if self.clocks is not None:
+            c, known = self.clocks.resolve(clock_id)
+            if known and c:
+                return ZoneInfo(c["tz"]), None, c["name"]
+        return self._os_zone(now), f"Clock “{clock_id}” doesn't exist any more; the OS clock was used instead.", None
+
+    @staticmethod
+    def _minute_iso(at: datetime) -> str:
+        return at.astimezone(timezone.utc).replace(second=0, microsecond=0).strftime("%Y-%m-%dT%H:%MZ")
+
+    def _state_path(self) -> Path:
+        return self.root / STATE_FILE
+
+    def _load_state(self) -> dict[str, Any]:
+        if self._state is None:
+            try:
+                raw = json.loads(self._state_path().read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                raw = {}
+            sched = raw.get("schedules") if isinstance(raw, dict) else None
+            self._state = {"version": 1, "schedules": sched if isinstance(sched, dict) else {}}
+        return self._state
+
+    def _write_state(self) -> None:
+        try:
+            self.root.mkdir(parents=True, exist_ok=True)
+            f = self._state_path()
+            tmp = f.with_name(f".{f.name}.tmp")
+            tmp.write_text(json.dumps(self._state, indent=2) + "\n", encoding="utf-8")
+            os.replace(tmp, f)
+        except OSError:
+            pass  # the in-memory state still prevents double fires while this process runs
+
+    def _last_fired(self, key: str) -> datetime | None:
+        with self._state_lock:
+            entry = self._load_state()["schedules"].get(key)
+        if not isinstance(entry, dict):
+            return None
+        try:
+            at = datetime.fromisoformat(str(entry.get("last")))
+        except ValueError:
+            return None
+        return at if at.tzinfo else None
+
+    def _set_fired(self, key: str, at: datetime, anchor: bool = False) -> None:
+        """Remember the last fired (or, with ``anchor``, the last skipped / interval start) time of a node."""
+        with self._state_lock:
+            entry: dict[str, Any] = {"last": at.astimezone(timezone.utc).isoformat(timespec="seconds"),
+                                     "updated_at": now_iso()}
+            if not anchor:
+                entry["key"] = f"{key}:{self._minute_iso(at)}"
+            self._load_state()["schedules"][key] = entry
+            self._write_state()
+
+    def _forget_schedules(self, wid: str) -> None:
+        with self._state_lock:
+            sched = self._load_state()["schedules"]
+            gone = [k for k in sched if k.startswith(f"{wid}:")]
+            for k in gone:
+                del sched[k]
+            if gone:
+                self._write_state()
+
+    def planned(self, start: datetime, end: datetime, workflows: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+        """Every scheduled run of the enabled workflows in ``[start, end)``, sorted by time. ``at`` is on the
+        computer's timezone; ``clock_id`` / ``cron`` / ``interval`` say where it comes from."""
+        if start.tzinfo is None or end.tzinfo is None:
+            raise WorkflowError("start and end need a timezone")
+        osz = self._os_zone()
+        out: list[dict[str, Any]] = []
+        for w in workflows if workflows is not None else self.list():
+            if not w.get("enabled"):
+                continue
+            for n in w.get("nodes") or []:
+                if n.get("type") != "trigger.schedule":
+                    continue
+                spec = cronlib.schedule_spec(n.get("data") or {})
+                if spec is None:
+                    continue
+                z, warning, clock_name = self._schedule_zone(spec.clock_id)
+                if spec.cron:
+                    times = cronlib.occurrences(spec.cron, start, end, tz=z, limit=PLANNED_LIMIT)
+                else:
+                    step = timedelta(minutes=spec.interval or 60)
+                    t = self._last_fired(f"{w['id']}:{n['id']}") or self.clock()
+                    t = t + step
+                    if t < start:
+                        t += step * -(-(start - t) // step)
+                    times = []
+                    while t < end and len(times) < PLANNED_LIMIT:
+                        times.append(t)
+                        t += step
+                label = spec.label + (f" ({clock_name})" if clock_name else "")
+                for t in times:
+                    item = {"workflow_id": w["id"], "workflow": w.get("name"), "node_id": n["id"], "node": node_name(n),
+                            "at": t.astimezone(osz).isoformat(), "label": label, "clock_id": spec.clock_id,
+                            "cron": spec.cron, "interval": spec.interval}
+                    if warning:
+                        item["warning"] = warning
+                    out.append(item)
+        out.sort(key=lambda p: datetime.fromisoformat(p["at"]))
+        return out
+
+    def planned_range(self, start: str, end: str) -> list[dict[str, Any]]:
+        """``planned()`` for ISO datetimes (a date alone means local midnight); at most 62 days."""
+        def read(v: str) -> datetime:
+            try:
+                dt = datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+            except ValueError as e:
+                raise WorkflowError(f"Not a date or time: {v!r}") from e
+            return dt if dt.tzinfo else dt.replace(tzinfo=self._os_zone())
+        a, b = read(start), read(end)
+        if b <= a:
+            raise WorkflowError("end must be after start")
+        if b - a > timedelta(days=62):
+            raise WorkflowError("Ask for at most 62 days at a time")
+        return self.planned(a, b)
+
+    def cron_preview(self, expr: str, clock_id: str | None = None, count: int = 5) -> dict[str, Any]:
+        """Check a CRON expression and list its next runs on a clock (for the schedule editor)."""
+        try:
+            normalized = cronlib.validate(expr)
+        except cronlib.CronError as e:
+            return {"valid": False, "error": str(e), "next": []}
+        z, warning, clock_name = self._schedule_zone(clock_id or cronlib.OS_CLOCK)
+        t, nxt = self.clock(), []
+        for _ in range(max(1, min(int(count or 5), 50))):
+            t = cronlib.next_after(normalized, t, tz=z)
+            if t is None:
+                break
+            nxt.append(t.isoformat())
+        out = {"valid": True, "cron": normalized, "label": cronlib.describe(normalized), "clock_id": clock_id or "os",
+               "clock": clock_name or "OS clock", "next": nxt}
+        if warning:
+            out["warning"] = warning
+        return out
+
+    @staticmethod
+    def _compress(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """For the day monitor: a node's runs at a fixed spacing (3 or more) become one entry with ``repeat``."""
+        groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        for p in items:
+            groups.setdefault((p["workflow_id"], p["node_id"]), []).append(p)
+        out: list[dict[str, Any]] = []
+        for g in groups.values():
+            ts = [datetime.fromisoformat(p["at"]) for p in g]
+            gaps = {b - a for a, b in zip(ts, ts[1:])}
+            if len(g) >= 3 and len(gaps) == 1:
+                out.append({**g[0], "repeat": {"minutes": int(gaps.pop().total_seconds() // 60), "count": len(g)}})
+            else:
+                out.extend(g)
+        return out
+
     def tick(self) -> None:
         """Called every ~20 s: schedules and upcoming calendar events."""
         now = self.clock()
@@ -805,30 +974,41 @@ class WorkflowService:
                     self._tick_calendar(wf, n, d, now)
 
     def _tick_schedule(self, wf: dict, n: dict, d: dict, now: datetime) -> None:
-        """``now`` is the computer's time; a schedule with a ``clock`` counts its times on that clock."""
-        now, warning = self.now_on(d.get("clock")) if d.get("clock") else (now, None)
-        every = d.get("every") or "daily"
-        k = f"{wf['id']}:{n['id']}:sched"
-        if every == "minutes":
-            minutes = max(1, int(d.get("minutes") or 60))
-            last = self._fired.get(k)
+        """Fire the node's latest scheduled minute in ``(last fired, now]`` if it is at most ``SCHEDULE_GRACE`` old.
+        ``now`` is the computer's time; the schedule's minutes are counted on its clock."""
+        spec = cronlib.schedule_spec(d)
+        if spec is None:
+            return
+        z, warning, clock_name = self._schedule_zone(spec.clock_id, now)
+        key = f"{wf['id']}:{n['id']}"
+        last = self._last_fired(key)
+        if spec.cron:
+            since = now - SCHEDULE_GRACE
+            if last is not None and last > since:
+                since = last
+            due = [t for t in cronlib.occurrences(spec.cron, since, now + timedelta(microseconds=1), tz=z) if t > since]
+            if not due:
+                return
+            at = due[-1]  # several missed minutes inside the grace window run once
+        else:
+            step = timedelta(minutes=spec.interval or 60)
             if last is None:
-                self._fired[k] = now  # first interval starts now
-            elif (now - last).total_seconds() >= minutes * 60:
-                self._fired[k] = now
-                self._start_safe(wf, n, f"Scheduled run at {now:%Y-%m-%d %H:%M}", f"Every {minutes} min", warning)
+                self._set_fired(key, now, anchor=True)  # the first interval starts now
+                return
+            if now < last + step:
+                return
+            at = last + step * int((now - last) / step)
+            if now - at > SCHEDULE_GRACE:
+                self._set_fired(key, at, anchor=True)  # missed while BRAIN2 was closed: skip it
+                return
+        dedupe = f"{key}:{self._minute_iso(at)}"
+        if dedupe in self._fired:
             return
-        hh, _, mm = (d.get("time") or "09:00").partition(":")
-        try:
-            at = now.replace(hour=int(hh), minute=int(mm or 0), second=0, microsecond=0)
-        except ValueError:
-            return
-        if every == "weekdays" and now.weekday() >= 5:
-            return
-        if at <= now < at + timedelta(minutes=5) and self._fired.get(k) != now.date():
-            self._fired[k] = now.date()
-            on = f" ({self.clocks.name_of(d['clock'])})" if d.get("clock") and self.clocks is not None and not warning else ""
-            self._start_safe(wf, n, f"Scheduled run at {now:%Y-%m-%d %H:%M}", f"Daily at {at:%H:%M}{on}", warning)
+        self._fired[dedupe] = True
+        self._set_fired(key, at)  # persisted before the run starts: a restart never fires this minute again
+        local = at.astimezone(z)
+        on = f" ({clock_name})" if clock_name else ""
+        self._start_safe(wf, n, f"Scheduled run at {local:%Y-%m-%d %H:%M}", f"{spec.label}{on}", warning)
 
     def _tick_calendar(self, wf: dict, n: dict, d: dict, now: datetime) -> None:
         lead = max(0, int(d.get("minutes_before") or 10))

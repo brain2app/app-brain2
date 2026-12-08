@@ -94,6 +94,26 @@ export interface WfPlanned {
   at: string;
   label: string;
   repeat?: { minutes: number; count: number };
+  /** Node name, clock and what the time comes from (a CRON expression, or a legacy interval in minutes). */
+  node?: string;
+  clock_id?: string;
+  cron?: string | null;
+  interval?: number | null;
+  /** Set when the schedule's clock no longer exists (the OS clock is used). */
+  warning?: string;
+}
+
+/** GET /api/workflows/cron: a CRON expression checked on a clock, with its next runs. */
+export interface CronPreview {
+  valid: boolean;
+  error?: string;
+  cron?: string;
+  label?: string;
+  clock_id?: string;
+  clock?: string;
+  /** ISO times on the clock's timezone. */
+  next: string[];
+  warning?: string;
 }
 
 export interface WfMonitorDay {

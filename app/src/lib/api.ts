@@ -17,7 +17,7 @@ import type {
 } from "./repoTypes";
 import type { BoardInfo, BoardTemplate, GhBoard, GhProjectRef, VaultKanban } from "./boardTypes";
 import type { EchoCliInfo, EchoInfo, EchoModelOptions, EchoRunResult } from "./echoTypes";
-import type { Clock, TimezoneInfo, WfEdge, WfNode, WfRun, Workflow, WfMonitorDay } from "./workflowTypes";
+import type { Clock, CronPreview, TimezoneInfo, WfEdge, WfNode, WfRun, Workflow, WfMonitorDay, WfPlanned } from "./workflowTypes";
 import type { Account, CalEvent, Calendar, CalendarSource, Connectors, DetectedProvider, EventInput, OAuthFlow, OAuthStatus, RemoteCalendar } from "./calTypes";
 
 export class ApiError extends Error {
@@ -226,6 +226,12 @@ export const workflowApi = {
   stopRun: (id: string, runId: string) => request<WfRun>("POST", `${w(id)}/runs/${encodeURIComponent(runId)}/stop`),
   /** One local day (YYYY-MM-DD): runs that happened and runs planned. */
   monitor: (day: string) => request<WfMonitorDay>("GET", `/api/workflows/monitor?day=${encodeURIComponent(day)}`),
+  /** Every scheduled run of the enabled workflows in [start, end) (ISO; at most 62 days). */
+  planned: (start: string, end: string) =>
+    request<WfPlanned[]>("GET", `/api/workflows/planned?start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`),
+  /** Check a CRON expression on a clock and list its next runs. */
+  cron: (expr: string, clock = "os", count = 5) =>
+    request<CronPreview>("GET", `/api/workflows/cron?expr=${encodeURIComponent(expr)}&clock=${encodeURIComponent(clock)}&count=${count}`),
 };
 
 const ck = (id: string) => `/api/clocks/${encodeURIComponent(id)}`;

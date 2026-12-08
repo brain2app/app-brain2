@@ -123,6 +123,7 @@ export function summary(n: WfNode, names: Names): string {
     case "trigger.manual":
       return "Press Run to start";
     case "trigger.schedule":
+      if (typeof d.cron === "string" && d.cron.trim()) return `CRON ${d.cron.trim()}`;
       return d.every === "minutes" ? `Every ${d.minutes || 60} minutes` : `${d.every === "weekdays" ? "Weekdays" : "Every day"} at ${d.time || "09:00"}`;
     case "trigger.vault":
       return names.vault(d.vault_id as string) ? `${names.vault(d.vault_id as string)}${d.folder ? ` / ${d.folder}` : ""} · ${d.pattern || "*.md"}` : "Pick a vault";

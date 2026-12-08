@@ -941,6 +941,14 @@ def create_app(
     def workflows_monitor(day: str):
         return workflows.monitor(day)
 
+    @app.get("/api/workflows/planned", dependencies=[api])
+    def workflows_planned(start: str, end: str):
+        return workflows.planned_range(start, end)
+
+    @app.get("/api/workflows/cron", dependencies=[api])
+    def workflows_cron(expr: str, clock: str = "os", count: int = 5):
+        return workflows.cron_preview(expr, clock, count)
+
     @app.post("/api/workflows", dependencies=[api], status_code=201)
     def create_workflow(body: WorkflowBody):
         return workflows.create(body.model_dump(exclude_none=True))
