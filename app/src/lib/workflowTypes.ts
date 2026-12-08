@@ -38,10 +38,19 @@ export interface WfStep {
   finished_at: string | null;
 }
 
+/** How a run started: "manual" = the user ran it, "automatic" = a schedule or an app event started it. */
+export type WfRunOrigin = "manual" | "automatic";
+
 export interface WfRun {
   id: string;
   workflow_id: string;
   trigger: string;
+  /** Runs stored before origins existed are reported with an inferred origin. */
+  origin: WfRunOrigin;
+  /** The WHEN node the run started from (null for runs stored before it was recorded). */
+  trigger_node: string | null;
+  /** Set once someone asked the run to stop (it ends as "stopped" after the running step). */
+  stop_requested?: boolean;
   started_at: string;
   finished_at: string | null;
   status: "running" | "done" | "error" | "stopped";
@@ -67,6 +76,8 @@ export interface WfRunSummary {
   workflow_id: string;
   workflow: string;
   trigger: string;
+  origin: WfRunOrigin;
+  trigger_node: string | null;
   status: WfRun["status"];
   started_at: string;
   finished_at: string | null;

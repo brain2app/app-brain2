@@ -95,7 +95,7 @@ def test_vault_trigger_fires_and_ignores_own_writes(env):
         "edges": [{"source": "t1", "target": "w1"}]}).json()
     env.patch(f"/api/workflows/{wf['id']}", json={"enabled": True})
     started = []
-    env.wf.start = lambda wid, tid=None, payload="", label="", wait=False: started.append((tid, payload))  # type: ignore[method-assign]
+    env.wf.start = lambda wid, tid=None, payload="", label="", wait=False, **kw: started.append((tid, payload))  # type: ignore[method-assign]
     env.wf.on_event({"type": "vault.changed", "vault_id": vid, "paths": ["Other/x.md"]})
     env.wf.on_event({"type": "vault.changed", "vault_id": vid, "paths": ["Inbox/new.md"]})
     assert started == [("t1", "Inbox/new.md")]
@@ -109,7 +109,7 @@ def test_schedules(env):
         {"id": "t1", "type": "trigger.schedule", "data": {"every": "daily", "time": "09:00"}}]}).json()
     env.patch(f"/api/workflows/{wf['id']}", json={"enabled": True})
     started = []
-    env.wf.start = lambda wid, tid=None, payload="", label="", wait=False: started.append(label)  # type: ignore[method-assign]
+    env.wf.start = lambda wid, tid=None, payload="", label="", wait=False, **kw: started.append(label)  # type: ignore[method-assign]
     t = datetime(2026, 11, 27, 8, 59).astimezone()
     env.wf.clock = lambda: t
     env.wf.tick()
@@ -294,10 +294,10 @@ def two_exit(monkeypatch):
     monkeypatch.setitem(W.NODE_EXITS, "test.branch", ["yes", "no"])
     real = W.WorkflowService._run_node
 
-    def run_node(self, wf, node, data, payload):
+    def run_node(self, wf, node, data, payload, ctx=None):
         if node["type"] == "test.branch":
             return data.upper(), ("yes" if "ok" in data else "no")
-        return real(self, wf, node, data, payload)
+        return real(self, wf, node, data, payload, ctx)
 
     monkeypatch.setattr(W.WorkflowService, "_run_node", run_node)
 
@@ -347,3 +347,206 @@ def test_exits_match_frontend_catalog():
     front = {t: re.findall(r'"([^"]+)"', v) for t, v in re.findall(r'"([^"]+)":\s*\[([^\]]*)\]', body)}
     assert front == W.NODE_EXITS
     assert 'DEFAULT_EXIT = "out"' in src and W.DEFAULT_EXIT == "out"
+
+
+# ---------------------------------------------------------------- engine v2: origin, references, joins, stop
+def test_origin_manual_vs_automatic(env):
+    wf = env.post("/api/workflows", json={"name": "Origins", "nodes": [
+        {"id": "t1", "type": "trigger.manual"},
+        {"id": "t2", "type": "trigger.schedule", "data": {"every": "daily", "time": "09:00"}}]}).json()
+    env.patch(f"/api/workflows/{wf['id']}", json={"enabled": True})
+    res = env.post(f"/api/workflows/{wf['id']}/run", json={"trigger_id": "t1"}).json()
+    assert res["origin"] == "manual" and res["trigger_node"] == "t1"
+    env.wf.clock = lambda: datetime(2026, 11, 27, 9, 1).astimezone()
+    env.wf.tick()
+    import time
+    for _ in range(100):
+        runs = env.get(f"/api/workflows/{wf['id']}/runs").json()
+        if len(runs) == 2 and all(r["status"] != "running" for r in runs):
+            break
+        time.sleep(0.02)
+    by_node = {r["trigger_node"]: r for r in runs}
+    assert by_node["t1"]["origin"] == "manual" and by_node["t2"]["origin"] == "automatic"
+    # the history lines carry the same fields
+    import json
+    lines = [json.loads(ln) for f in (env.wf.root / "history").glob("*.jsonl") for ln in f.read_text().splitlines()]
+    assert {(x["trigger_node"], x["origin"]) for x in lines} == {("t1", "manual"), ("t2", "automatic")}
+    # events start automatic runs too; a direct start() with the manual label is manual
+    assert env.wf.start(wf["id"], "t1", wait=True)["origin"] == "manual"
+    assert env.wf.start(wf["id"], "t2", "x", "Every 5 min", wait=True)["origin"] == "automatic"
+
+
+def test_legacy_history_and_runs_infer_origin(env):
+    import json
+    wf = env.post("/api/workflows", json={"name": "Old runs"}).json()
+    day = "2026-03-04"
+    old = [{"id": "r1", "workflow_id": wf["id"], "workflow": "Old runs", "trigger": "Run now", "status": "done",
+            "started_at": "2026-03-04T10:00:00+00:00", "finished_at": "2026-03-04T10:00:01+00:00", "steps": 0, "error": None},
+           {"id": "r2", "workflow_id": wf["id"], "workflow": "Old runs", "trigger": "Daily at 09:00", "status": "done",
+            "started_at": "2026-03-04T09:00:00+00:00", "finished_at": "2026-03-04T09:00:01+00:00", "steps": 0, "error": None}]
+    h = env.wf.root / "history" / f"{day}.jsonl"
+    h.parent.mkdir(parents=True, exist_ok=True)
+    h.write_text("".join(json.dumps(x) + "\n" for x in old))
+    m = env.get("/api/workflows/monitor", params={"day": day}).json()
+    assert {r["id"]: r["origin"] for r in m["runs"]} == {"r1": "manual", "r2": "automatic"}
+    assert all(r["trigger_node"] is None for r in m["runs"])
+    (env.wf.root / f"{wf['id']}.runs.json").write_text(json.dumps([{**old[0], "steps": []}, {**old[1], "steps": []}]))
+    assert [r["origin"] for r in env.get(f"/api/workflows/{wf['id']}/runs").json()] == ["manual", "automatic"]
+    assert W.origin_of({"trigger": "Run now", "origin": "automatic"}) == "automatic"  # stored origin wins
+
+
+def test_render_node_var_and_clock_refs():
+    ctx = W.RunContext("payload", lambda cid, f: "12:34" if (cid, f) == ("os", "time") else None)
+    ctx.record({"id": "a1", "type": "agent", "data": {"title": "Summary step"}}, "the summary")
+    ctx.record({"id": "b2", "type": "op.if", "data": {}}, "checked", "true")
+    ctx.vars["TARGET"] = "prod"
+    t = ('{{node.a1}} | {{ node."Summary step" }} | {{node."summary STEP".output}} | {{node.b2.exit}} | '
+         '{{node.a1.name}} | {{var.TARGET}} | {{clock.os.time}} | {{trigger}} | {{input}}')
+    assert W.render(t, {"input": "in", "trigger": ctx.trigger}, ctx) == \
+        "the summary | the summary | the summary | true | Summary step | prod | 12:34 | payload | in"
+    # unknown references stay as written
+    unknown = "{{node.zz}} {{node.\"Nope\"}} {{var.NOPE}} {{clock.tokyo.time}} {{whatever}} {{node.a1.bogus}}"
+    assert W.render(unknown, {}, ctx) == unknown
+    assert W.render("{{node.a1}}", {}) == "{{node.a1}}"  # no run context
+
+
+def test_node_and_var_refs_render_in_steps(env, monkeypatch):
+    vid = env.vault["id"]
+    real = W.WorkflowService._run_node
+
+    def run_node(self, wf, node, data, payload, ctx=None):
+        if node["type"] == "agent":  # stands in for SET VARIABLE until that node exists
+            ctx.vars["WHO"] = "team"
+        return real(self, wf, node, data, payload, ctx)
+
+    monkeypatch.setattr(W.WorkflowService, "_run_node", run_node)
+    wf = env.post("/api/workflows", json={"name": "Refs", "nodes": [
+        {"id": "t1", "type": "trigger.manual", "data": {"title": "Start"}},
+        {"id": "a1", "type": "agent", "data": {"echo_id": "e1", "prompt": "Write {{input}}", "title": "Writer"}},
+        {"id": "w1", "type": "vault.write", "data": {
+            "vault_id": vid, "path": "Refs-{{var.WHO}}.md", "mode": "overwrite",
+            "content": "trigger={{node.t1}} start={{node.\"Start\"}} writer={{node.\"Writer\"}} input={{input}} who={{var.WHO}}"}}],
+        "edges": [{"source": "t1", "target": "a1"}, {"source": "a1", "target": "w1"}]}).json()
+    run = env.wf.start(wf["id"], payload="notes", wait=True)
+    assert run["status"] == "done"
+    assert (env.root / "Refs-team.md").read_text() == \
+        "trigger=notes start=notes writer=[e1] Write notes input=[e1] Write notes who=team"
+
+
+@pytest.fixture
+def join_type(monkeypatch):
+    """A fake join node that records every call and outputs its inputs joined by " + "."""
+    monkeypatch.setitem(W.NODE_TYPES, "test.join", W.OPERATOR)
+    monkeypatch.setattr(W, "JOIN_TYPES", {"test.join"})
+    calls = []
+    real = W.WorkflowService._run_node
+
+    def run_node(self, wf, node, data, payload, ctx=None):
+        if node["type"] == "test.join":
+            calls.append(list(ctx.inputs))
+            return " + ".join(ctx.inputs)
+        return real(self, wf, node, data, payload, ctx)
+
+    monkeypatch.setattr(W.WorkflowService, "_run_node", run_node)
+    return calls
+
+
+def test_join_runs_once_after_all_branches_one_skipped(env, join_type):
+    vid = env.vault["id"]
+    nodes = [{"id": "t1", "type": "trigger.manual"},
+             {"id": "a1", "type": "agent", "data": {"echo_id": "A", "prompt": "{{input}}"}},
+             {"id": "b1", "type": "agent", "data": {"echo_id": "B", "prompt": "{{input}}"}},
+             {"id": "b2", "type": "agent", "data": {"echo_id": "B2", "prompt": "{{input}}"}},  # a longer branch
+             {"id": "f1", "type": "filter", "data": {"contains": "never-there"}},  # this branch is skipped
+             {"id": "j", "type": "test.join"},
+             {"id": "w", "type": "vault.write", "data": {"vault_id": vid, "path": "Joined.md", "mode": "overwrite"}}]
+    edges = [{"source": "t1", "target": "a1"}, {"source": "t1", "target": "b1"}, {"source": "b1", "target": "b2"},
+             {"source": "t1", "target": "f1"}, {"source": "a1", "target": "j"}, {"source": "b2", "target": "j"},
+             {"source": "f1", "target": "j"}, {"source": "j", "target": "w"}]
+    wf = env.post("/api/workflows", json={"name": "Join", "nodes": nodes, "edges": edges}).json()
+    run = env.wf.start(wf["id"], payload="go", wait=True)
+    assert run["status"] == "done"
+    assert join_type == [["[A] go", "[B2] [B] go"]]
+    assert [s["node_id"] for s in run["steps"]].count("j") == 1
+    assert (env.root / "Joined.md").read_text() == "[A] go + [B2] [B] go"
+    step = next(s for s in run["steps"] if s["node_id"] == "j")
+    assert step["input"] == "[A] go\n\n[B2] [B] go"
+
+
+def test_join_with_every_branch_skipped_never_runs(env, join_type):
+    nodes = [{"id": "t1", "type": "trigger.manual"}, {"id": "f1", "type": "filter", "data": {"contains": "zzz"}},
+             {"id": "j", "type": "test.join"}]
+    wf = env.post("/api/workflows", json={"name": "Dead", "nodes": nodes,
+                                           "edges": [{"source": "t1", "target": "f1"}, {"source": "f1", "target": "j"}]}).json()
+    run = env.wf.start(wf["id"], payload="go", wait=True)
+    assert run["status"] == "done" and join_type == []
+
+
+def test_non_join_nodes_run_per_arrival(env):
+    vid = env.vault["id"]
+    nodes = [{"id": "t1", "type": "trigger.manual"},
+             {"id": "a1", "type": "agent", "data": {"echo_id": "A", "prompt": "{{input}}"}},
+             {"id": "b1", "type": "agent", "data": {"echo_id": "B", "prompt": "{{input}}"}},
+             {"id": "w", "type": "vault.write", "data": {"vault_id": vid, "path": "Each.md", "mode": "append"}}]
+    edges = [{"source": "t1", "target": "a1"}, {"source": "t1", "target": "b1"},
+             {"source": "a1", "target": "w"}, {"source": "b1", "target": "w"}]
+    wf = env.post("/api/workflows", json={"name": "Each", "nodes": nodes, "edges": edges}).json()
+    run = env.wf.start(wf["id"], payload="go", wait=True)
+    assert [s["node_id"] for s in run["steps"]].count("w") == 2
+
+
+def test_stop_endpoint_stops_a_running_run(env):
+    import threading
+    import time
+    gate, entered = threading.Event(), threading.Event()
+
+    class SlowEchoes(FakeEchoes):
+        def run(self, echo_id, prompt, **kw):
+            entered.set()
+            gate.wait(5)
+            return super().run(echo_id, prompt, **kw)
+
+    env.wf.echoes = SlowEchoes()
+    vid = env.vault["id"]
+    wf = env.post("/api/workflows", json={"name": "Slow", "nodes": [
+        {"id": "t1", "type": "trigger.manual"},
+        {"id": "a1", "type": "agent", "data": {"echo_id": "e1", "prompt": "{{input}}"}},
+        {"id": "w1", "type": "vault.write", "data": {"vault_id": vid, "path": "AfterStop.md"}}],
+        "edges": [{"source": "t1", "target": "a1"}, {"source": "a1", "target": "w1"}]}).json()
+    run = env.post(f"/api/workflows/{wf['id']}/run", json={"input": "slow"}).json()
+    assert entered.wait(5)
+    res = env.post(f"/api/workflows/{wf['id']}/runs/{run['id']}/stop")
+    assert res.status_code == 200 and res.json()["stop_requested"] is True
+    gate.set()  # the running step finishes...
+    for _ in range(200):
+        got = env.get(f"/api/workflows/{wf['id']}/runs").json()[0]
+        if got["status"] != "running":
+            break
+        time.sleep(0.02)
+    assert got["status"] == "stopped"
+    assert [(s["node_id"], s["status"]) for s in got["steps"]] == [("t1", "done"), ("a1", "done")]
+    assert not (env.root / "AfterStop.md").exists()  # ...and nothing else starts
+    assert env.post(f"/api/workflows/{wf['id']}/runs/nope/stop").status_code == 404
+
+
+def test_stop_marks_an_orphaned_running_run(env):
+    import json
+    wf = env.post("/api/workflows", json={"name": "Orphan"}).json()
+    stale = {"id": "r9", "workflow_id": wf["id"], "trigger": "Run now", "started_at": "2026-01-01T00:00:00+00:00",
+             "finished_at": None, "status": "running", "steps": [{"node_id": "t1", "status": "running"}]}
+    (env.wf.root / f"{wf['id']}.runs.json").write_text(json.dumps([stale]))
+    res = env.post(f"/api/workflows/{wf['id']}/runs/r9/stop").json()
+    assert res["status"] == "stopped" and res["finished_at"]
+    assert env.get(f"/api/workflows/{wf['id']}/runs").json()[0]["status"] == "stopped"
+
+
+def test_max_steps_cap_kept(env):
+    import json
+    # a loop: agent -> agent forever; the cap stops it
+    wf = env.post("/api/workflows", json={"name": "Loop", "nodes": [
+        {"id": "t1", "type": "trigger.manual"}, {"id": "a", "type": "agent", "data": {"echo_id": "e", "prompt": "x"}},
+        {"id": "b", "type": "agent", "data": {"echo_id": "e", "prompt": "x"}}],
+        "edges": [{"source": "t1", "target": "a"}, {"source": "a", "target": "b"}, {"source": "b", "target": "a"}]}).json()
+    run = env.wf.start(wf["id"], wait=True)
+    assert run["status"] == "stopped" and len(run["steps"]) == W.MAX_STEPS + 1
+    assert json.loads((env.wf.root / f"{wf['id']}.runs.json").read_text())[0]["id"] == run["id"]

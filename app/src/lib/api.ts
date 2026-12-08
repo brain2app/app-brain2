@@ -222,6 +222,8 @@ export const workflowApi = {
   duplicate: (id: string) => request<Workflow>("POST", `${w(id)}/duplicate`),
   run: (id: string, trigger_id?: string, input = "") => request<WfRun>("POST", `${w(id)}/run`, { trigger_id, input }),
   runs: (id: string) => request<WfRun[]>("GET", `${w(id)}/runs`),
+  /** Stop a run: the running step finishes, nothing else starts; the run ends as "stopped". */
+  stopRun: (id: string, runId: string) => request<WfRun>("POST", `${w(id)}/runs/${encodeURIComponent(runId)}/stop`),
   /** One local day (YYYY-MM-DD): runs that happened and runs planned. */
   monitor: (day: string) => request<WfMonitorDay>("GET", `/api/workflows/monitor?day=${encodeURIComponent(day)}`),
 };

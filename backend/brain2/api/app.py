@@ -946,11 +946,15 @@ def create_app(
 
     @app.post("/api/workflows/{wid}/run", dependencies=[api])
     def run_workflow(wid: str, body: WorkflowRun):
-        return workflows.start(wid, body.trigger_id, body.input)
+        return workflows.start(wid, body.trigger_id, body.input, origin="manual")
 
     @app.get("/api/workflows/{wid}/runs", dependencies=[api])
     def workflow_runs(wid: str):
         return workflows.runs(wid)
+
+    @app.post("/api/workflows/{wid}/runs/{run_id}/stop", dependencies=[api])
+    def stop_workflow_run(wid: str, run_id: str):
+        return workflows.request_stop(wid, run_id)
 
     # ---------------------------------------------------------------- echoes
     @app.get("/api/echoes", dependencies=[api])

@@ -14,6 +14,21 @@ wants. Runs are kept (last 50) in ``<id>.runs.json`` and streamed to the UI as `
 Every finished run also leaves a one-line summary in ``history/<YYYY-MM-DD>.jsonl`` (the local day
 it started), which the monitor reads to show any past day.
 
+Every run records its ``origin`` (``"manual"``: started from the app with POST /run; ``"automatic"``: started
+by the scheduler or an app event) and its ``trigger_node``. Runs and history lines written before origins existed
+are reported with an inferred origin (trigger label "Run now" = manual, anything else = automatic).
+
+While a run goes, a run context (``RunContext``) keeps every finished node's ``{output, exit, name}``, the run
+variables (``vars``, set by SET VARIABLE) and the trigger payload. Templates (``render``) can use ``{{input}}``,
+``{{trigger}}``, ``{{date}}``, ``{{time}}``, ``{{workflow}}``, ``{{node.<id>}}`` / ``{{node."Node name"}}`` (optionally
+``.output`` / ``.exit`` / ``.name``), ``{{var.NAME}}`` and ``{{clock.<id>.time}}`` (``.date``, ``.datetime``);
+anything unknown is left as written.
+
+Join nodes (``JOIN_TYPES``) don't run once per arrival: they wait until every branch that could still reach them
+has arrived or died (skipped, other exit taken, never reached), then run once with the list of inputs
+(``RunContext.inputs``). A run can be stopped (``request_stop``): the running step finishes, nothing else starts and
+the run ends as ``"stopped"``.
+
 Triggers fire only while BRAIN2 runs: a scheduler thread checks schedules and calendar events every
 20 s, and vault/repo triggers react to the app's own change events.
 
@@ -82,6 +97,15 @@ NODE_EXITS: dict[str, list[str]] = {
 }
 
 
+# Node types that wait for every incoming branch and then run once with all the inputs (AGGREGATE TEXT).
+JOIN_TYPES: set[str] = {"op.aggregate"}
+
+
+def is_join(t: str | None) -> bool:
+    """True for node types that join branches: they run once, after every incoming branch arrived or died."""
+    return (t or "") in JOIN_TYPES
+
+
 def exits(t: str | None) -> list[str]:
     """The exits a node of type ``t`` can connect from (default: the single ``"out"`` exit)."""
     return list(NODE_EXITS.get(t or "", [DEFAULT_EXIT]))
@@ -99,7 +123,12 @@ def is_when(t: str | None) -> bool:
 
 MAX_STEPS = 60
 MAX_RUNS = 50
-VAR_RE = re.compile(r"\{\{\s*(\w+)\s*\}\}")
+MANUAL, AUTOMATIC = "manual", "automatic"
+MANUAL_LABEL = "Run now"
+VAR_RE = re.compile(r"\{\{\s*([^{}]+?)\s*\}\}")
+NODE_REF_RE = re.compile(r'node\.(?:"([^"]+)"|([\w-]+))(?:\.(output|exit|name))?')
+VAR_REF_RE = re.compile(r"var\.([\w-]+)")
+CLOCK_REF_RE = re.compile(r"clock\.([\w-]+)\.(time|date|datetime)")
 
 
 class WorkflowError(Exception):
@@ -114,8 +143,63 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
 
-def render(template: str, vars: dict[str, str]) -> str:
-    return VAR_RE.sub(lambda m: vars.get(m.group(1), m.group(0)), template or "")
+def origin_of(run: dict[str, Any]) -> str:
+    """A run's origin; runs stored before origins existed: "Run now" = manual, anything else = automatic."""
+    o = run.get("origin")
+    if o in (MANUAL, AUTOMATIC):
+        return o
+    return MANUAL if run.get("trigger") == MANUAL_LABEL else AUTOMATIC
+
+
+def node_name(node: dict[str, Any]) -> str:
+    return str((node.get("data") or {}).get("title") or "").strip()
+
+
+class RunContext:
+    """What one run knows so far: finished nodes, variables, the trigger payload and the inputs of a join node."""
+
+    def __init__(self, trigger: str = "", clock: Callable[[str, str], str | None] | None = None):
+        self.nodes: dict[str, dict[str, str]] = {}
+        self.vars: dict[str, str] = {}
+        self.trigger = trigger
+        self.inputs: list[str] = []
+        self.clock = clock
+
+    def record(self, node: dict[str, Any], output: str, exit_: str = DEFAULT_EXIT) -> None:
+        self.nodes.pop(node["id"], None)  # re-insert: the latest run of a node is the last entry
+        self.nodes[node["id"]] = {"output": output, "exit": exit_, "name": node_name(node)}
+
+    def node(self, ref: str, by_name: bool = False) -> dict[str, str] | None:
+        if not by_name:
+            return self.nodes.get(ref)
+        hits = [n for n in self.nodes.values() if n["name"] == ref] or \
+               [n for n in self.nodes.values() if n["name"].casefold() == ref.strip().casefold()]
+        return hits[-1] if hits else None
+
+    def resolve(self, expr: str) -> str | None:
+        """The value of one ``{{...}}`` expression, or None when it means nothing here."""
+        m = NODE_REF_RE.fullmatch(expr)
+        if m:
+            n = self.node(m.group(1), by_name=True) if m.group(1) is not None else self.node(m.group(2))
+            return None if n is None else n[m.group(3) or "output"]
+        m = VAR_REF_RE.fullmatch(expr)
+        if m:
+            return self.vars.get(m.group(1))
+        m = CLOCK_REF_RE.fullmatch(expr)
+        if m and self.clock:
+            return self.clock(m.group(1), m.group(2))
+        return None
+
+
+def render(template: str, vars: dict[str, str], ctx: RunContext | None = None) -> str:
+    """Fill ``{{name}}`` from ``vars`` and node / var / clock references from ``ctx``; unknown ones stay as written."""
+    def sub(m: re.Match) -> str:
+        expr = m.group(1)
+        if expr in vars:
+            return str(vars[expr])
+        value = ctx.resolve(expr) if ctx else None
+        return m.group(0) if value is None else str(value)
+    return VAR_RE.sub(sub, template or "")
 
 
 class Stop(Exception):
@@ -139,6 +223,7 @@ class WorkflowService:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._active: set[str] = set()
+        self._stops: dict[str, threading.Event] = {}  # run id -> stop flag, while the run executes
 
     # ------------------------------------------------------------ storage
     def _file(self, wid: str) -> Path:
@@ -254,9 +339,14 @@ class WorkflowService:
 
     def runs(self, wid: str) -> list[dict[str, Any]]:
         try:
-            return json.loads(self._runs_file(wid).read_text(encoding="utf-8"))
+            runs = json.loads(self._runs_file(wid).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return []
+        for r in runs if isinstance(runs, list) else []:
+            if isinstance(r, dict):
+                r["origin"] = origin_of(r)  # runs stored before origins existed
+                r.setdefault("trigger_node", None)
+        return runs if isinstance(runs, list) else []
 
     def _store_run(self, run: dict[str, Any]) -> None:
         with self._runs_lock:
@@ -266,9 +356,11 @@ class WorkflowService:
             self._runs_file(run["workflow_id"]).write_text(json.dumps(runs[:MAX_RUNS], ensure_ascii=False), encoding="utf-8")
         self.publish({"type": "workflow.run", "workflow_id": run["workflow_id"], "run": run})
 
-    def start(self, wid: str, trigger_id: str | None = None, payload: str = "", label: str = "Run now",
-              wait: bool = False) -> dict[str, Any]:
-        """Start a run from ``trigger_id`` (default: the first manual trigger, else every trigger)."""
+    def start(self, wid: str, trigger_id: str | None = None, payload: str = "", label: str = MANUAL_LABEL,
+              wait: bool = False, origin: str | None = None) -> dict[str, Any]:
+        """Start a run from ``trigger_id`` (default: the first manual trigger, else every trigger).
+        ``origin`` is "manual" (the user asked for it) or "automatic" (scheduler, app events); when it's not given,
+        a run labelled "Run now" is manual and anything else automatic."""
         wf = self.get(wid)
         triggers = [n for n in wf["nodes"] if is_when(n["type"])]
         if trigger_id:
@@ -277,8 +369,14 @@ class WorkflowService:
             starts = [n for n in triggers if n["type"] == "trigger.manual"] or triggers
         if not starts:
             raise WorkflowError("Add a trigger to start this workflow")
-        run = {"id": uuid.uuid4().hex[:10], "workflow_id": wid, "trigger": label, "started_at": now_iso(),
-               "finished_at": None, "status": "running", "steps": []}
+        if origin not in (MANUAL, AUTOMATIC):
+            origin = MANUAL if label == MANUAL_LABEL else AUTOMATIC
+        run = {"id": uuid.uuid4().hex[:10], "workflow_id": wid, "trigger": label, "origin": origin,
+               "trigger_node": starts[0]["id"], "started_at": now_iso(), "finished_at": None, "status": "running",
+               "steps": []}
+        flag = threading.Event()
+        with self._runs_lock:
+            self._stops[run["id"]] = flag
         self._store_run(run)
         t = threading.Thread(target=self._execute, args=(wf, starts, payload, run), daemon=True, name=f"workflow-{wid}")
         t.start()
@@ -287,35 +385,121 @@ class WorkflowService:
             return self.runs(wid)[0]
         return run
 
+    def request_stop(self, wid: str, run_id: str) -> dict[str, Any]:
+        """Stop a run: the step that is running finishes, nothing else starts, the run ends as "stopped".
+        A run left "running" by an earlier BRAIN2 session is marked stopped at once."""
+        self.get(wid)  # 404 for an unknown workflow
+        run = next((r for r in self.runs(wid) if r.get("id") == run_id), None)
+        if not run:
+            raise WorkflowNotFound("Run not found")
+        with self._runs_lock:
+            flag = self._stops.get(run_id)
+        if flag is not None:
+            flag.set()
+            run["stop_requested"] = True
+            return run
+        if run.get("status") == "running":  # nothing executes it any more
+            run.update(status="stopped", stop_requested=True, finished_at=now_iso())
+            for st in run.get("steps", []):
+                if st.get("status") == "running":
+                    st.update(status="error", error="Stopped", finished_at=run["finished_at"])
+            self._store_run(run)
+        return run
+
+    def _clock_value(self, clock_id: str, field: str) -> str | None:
+        """``{{clock.<id>.<field>}}``: "os" (or "local") is the computer's clock; user clocks come later."""
+        if clock_id not in ("os", "local"):
+            return None
+        now = self.clock()
+        return {"time": now.strftime("%H:%M"), "date": now.strftime("%Y-%m-%d"),
+                "datetime": now.strftime("%Y-%m-%d %H:%M")}.get(field)
+
     def _execute(self, wf: dict[str, Any], starts: list[dict], payload: str, run: dict[str, Any]) -> None:
+        try:
+            self._execute_graph(wf, starts, payload, run)
+        finally:
+            with self._runs_lock:
+                self._stops.pop(run["id"], None)
+
+    def _execute_graph(self, wf: dict[str, Any], starts: list[dict], payload: str, run: dict[str, Any]) -> None:
         nodes = {n["id"]: n for n in wf["nodes"]}
         # (source, exit) -> targets, in edge order; an edge without an exit leaves from "out".
         out_edges: dict[tuple[str, str], list[str]] = {}
+        succ: dict[str, set[str]] = {}
         for e in wf["edges"]:
             out_edges.setdefault((e["source"], e.get("source_handle") or DEFAULT_EXIT), []).append(e["target"])
+            succ.setdefault(e["source"], set()).add(e["target"])
+        reach_cache: dict[str, set[str]] = {}
+
+        def reach(src: str) -> set[str]:
+            """Every node reachable from ``src`` along any exit (not counting ``src`` unless on a cycle)."""
+            if src not in reach_cache:
+                seen: set[str] = set()
+                stack = list(succ.get(src, ()))
+                while stack:
+                    n = stack.pop()
+                    if n not in seen:
+                        seen.add(n)
+                        stack.extend(succ.get(n, ()))
+                reach_cache[src] = seen
+            return reach_cache[src]
+
+        with self._runs_lock:
+            flag = self._stops.get(run["id"]) or threading.Event()
+        ctx = RunContext(payload, self._clock_value)
         queue: deque[tuple[str, str]] = deque()
+        joins: dict[str, list[str]] = {}  # join node -> inputs that arrived, waiting for the other branches
         for s in starts:
             run["steps"].append(self._step(s, "", payload, "done"))
+            ctx.record(s, payload)
             for t in out_edges.get((s["id"], DEFAULT_EXIT), []):
                 queue.append((t, payload))
         self._store_run(run)
+
+        def ready_join() -> str | None:
+            """A waiting join node that nothing still queued or waiting can reach any more."""
+            for j in joins:
+                if any(j == q or j in reach(q) for q, _ in queue):
+                    continue
+                if any(j in reach(o) for o in joins if o != j):
+                    continue
+                return j
+            return None
+
         steps = 0
         failed = False
-        while queue and steps < MAX_STEPS:
-            node_id, data = queue.popleft()
+        stopped = False
+        while steps < MAX_STEPS:
+            if flag.is_set():
+                stopped = True
+                break
+            j = ready_join()
+            if j is not None:
+                inputs = joins.pop(j)
+                node_id, data = j, "\n\n".join(inputs)
+            elif queue:
+                node_id, data = queue.popleft()
+                inputs = [data]
+                if is_join((nodes.get(node_id) or {}).get("type")):
+                    joins.setdefault(node_id, []).append(data)
+                    continue
+            else:
+                break
             node = nodes.get(node_id)
             if not node:
                 continue
             steps += 1
+            ctx.inputs = inputs
             step = self._step(node, data, "", "running")
             run["steps"].append(step)
             self._store_run(run)
             try:
-                result = self._run_node(wf, node, data, payload)
+                result = self._run_node(wf, node, data, payload, ctx)
                 output, exit_ = result if isinstance(result, tuple) else (result, DEFAULT_EXIT)
                 step.update(status="done", output=output, finished_at=now_iso())
                 if exit_ != DEFAULT_EXIT or len(exits(node["type"])) > 1:
                     step["exit"] = exit_
+                ctx.record(node, output, exit_)
                 for t in out_edges.get((node_id, exit_), []):
                     queue.append((t, output))
             except Stop as e:
@@ -325,7 +509,11 @@ class WorkflowService:
                 failed = True
                 break
             self._store_run(run)
-        run["status"] = "error" if failed else ("stopped" if queue else "done")
+        if not failed and not stopped and flag.is_set():
+            stopped = True  # asked to stop while the last step ran
+        if stopped:
+            run["stop_requested"] = True
+        run["status"] = "error" if failed else ("stopped" if stopped or queue or joins else "done")
         run["finished_at"] = now_iso()
         self._store_run(run)
         self._record_history(wf, run)
@@ -341,7 +529,7 @@ class WorkflowService:
     def _summary(self, wf_name: str, run: dict[str, Any]) -> dict[str, Any]:
         err = next((st.get("error") for st in run.get("steps", []) if st.get("error")), None)
         return {"id": run["id"], "workflow_id": run["workflow_id"], "workflow": wf_name, "trigger": run.get("trigger"),
-                "status": run["status"], "started_at": run["started_at"], "finished_at": run.get("finished_at"),
+                "origin": origin_of(run), "trigger_node": run.get("trigger_node"), "status": run["status"], "started_at": run["started_at"], "finished_at": run.get("finished_at"),
                 "steps": max(0, len(run.get("steps", [])) - 1), "error": err}
 
     def _record_history(self, wf: dict[str, Any], run: dict[str, Any]) -> None:
@@ -369,6 +557,8 @@ class WorkflowService:
             for ln in self._history_file(day).read_text(encoding="utf-8").splitlines():
                 try:
                     r = json.loads(ln)
+                    r["origin"] = origin_of(r)  # lines written before origins existed
+                    r.setdefault("trigger_node", None)
                     runs[r["id"]] = r
                 except (ValueError, KeyError):
                     continue
@@ -463,10 +653,13 @@ class WorkflowService:
             return str(self.repos.path(ref["id"]))
         return None
 
-    def _run_node(self, wf: dict, node: dict, data: str, payload: str) -> str | tuple[str, str]:
-        """Runs one step: returns its output (leaves from the "out" exit) or ``(output, exit)``."""
+    def _run_node(self, wf: dict, node: dict, data: str, payload: str,
+                  ctx: RunContext | None = None) -> str | tuple[str, str]:
+        """Runs one step: returns its output (leaves from the "out" exit) or ``(output, exit)``.
+        ``ctx`` is the run so far: earlier node outputs, variables and, for a join node, every input."""
         d = node.get("data") or {}
         vars = self._vars(wf, data, payload)
+        ctx = ctx or RunContext(payload, self._clock_value)
         kind = node["type"]
         if kind == "filter":
             needle = (d.get("contains") or "").strip()
@@ -478,7 +671,7 @@ class WorkflowService:
             if not self.echoes or not d.get("echo_id"):
                 raise WorkflowError("Pick the echo (agent) for this step")
             template = d.get("prompt") or "{{input}}"
-            prompt = render(template, vars)
+            prompt = render(template, vars, ctx)
             if "{{input}}" not in template.replace(" ", "") and data.strip():
                 prompt += f"\n\n---\nInput from the previous step:\n\n{data}"
             folder = self._folder(d.get("folder"))
@@ -492,10 +685,10 @@ class WorkflowService:
         if kind == "vault.write":
             if not self.vaults or not d.get("vault_id"):
                 raise WorkflowError("Pick the vault to write to")
-            path = render(d.get("path") or "Workflow output {{date}}.md", vars).strip().lstrip("/")
+            path = render(d.get("path") or "Workflow output {{date}}.md", vars, ctx).strip().lstrip("/")
             if not path.endswith(".md") and "." not in Path(path).name:
                 path += ".md"
-            text = render(d.get("content") or "{{input}}", vars)
+            text = render(d.get("content") or "{{input}}", vars, ctx)
             mode = d.get("mode") or "append"
             if mode == "append":
                 try:
@@ -505,11 +698,11 @@ class WorkflowService:
                 text = (old.rstrip("\n") + "\n\n" + text) if old.strip() else text
             self._own_writes[(d["vault_id"], path)] = time.time()
             self.vaults.write_file(d["vault_id"], path, text)
-            return text if mode != "append" else render(d.get("content") or "{{input}}", vars)
+            return text if mode != "append" else render(d.get("content") or "{{input}}", vars, ctx)
         if kind == "repo.command":
             if not self.repos or not d.get("repo_id") or not (d.get("command") or "").strip():
                 raise WorkflowError("Pick the repo and the command to run")
-            res = self.repos.run_in_repo(d["repo_id"], render(d["command"], vars))
+            res = self.repos.run_in_repo(d["repo_id"], render(d["command"], vars, ctx))
             if res.get("code"):
                 raise WorkflowError(res.get("error") or f"The command stopped with exit code {res['code']}")
             return res.get("output") or ""
@@ -547,7 +740,7 @@ class WorkflowService:
             return
         self._fired[k] = time.time()
         try:
-            self.start(wf["id"], node["id"], payload, label)
+            self.start(wf["id"], node["id"], payload, label, origin=AUTOMATIC)
         except WorkflowError:
             pass
 
@@ -607,7 +800,7 @@ class WorkflowService:
 
     def _start_safe(self, wf: dict, n: dict, payload: str, label: str) -> None:
         try:
-            self.start(wf["id"], n["id"], payload, label)
+            self.start(wf["id"], n["id"], payload, label, origin=AUTOMATIC)
         except WorkflowError:
             pass
 
