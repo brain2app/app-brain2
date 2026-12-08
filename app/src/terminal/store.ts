@@ -61,6 +61,9 @@ interface TerminalState {
   terminals: TerminalInfo[];
   /** The focused terminal (in whichever column). */
   activeId: string | null;
+  /** The terminal the user last asked to see (activate): it may take the keyboard focus. A terminal that only
+   * appears because an agent or a workflow step opened it never does. */
+  wantFocus: string | null;
   /** Side-by-side columns: terminal id -> column index (missing = 0). */
   cols: Record<string, number>;
   /** The terminal shown in each column. */
@@ -119,6 +122,7 @@ function layout(terminals: TerminalInfo[], cols: Record<string, number>, shown: 
 export const useTerminals = create<TerminalState>((set, get) => ({
   terminals: [],
   activeId: null,
+  wantFocus: null,
   cols: storedCols(),
   shown: {},
   open: stored(OPEN_KEY, "0") === "1",
@@ -157,7 +161,7 @@ export const useTerminals = create<TerminalState>((set, get) => ({
     set({ maximized });
   },
   activate(id) {
-    set({ activeId: id, open: true, shown: { ...get().shown, [colOf(get().cols, id)]: id } });
+    set({ activeId: id, wantFocus: id, open: true, shown: { ...get().shown, [colOf(get().cols, id)]: id } });
     store(OPEN_KEY, "1");
   },
   async create(opts = {}) {
@@ -225,7 +229,7 @@ export const useTerminals = create<TerminalState>((set, get) => ({
       cols = Object.fromEntries(terminals.map((t) => [t.id, colOf(cols, t.id) + 1]));
       cols[id] = 0;
     } else cols[id] = col;
-    set({ activeId: id, ...layout(terminals, cols, get().shown, id) });
+    set({ activeId: id, wantFocus: id, ...layout(terminals, cols, get().shown, id) });
   },
   place(id, targetId, after) {
     if (id === targetId) return;
@@ -236,7 +240,7 @@ export const useTerminals = create<TerminalState>((set, get) => ({
     rest.splice(after ? at + 1 : at, 0, moving);
     const terminals = sortByOrder(rest, rest.map((t) => t.id));
     const cols = { ...get().cols, [id]: colOf(get().cols, targetId) };
-    set({ terminals, activeId: id, ...layout(terminals, cols, get().shown, id) });
+    set({ terminals, activeId: id, wantFocus: id, ...layout(terminals, cols, get().shown, id) });
   },
   async duplicate(id) {
     const src = get().terminals.find((t) => t.id === id);

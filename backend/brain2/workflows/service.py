@@ -93,6 +93,10 @@ Update a doc (``doc.update``, rules in ``updatedoc.py``) changes a note in place
 frontmatter), replace all, replace a heading's section or insert below a heading; a missing note is created or stops
 the run (``create_if_missing``). Its output is the path updated (``{{node.<id>.path}}``).
 
+Ask an echo (``agent``, rules in ``askecho.py``) sends a prompt to an API or terminal echo with the run's variables
+and the workflow context, waits at most ``timeout_min`` (default 60) and passes on its full output or its last
+message. A non-zero exit fails the step with the end of the output; runs asking the same terminal echo are queued.
+
 Stored type strings never change, so older workflow files keep loading. ``RESERVED_TYPES`` lists the ids
 that later node kinds will use; they are rejected until their node is implemented.
 """
@@ -113,6 +117,7 @@ from typing import Any, Callable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import aggregate as agglib
+from . import askecho as asklib
 from . import always as alwayslib
 from . import calevent as calevlib
 from . import cases as caselib
@@ -496,6 +501,13 @@ class WorkflowService:
                     agglib.normalize(n["data"])
                 except agglib.AggregateError as e:
                     raise WorkflowError(f"{node_name(n) or 'AGGREGATE TEXT'}: {e}") from None
+            elif n["type"] == "agent":
+                if not isinstance(n.get("data"), dict):
+                    n["data"] = {}
+                try:
+                    asklib.check(n["data"])
+                except asklib.AskEchoError as e:
+                    raise WorkflowError(f"{node_name(n) or 'Ask an echo'}: {e}") from None
             elif n["type"] == "vault.write":
                 if not isinstance(n.get("data"), dict):
                     n["data"] = {}
@@ -1042,22 +1054,7 @@ class WorkflowService:
         if kind == "op.set_var":
             return self._set_var(wf, node, vars, ctx)
         if kind == "agent":
-            if not self.echoes or not d.get("echo_id"):
-                raise WorkflowError("Pick the echo (agent) for this step")
-            template = d.get("prompt") or "{{input}}"
-            prompt = render(template, vars, ctx)
-            if "{{input}}" not in template.replace(" ", "") and data.strip():
-                prompt += f"\n\n---\nInput from the previous step:\n\n{data}"
-            folder = self._folder(d.get("folder"))
-            extra = (f"You are running as a step of the BRAIN2 workflow “{wf['name']}”."
-                     + (f" Work in this folder: {folder}" if folder else "")
-                     + " Answer with the result only: it is passed to the next step.")
-            env = self._step_env(ctx)
-            more = {"env": env} if env else {}  # only when there are variables: echo services without env still work
-            res = self.echoes.run(d["echo_id"], prompt, cwd=folder, extra=extra, wait=True, timeout=3600, **more)
-            if res.get("code") not in (None, 0):
-                raise WorkflowError(f"The agent stopped with exit code {res['code']}")
-            return res.get("output") or ""
+            return self._ask_step(wf, node, data, vars, ctx)
         if kind == "vault.write":
             return self._write_step(wf, node, vars, ctx)
         if kind == "doc.update":
@@ -1072,6 +1069,58 @@ class WorkflowService:
                 raise WorkflowError(res.get("error") or f"The command stopped with exit code {res['code']}")
             return res.get("output") or ""
         raise WorkflowError(f"{kind} can't run as a step")
+
+    def _echo_info(self, echo_id: str, label: str) -> dict[str, Any] | None:
+        """The echo a step asks (name, kind), or None when the echo service can't tell (test doubles)."""
+        get = getattr(self.echoes, "get", None)
+        if get is None:
+            return None
+        try:
+            return get(echo_id)
+        except Exception as e:  # noqa: BLE001 - EchoNotFound (404) and unreadable echo folders
+            if getattr(e, "status", None) == 404:
+                raise WorkflowError(f"{label}: The echo picked for this step doesn't exist any more") from None
+            raise WorkflowError(f"{label}: {e}") from None
+
+    def _ask_step(self, wf: dict, node: dict, data: str, vars: dict[str, str],
+                  ctx: RunContext) -> tuple[str, str, dict[str, str]]:
+        """Ask an echo (askecho.py): renders the prompt, gives the echo the run's variables and the workflow
+        context, waits (at most the node's timeout, a busy terminal echo's queue included) and passes its answer
+        on. A non-zero exit code fails the step with the end of the echo's output."""
+        label = node_name(node) or "Ask an echo"
+        try:
+            d = asklib.normalize(dict(node.get("data") or {}))
+        except asklib.AskEchoError as e:
+            raise WorkflowError(f"{label}: {e}") from None
+        if not self.echoes or not d["echo_id"]:
+            raise WorkflowError(f"{label}: Pick the echo for this step")
+        info = self._echo_info(d["echo_id"], label)
+        name = (info or {}).get("name") or "The echo"
+        template = d["prompt"]
+        prompt = render(template, vars, ctx)
+        if "{{input}}" not in template.replace(" ", "") and data.strip():
+            prompt += f"\n\n---\nInput from the previous step:\n\n{data}"
+        if not prompt.strip():
+            raise WorkflowError(f"{label}: The prompt is empty (and so is the input)")
+        folder = self._folder(d["folder"])
+        extra = asklib.context_text(wf["name"], label, folder=folder)
+        env = self._step_env(ctx)
+        more: dict[str, Any] = {"env": env} if env else {}  # only when needed: echo services without them still work
+        if d["output"] == "last":
+            more["last"] = True
+        timeout = d["timeout_min"] * asklib.SECONDS_PER_MINUTE
+        try:
+            res = self.echoes.run(d["echo_id"], prompt, cwd=folder, extra=extra, wait=True, timeout=timeout, **more)
+        except Exception as e:  # noqa: BLE001 - echo errors (timeouts, API refusals, missing CLI) end the step
+            raise WorkflowError(f"{label}: {e}") from None
+        output = res.get("output") or ""
+        if res.get("code") not in (None, 0):
+            raise WorkflowError(asklib.exit_error(label, name, res["code"], output))
+        kind = res.get("kind") or (info or {}).get("kind") or ""
+        out: dict[str, str] = {"echo_id": d["echo_id"], "echo": name if info else "", "echo_kind": kind}
+        if res.get("terminal_id"):
+            out["terminal_id"] = str(res["terminal_id"])
+        return output, DEFAULT_EXIT, {k: v for k, v in out.items() if v}
 
     def _write_step(self, wf: dict, node: dict, vars: dict[str, str],
                     ctx: RunContext) -> str | tuple[str, str, dict[str, str]]:

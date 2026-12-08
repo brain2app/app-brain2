@@ -22,7 +22,6 @@ import "@xyflow/react/dist/style.css";
 import { Fragment, createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useCalendars } from "../calendars/store";
 import { Icon } from "../components/Icon";
-import { MarkdownBlock } from "../components/MarkdownBlock";
 import { Spinner } from "../components/Spinner";
 import { useEchoes } from "../echoes/store";
 import { workflowApi } from "../lib/api";
@@ -34,6 +33,8 @@ import { type FlowNode, fromFlow, fromFlowEdge, newFlowEdge, toFlow, toFlowEdge 
 import { WorkflowMonitor } from "./Monitor";
 import { AggregateEditor } from "./AggregateEditor";
 import { AlwaysEditor } from "./AlwaysEditor";
+import { AskEchoEditor } from "./AskEchoEditor";
+import { askEchoStepLabel } from "./askecho";
 import { SetVarEditor } from "./SetVarEditor";
 import { setVarStepLabel } from "./setvar";
 import { UpdateDocEditor } from "./UpdateDocEditor";
@@ -664,7 +665,6 @@ function Inspector({ node, step, onChange, onRemove, onRun, workflowId, enabled,
   const d = node.data.config as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
   const vaults = useApp((s) => s.vaults);
   const repos = useRepos((s) => s.repos);
-  const echoes = useEchoes((s) => s.echoes);
   const set = (k: string) => (e: { target: { value: string } }) => onChange({ [k]: e.target.value });
   const vaultSelect = (k: string) => (
     <select className="select" value={d[k] ?? ""} onChange={set(k)}>
@@ -678,7 +678,6 @@ function Inspector({ node, step, onChange, onRemove, onRun, workflowId, enabled,
       {repos.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
     </select>
   );
-  const folder = d.folder as { kind?: string; id?: string } | undefined;
   return (
     <div className="wf-inspector">
       <div className="wf-insp-head">
@@ -726,37 +725,7 @@ function Inspector({ node, step, onChange, onRemove, onRun, workflowId, enabled,
       )}
       {node.data.wtype === "trigger.repo" && <RepoWatchEditor nodeId={node.id} workflowId={workflowId} enabled={enabled} data={d} onChange={onChange} />}
       {node.data.wtype === "trigger.calendar" && <CalendarEventEditor key={node.id} nodeId={node.id} data={d} onChange={onChange} />}
-      {node.data.wtype === "agent" && (
-        <>
-          <Field label="Echo">
-            <select className="select" value={d.echo_id ?? ""} onChange={set("echo_id")}>
-              <option value="">Choose an echo…</option>
-              {echoes.map((e) => <option key={e.id} value={e.id}>{e.name} · {e.kind === "api" ? "API" : "Terminal"}</option>)}
-            </select>
-          </Field>
-          {!echoes.length && (
-            <button className="btn btn-small" onClick={() => useApp.getState().navigate({ module: "echoes" })}>
-              <Icon name="add" size={16} /> Create an echo first
-            </button>
-          )}
-          <Field label="Works in" hint="Terminal agents start in this folder and have full access to it">
-            <select className="select" value={folder?.id ? `${folder.kind}:${folder.id}` : ""}
-              onChange={(e) => {
-                const [k, id] = e.target.value.split(":");
-                onChange({ folder: id ? { kind: k, id } : null });
-              }}>
-              <option value="">No specific folder</option>
-              <optgroup label="Vaults">{vaults.map((v) => <option key={v.id} value={`vault:${v.id}`}>{v.name}</option>)}</optgroup>
-              <optgroup label="Repos">{repos.map((r) => <option key={r.id} value={`repo:${r.id}`}>{r.name}</option>)}</optgroup>
-            </select>
-          </Field>
-          <div className="wf-field">
-            <span className="field-label">Prompt for this node</span>
-            <MarkdownBlock docKey={`${node.id}:prompt`} value={d.prompt ?? ""} onChange={(t) => onChange({ prompt: t })} placeholder="What should the echo do here?" />
-            <span className="muted tiny">{VARS_HINT}</span>
-          </div>
-        </>
-      )}
+      {node.data.wtype === "agent" && <AskEchoEditor nodeId={node.id} data={d} onChange={onChange} nodes={nodes} edges={edges} step={step} />}
       {node.data.wtype === "vault.write" && <WriteDocEditor nodeId={node.id} data={d} onChange={onChange} nodes={nodes} edges={edges} step={step} />}
       {node.data.wtype === "doc.update" && <UpdateDocEditor nodeId={node.id} data={d} onChange={onChange} nodes={nodes} edges={edges} step={step} />}
       {node.data.wtype === "repo.command" && (
@@ -801,6 +770,7 @@ function Inspector({ node, step, onChange, onRemove, onRun, workflowId, enabled,
             {step.case ? ` · case “${step.case}”` : null}
             {node.data.wtype === "op.set_var" && setVarStepLabel(step as unknown as Record<string, unknown>) ? ` · ${setVarStepLabel(step as unknown as Record<string, unknown>)}` : null}
             {node.data.wtype === "vault.write" && writeDocStepLabel(step as unknown as Record<string, unknown>) ? ` · ${writeDocStepLabel(step as unknown as Record<string, unknown>)}` : null}
+            {node.data.wtype === "agent" && askEchoStepLabel(step as unknown as Record<string, unknown>) ? ` · ${askEchoStepLabel(step as unknown as Record<string, unknown>)}` : null}
             {node.data.wtype === "doc.update" && updateDocStepLabel(step as unknown as Record<string, unknown>) ? ` · ${updateDocStepLabel(step as unknown as Record<string, unknown>)}` : null}
           </span>
           {step.error && <pre className="danger-text small">{step.error}</pre>}

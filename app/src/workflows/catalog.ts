@@ -4,6 +4,7 @@
 import type { NodeCategory, WfNode, WfNodeType } from "../lib/workflowTypes";
 import { AGGREGATE_DEFAULTS, aggregateSummary } from "./aggregate";
 import { alwaysSummary } from "./always";
+import { ASKECHO_DEFAULTS, askEchoSummary } from "./askecho";
 import { CALENDAR_DEFAULTS, calendarSummary } from "./calevent";
 import { CASE_DEFAULTS, caseSummary } from "./cases";
 import { IF_DEFAULTS, ifSummary } from "./conditions";
@@ -72,7 +73,7 @@ export const CATALOG: NodeKind[] = [
   // DO
   { type: "vault.write", label: "Write a doc", icon: "edit_note", group: "do", order: slot("do", "Write a doc"), hint: "Write a new note in a vault", defaults: { ...WRITEDOC_DEFAULTS } },
   { type: "doc.update", label: "Update a doc", icon: "edit_square", group: "do", order: slot("do", "Update a doc"), hint: "Change a note: append, prepend, replace a section", defaults: { ...UPDATEDOC_DEFAULTS } },
-  { type: "agent", label: "Ask an echo", icon: "graphic_eq", group: "do", order: slot("do", "Ask an echo"), hint: "An echo does a task with your prompt", defaults: { prompt: "{{input}}" } },
+  { type: "agent", label: "Ask an echo", icon: "graphic_eq", group: "do", order: slot("do", "Ask an echo"), hint: "An echo does a task with your prompt", defaults: { ...ASKECHO_DEFAULTS } },
   { type: "repo.command", label: "Run in terminal", icon: "terminal", group: "do", order: slot("do", "Run in terminal"), hint: "A command in a repo's terminal", defaults: { command: "git status" } },
 ];
 
@@ -160,10 +161,9 @@ export function summary(n: WfNode, names: Names): string {
     case "trigger.calendar":
       return calendarSummary(n.data as Record<string, unknown>, d.calendar_id ? names.calendar(d.calendar_id as string) : undefined);
     case "agent": {
-      const echo = names.echo(d.echo_id as string);
       const f = d.folder as { kind?: string; id?: string } | undefined;
       const where = f?.id ? (f.kind === "vault" ? names.vault(f.id) : names.repo(f.id)) : null;
-      return echo ? `${echo}${where ? ` · in ${where}` : ""}` : "Pick an echo";
+      return askEchoSummary(n.data as Record<string, unknown>, names.echo(d.echo_id as string), where);
     }
     case "vault.write":
       return writeDocSummary(n.data as Record<string, unknown>, d.vault_id ? names.vault(d.vault_id as string) : undefined);
