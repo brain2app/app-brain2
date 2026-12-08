@@ -21,6 +21,8 @@ export interface WfEdge {
   id: string;
   source: string;
   target: string;
+  /** The exit of the source node the edge leaves from (default "out"; edges saved before exits existed have none). */
+  source_handle?: string;
 }
 
 export interface WfStep {
@@ -30,6 +32,8 @@ export interface WfStep {
   input: string;
   output: string;
   error?: string;
+  /** The exit the step left from, for nodes with several exits. */
+  exit?: string;
   started_at: string;
   finished_at: string | null;
 }

@@ -3,10 +3,13 @@
 A workflow is a JSON file in ``<home>/internal-workflows/<id>.json``::
 
     {"id", "name", "enabled", "nodes": [{"id", "type", "x", "y", "data": {...}}],
-     "edges": [{"id", "source", "target"}]}
+     "edges": [{"id", "source", "target", "source_handle"}]}
 
 Triggers start a run; every other node receives the previous node's output as ``{{input}}`` and
-passes its own output on along its outgoing edges. A workflow can have as many triggers as the user
+passes its own output on along its outgoing edges. A node has one or more named exits (``NODE_EXITS``,
+default ``["out"]``; IF/CASE have ``true``/``false``) and each exit can connect to any number of nodes.
+An edge leaves from one exit (``source_handle``; edges saved before exits existed mean ``"out"``). A step
+returns its output, or ``(output, exit)``; only the edges of that exit are followed. A workflow can have as many triggers as the user
 wants. Runs are kept (last 50) in ``<id>.runs.json`` and streamed to the UI as ``workflow.run``.
 Every finished run also leaves a one-line summary in ``history/<YYYY-MM-DD>.jsonl`` (the local day
 it started), which the monitor reads to show any past day.
@@ -68,6 +71,20 @@ RESERVED_TYPES: dict[str, str] = {
     "do.beep": DO,
     "do.open_file": DO,
 }
+
+
+DEFAULT_EXIT = "out"
+
+# The named exits of node types that have more than the default one (order = top to bottom on the canvas).
+NODE_EXITS: dict[str, list[str]] = {
+    "op.if": ["true", "false"],
+    "op.case": ["true", "false"],
+}
+
+
+def exits(t: str | None) -> list[str]:
+    """The exits a node of type ``t`` can connect from (default: the single ``"out"`` exit)."""
+    return list(NODE_EXITS.get(t or "", [DEFAULT_EXIT]))
 
 
 def category(t: str | None) -> str | None:
@@ -173,13 +190,24 @@ class WorkflowService:
                 raise WorkflowError("Every step needs a unique id")
             ids.add(n["id"])
             n.setdefault("data", {})
+        types = {n["id"]: n["type"] for n in nodes}
         edges = []
+        seen: set[tuple[str, str, str]] = set()
         for e in wf.get("edges") or []:
             if e.get("source") in ids and e.get("target") in ids and e["source"] != e["target"]:
-                target = next(n for n in nodes if n["id"] == e["target"])
-                if is_when(target["type"]):
+                if is_when(types[e["target"]]):
                     raise WorkflowError("Nothing can connect into a WHEN node: WHEN nodes start the workflow")
-                edges.append({"id": e.get("id") or uuid.uuid4().hex[:8], "source": e["source"], "target": e["target"]})
+                handle = e.get("source_handle") or DEFAULT_EXIT  # edges from before exits existed
+                if not isinstance(handle, str) or handle not in exits(types[e["source"]]):
+                    raise WorkflowError(f"A {types[e['source']]} node has no exit called “{handle}”")
+                key = (e["source"], handle, e["target"])
+                if key in seen:
+                    continue  # the same exit connected twice to the same node
+                seen.add(key)
+                edge = {"id": e.get("id") or uuid.uuid4().hex[:8], "source": e["source"], "target": e["target"]}
+                if e.get("source_handle"):
+                    edge["source_handle"] = handle  # older edges stay as they were stored (= "out")
+                edges.append(edge)
         wf["nodes"], wf["edges"] = nodes, edges
         wf["enabled"] = bool(wf.get("enabled", False))
 
@@ -261,13 +289,14 @@ class WorkflowService:
 
     def _execute(self, wf: dict[str, Any], starts: list[dict], payload: str, run: dict[str, Any]) -> None:
         nodes = {n["id"]: n for n in wf["nodes"]}
-        out_edges: dict[str, list[str]] = {}
+        # (source, exit) -> targets, in edge order; an edge without an exit leaves from "out".
+        out_edges: dict[tuple[str, str], list[str]] = {}
         for e in wf["edges"]:
-            out_edges.setdefault(e["source"], []).append(e["target"])
+            out_edges.setdefault((e["source"], e.get("source_handle") or DEFAULT_EXIT), []).append(e["target"])
         queue: deque[tuple[str, str]] = deque()
         for s in starts:
             run["steps"].append(self._step(s, "", payload, "done"))
-            for t in out_edges.get(s["id"], []):
+            for t in out_edges.get((s["id"], DEFAULT_EXIT), []):
                 queue.append((t, payload))
         self._store_run(run)
         steps = 0
@@ -282,9 +311,12 @@ class WorkflowService:
             run["steps"].append(step)
             self._store_run(run)
             try:
-                output = self._run_node(wf, node, data, payload)
+                result = self._run_node(wf, node, data, payload)
+                output, exit_ = result if isinstance(result, tuple) else (result, DEFAULT_EXIT)
                 step.update(status="done", output=output, finished_at=now_iso())
-                for t in out_edges.get(node_id, []):
+                if exit_ != DEFAULT_EXIT or len(exits(node["type"])) > 1:
+                    step["exit"] = exit_
+                for t in out_edges.get((node_id, exit_), []):
                     queue.append((t, output))
             except Stop as e:
                 step.update(status="skipped", output=str(e), finished_at=now_iso())
@@ -431,7 +463,8 @@ class WorkflowService:
             return str(self.repos.path(ref["id"]))
         return None
 
-    def _run_node(self, wf: dict, node: dict, data: str, payload: str) -> str:
+    def _run_node(self, wf: dict, node: dict, data: str, payload: str) -> str | tuple[str, str]:
+        """Runs one step: returns its output (leaves from the "out" exit) or ``(output, exit)``."""
         d = node.get("data") or {}
         vars = self._vars(wf, data, payload)
         kind = node["type"]

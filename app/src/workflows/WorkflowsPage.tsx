@@ -7,7 +7,6 @@ import {
   type Edge,
   Handle,
   MiniMap,
-  type Node,
   type NodeProps,
   Position,
   ReactFlow,
@@ -20,17 +19,18 @@ import {
   useReactFlow,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useCalendars } from "../calendars/store";
 import { Icon } from "../components/Icon";
 import { MarkdownBlock } from "../components/MarkdownBlock";
 import { Spinner } from "../components/Spinner";
 import { useEchoes } from "../echoes/store";
 import { workflowApi } from "../lib/api";
-import type { WfNode, WfNodeType, WfRun, WfStep, Workflow } from "../lib/workflowTypes";
+import type { WfNodeType, WfRun, WfStep, Workflow } from "../lib/workflowTypes";
 import { useRepos } from "../repos/store";
 import { type MenuItem, confirmDialog, promptDialog, reportError, useApp } from "../store";
-import { CATEGORIES, type Names, type PaletteItem, isWhen, kindOf, nodeTitle, paletteSections, summary } from "./catalog";
+import { CATEGORIES, type Names, type PaletteItem, exitLabel, exitsOf, isWhen, kindOf, nodeTitle, paletteSections, summary } from "./catalog";
+import { type FlowNode, fromFlow, fromFlowEdge, newFlowEdge, toFlow, toFlowEdge } from "./flow";
 import { WorkflowMonitor } from "./Monitor";
 import { useWorkflows } from "./store";
 
@@ -239,10 +239,6 @@ export function WorkflowPage({ workflowId }: { workflowId: string }) {
   );
 }
 
-type FlowNode = Node<{ wtype: WfNodeType; config: Record<string, unknown> }, "wf">;
-
-const toFlow = (n: WfNode): FlowNode => ({ id: n.id, type: "wf", position: { x: n.x, y: n.y }, data: { wtype: n.type, config: n.data ?? {} } });
-const fromFlow = (n: FlowNode): WfNode => ({ id: n.id, type: n.data.wtype, x: Math.round(n.position.x), y: Math.round(n.position.y), data: n.data.config });
 const toGrid = (p: { x: number; y: number }) => ({ x: Math.round(p.x / GRID) * GRID, y: Math.round(p.y / GRID) * GRID });
 const newId = () => Math.random().toString(36).slice(2, 10);
 
@@ -255,8 +251,10 @@ function WfNodeView({ id, data, selected }: NodeProps<FlowNode>) {
   const trigger = isWhen(data.wtype);
   const category = CATEGORIES.find((c) => c.id === kind.group)?.nodeLabel ?? "";
   const text = summary({ id, type: data.wtype, x: 0, y: 0, data: data.config }, names);
+  const exits = exitsOf(data.wtype);
+  const multi = exits.length > 1;
   return (
-    <div className={`wf-node${trigger ? " is-trigger" : ""}${selected ? " selected" : ""}${step ? ` st-${step.status}` : ""}`}>
+    <div className={`wf-node${trigger ? " is-trigger" : ""}${multi ? " has-exits" : ""}${selected ? " selected" : ""}${step ? ` st-${step.status}` : ""}`}>
       {!trigger && <Handle type="target" position={Position.Left} />}
       <div className="wf-node-icon">
         <Icon name={kind.icon} size={20} />
@@ -274,7 +272,26 @@ function WfNodeView({ id, data, selected }: NodeProps<FlowNode>) {
           <Icon name={step.status === "done" ? "check_circle" : step.status === "error" ? "error" : step.status === "skipped" ? "block" : "progress_activity"} size={16} />
         </span>
       )}
-      <Handle type="source" position={Position.Right} />
+      {exits.map((exit, i) => {
+        // Several exits are stacked down the right edge, each with its label; a single exit sits in the middle.
+        const top = multi ? `${((i + 1) * 100) / (exits.length + 1)}%` : undefined;
+        return (
+          <Fragment key={exit}>
+            {multi && (
+              <span
+                className={`wf-exit-label wf-exit-${exit.replace(/[^\w-]/g, "")}${step?.exit ? (step.exit === exit ? " is-taken" : " is-idle") : ""}`}
+                style={{ top }}
+                aria-hidden
+              >
+                {exitLabel(exit)}
+              </span>
+            )}
+            <Handle type="source" id={exit} position={Position.Right} className={multi ? `wf-exit-${exit.replace(/[^\w-]/g, "")}` : undefined}
+              style={top ? { top } : undefined} title={multi ? `${exitLabel(exit)} exit: drag to connect` : undefined}
+              aria-label={multi ? `${exitLabel(exit)} exit` : "Exit"} />
+          </Fragment>
+        );
+      })}
     </div>
   );
 }
@@ -288,7 +305,7 @@ function Editor({ initial }: { initial: Workflow }) {
   const [name, setName] = useState(initial.name);
   const [enabled, setEnabled] = useState(initial.enabled);
   const [nodes, setNodes] = useState<FlowNode[]>(() => initial.nodes.map(toFlow));
-  const [edges, setEdges] = useState<Edge[]>(() => initial.edges.map((e) => ({ ...e })));
+  const [edges, setEdges] = useState<Edge[]>(() => initial.edges.map(toFlowEdge));
   const [selected, setSelected] = useState<string | null>(null);
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
@@ -314,7 +331,7 @@ function Editor({ initial }: { initial: Workflow }) {
         name: s.name.trim() || "Untitled workflow",
         enabled: s.enabled,
         nodes: s.nodes.map(fromFlow),
-        edges: s.edges.map((e) => ({ id: e.id, source: e.source, target: e.target })),
+        edges: s.edges.map(fromFlowEdge),
         viewport: flow.getViewport(),
       });
       setSaveState("saved");
@@ -361,7 +378,8 @@ function Editor({ initial }: { initial: Workflow }) {
     (c: Connection) => {
       const target = latest.current.nodes.find((n) => n.id === c.target);
       if (!target || isWhen(target.data.wtype)) return;
-      setEdges((es) => addEdge({ ...c, id: `e${newId()}` }, es));
+      // Every exit can connect to several nodes (fan-out); the same exit into the same node is kept once.
+      setEdges((es) => addEdge({ ...newFlowEdge(`e${newId()}`, c.source, c.sourceHandle, c.target), targetHandle: c.targetHandle }, es));
       dirty();
     },
     [dirty],
@@ -380,7 +398,8 @@ function Editor({ initial }: { initial: Workflow }) {
     if (snapRef.current) position = toGrid(position);
     const node: FlowNode = { id: newId(), type: "wf", position, data: { wtype: type, config: { ...kind.defaults } }, selected: true };
     setNodes((ns) => [...ns.map((n) => ({ ...n, selected: false })), node]);
-    if (after && !isWhen(type)) setEdges((es) => [...es, { id: `e${newId()}`, source: after.id, target: node.id }]);
+    // Connected from the first exit of the selected node.
+    if (after && !isWhen(type)) setEdges((es) => [...es, newFlowEdge(`e${newId()}`, after.id, exitsOf(after.data.wtype)[0], node.id)]);
     setSelected(node.id);
     setPanel("node");
     dirty();
@@ -757,7 +776,15 @@ function Inspector({ node, step, onChange, onRemove, onRun }: {
 
       {step && (
         <div className="wf-last">
-          <span className="field-label">Last run · {step.status}</span>
+          <span className="field-label">
+            Last run · {step.status}
+            {step.exit && exitLabel(step.exit) && (
+              <>
+                {" · left by "}
+                <span className={`wf-exit-label wf-exit-inline wf-exit-${step.exit.replace(/[^\w-]/g, "")}`}>{exitLabel(step.exit)}</span>
+              </>
+            )}
+          </span>
           {step.error && <pre className="danger-text small">{step.error}</pre>}
           {step.output && <pre className="wf-pre">{step.output}</pre>}
         </div>
@@ -798,6 +825,14 @@ function RunsPanel({ workflowId, nodes }: { workflowId: string; nodes: FlowNode[
               {r.steps.map((s, i) => (
                 <li key={i} className={`st-${s.status}`}>
                   <strong>{label(s.node_id)}</strong> <span className="muted tiny">{s.status}</span>
+                  {s.exit && exitLabel(s.exit) && (
+                    <>
+                      {" "}
+                      <span className={`wf-exit-label wf-exit-inline wf-exit-${s.exit.replace(/[^\w-]/g, "")}`} title={`Left by the ${exitLabel(s.exit)} exit`}>
+                        {exitLabel(s.exit)}
+                      </span>
+                    </>
+                  )}
                   {s.error && <pre className="danger-text small">{s.error}</pre>}
                   {s.output && <pre className="wf-pre">{s.output}</pre>}
                 </li>

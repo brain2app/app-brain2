@@ -112,3 +112,25 @@
 .wf-mon-listen:hover { background: var(--bg-hover); }
 .wf-mon-listen .icon { color: var(--accent); }
 .wf-mon-note { margin: 4px 0 0; }
+
+/* Exits: a node with several exits stacks them down its right edge, each labelled (TRUE / FALSE…). */
+.wf-node.has-exits { padding-right: 56px; min-height: 72px; }
+.wf-exit-label { position: absolute; right: 12px; transform: translateY(-50%); font-size: 9.5px; font-weight: 600; letter-spacing: 0.06em; line-height: 1; padding: 2px 5px; border-radius: 6px; color: var(--text-muted); background: var(--bg-primary); border: 1px solid var(--border); pointer-events: none; }
+.wf-exit-label.wf-exit-true { color: var(--success); border-color: color-mix(in srgb, var(--success) 45%, transparent); }
+.wf-exit-label.wf-exit-false { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 45%, transparent); }
+.wf-canvas .react-flow__handle.wf-exit-true { border-color: var(--success); }
+.wf-canvas .react-flow__handle.wf-exit-false { border-color: var(--danger); }
+.wf-canvas .react-flow__handle.wf-exit-true:hover { background: var(--success); }
+.wf-canvas .react-flow__handle.wf-exit-false:hover { background: var(--danger); }
+.wf-canvas .react-flow__edge.wf-exit-true .react-flow__edge-path { stroke: var(--success); }
+.wf-canvas .react-flow__edge.wf-exit-false .react-flow__edge-path { stroke: var(--danger); }
+.wf-canvas .react-flow__edge-textbg { fill: var(--bg-secondary); }
+.wf-canvas .react-flow__edge-text { fill: var(--text-muted); font-size: 10px; font-weight: 600; letter-spacing: 0.06em; }
+.wf-canvas .react-flow__edge.wf-exit-true .react-flow__edge-text { fill: var(--success); }
+.wf-canvas .react-flow__edge.wf-exit-false .react-flow__edge-text { fill: var(--danger); }
+/* After a run: the exit the node left by stays lit, the other one fades. */
+.wf-exit-label.is-taken { color: var(--bg-primary); background: var(--text-muted); border-color: transparent; }
+.wf-exit-label.wf-exit-true.is-taken { background: var(--success); }
+.wf-exit-label.wf-exit-false.is-taken { background: var(--danger); }
+.wf-exit-label.is-idle { opacity: 0.45; }
+.wf-exit-label.wf-exit-inline { position: static; transform: none; display: inline-block; vertical-align: 1px; }

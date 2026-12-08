@@ -69,6 +69,22 @@ export function kindOf(t: WfNodeType | string): NodeKind {
   return KIND[t as WfNodeType] ?? { type: t as WfNodeType, label: t, icon: "help", group: t.startsWith("trigger.") ? "when" : "do", hint: "", order: 999, legacy: true, defaults: {} };
 }
 
+/** The exit every node has unless its type declares others. */
+export const DEFAULT_EXIT = "out";
+
+/** Node types with more than the default exit, top to bottom on the canvas. Mirrors NODE_EXITS in the backend. */
+export const NODE_EXITS: Record<string, string[]> = {
+  "op.if": ["true", "false"],
+  "op.case": ["true", "false"],
+};
+
+/** The exits a node of this type connects from: one or more, each can connect to several nodes. */
+export const exitsOf = (t: WfNodeType | string): string[] => NODE_EXITS[t] ?? [DEFAULT_EXIT];
+
+/** Label shown next to an exit (and on its edges); the default exit has none. */
+export const exitLabel = (exit: string | null | undefined): string | undefined =>
+  !exit || exit === DEFAULT_EXIT ? undefined : exit.toUpperCase();
+
 export const categoryOf = (t: WfNodeType | string): NodeCategory => kindOf(t).group;
 /** WHEN nodes start a run: nothing may connect into them. */
 export const isWhen = (t: WfNodeType | string) => categoryOf(t) === "when";

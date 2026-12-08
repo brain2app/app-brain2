@@ -242,3 +242,108 @@ def test_run_manually_with_node_name(env):
     assert wf["nodes"][0]["data"]["title"] == "Kick-off"
     res = env.post(f"/api/workflows/{wf['id']}/run", json={"trigger_id": "t1"})
     assert res.status_code == 200 and res.json()["workflow_id"] == wf["id"]
+
+
+# ---------------------------------------------------------------- exits (source handles) and fan-out
+def test_exit_registry():
+    assert W.exits("agent") == ["out"] and W.exits("trigger.manual") == ["out"] and W.exits("rocket") == ["out"]
+    assert W.exits("op.if") == ["true", "false"] and W.exits("op.case") == ["true", "false"]
+
+
+def test_node_types_endpoint_lists_exits(env):
+    res = env.get("/api/workflows/node-types").json()
+    assert set(res["exits"]) == set(W.NODE_TYPES)
+    assert all(v == ["out"] for v in res["exits"].values())
+
+
+def test_fan_out_from_one_exit_runs_every_target(env):
+    vid = env.vault["id"]
+    nodes = [{"id": "t1", "type": "trigger.manual"}] + [
+        {"id": f"w{i}", "type": "vault.write", "data": {"vault_id": vid, "path": f"Fan{i}.md", "mode": "overwrite"}} for i in range(3)]
+    edges = [{"id": f"e{i}", "source": "t1", "target": f"w{i}", "source_handle": "out"} for i in range(3)]
+    wf = env.post("/api/workflows", json={"name": "Fan", "nodes": nodes, "edges": edges}).json()
+    run = env.wf.start(wf["id"], payload="hello", wait=True)
+    assert run["status"] == "done"
+    assert sorted(s["node_id"] for s in run["steps"]) == ["t1", "w0", "w1", "w2"]
+    for i in range(3):
+        assert (env.root / f"Fan{i}.md").read_text() == "hello"
+
+
+def test_source_handle_survives_patch_and_reload(env):
+    wf = env.post("/api/workflows", json={"name": "Handles"}).json()
+    nodes = [{"id": "t1", "type": "trigger.manual"}, {"id": "a", "type": "agent"}, {"id": "b", "type": "agent"}]
+    edges = [{"id": "e1", "source": "t1", "target": "a", "source_handle": "out"}, {"id": "e2", "source": "t1", "target": "b"}]
+    res = env.patch(f"/api/workflows/{wf['id']}", json={"nodes": nodes, "edges": edges})
+    assert res.status_code == 200
+    got = env.get(f"/api/workflows/{wf['id']}").json()["edges"]
+    assert got == [{"id": "e1", "source": "t1", "target": "a", "source_handle": "out"},
+                   {"id": "e2", "source": "t1", "target": "b"}]  # a legacy edge keeps its stored shape
+    # An exit the node type doesn't have is rejected.
+    bad = env.patch(f"/api/workflows/{wf['id']}", json={"edges": [{"source": "t1", "target": "a", "source_handle": "true"}]})
+    assert bad.status_code == 400 and "exit" in bad.json()["detail"]
+    # The same exit connected twice to the same target is kept once.
+    dup = env.patch(f"/api/workflows/{wf['id']}", json={"edges": [{"id": "x", "source": "t1", "target": "a"},
+                                                                     {"id": "y", "source": "t1", "target": "a", "source_handle": "out"}]})
+    assert [e["id"] for e in dup.json()["edges"]] == ["x"]
+
+
+@pytest.fixture
+def two_exit(monkeypatch):
+    """A fake operator with exits yes/no: routes "yes" when the input contains "ok"."""
+    monkeypatch.setitem(W.NODE_TYPES, "test.branch", W.OPERATOR)
+    monkeypatch.setitem(W.NODE_EXITS, "test.branch", ["yes", "no"])
+    real = W.WorkflowService._run_node
+
+    def run_node(self, wf, node, data, payload):
+        if node["type"] == "test.branch":
+            return data.upper(), ("yes" if "ok" in data else "no")
+        return real(self, wf, node, data, payload)
+
+    monkeypatch.setattr(W.WorkflowService, "_run_node", run_node)
+
+
+def branch_graph(vid):
+    nodes = [{"id": "t1", "type": "trigger.manual"}, {"id": "b", "type": "test.branch"}] + [
+        {"id": n, "type": "vault.write", "data": {"vault_id": vid, "path": f"{n}.md", "mode": "overwrite"}} for n in ("y1", "y2", "n1")]
+    edges = [{"source": "t1", "target": "b"}, {"source": "b", "target": "y1", "source_handle": "yes"},
+             {"source": "b", "target": "y2", "source_handle": "yes"}, {"source": "b", "target": "n1", "source_handle": "no"}]
+    return {"nodes": nodes, "edges": edges}
+
+
+def test_executor_follows_only_the_chosen_exit(env, two_exit):
+    vid = env.vault["id"]
+    wf = env.post("/api/workflows", json={"name": "Branch", **branch_graph(vid)}).json()
+    assert {e["target"]: e.get("source_handle") for e in wf["edges"]} == {"b": None, "y1": "yes", "y2": "yes", "n1": "no"}
+    run = env.wf.start(wf["id"], payload="ok go", wait=True)
+    assert run["status"] == "done"
+    assert sorted(s["node_id"] for s in run["steps"]) == ["b", "t1", "y1", "y2"]
+    assert next(s for s in run["steps"] if s["node_id"] == "b")["exit"] == "yes"
+    assert (env.root / "y1.md").read_text() == "OK GO" and not (env.root / "n1.md").exists()
+    run = env.wf.start(wf["id"], payload="nope", wait=True)
+    assert sorted(s["node_id"] for s in run["steps"]) == ["b", "n1", "t1"]
+    assert (env.root / "n1.md").read_text() == "NOPE"
+
+
+def test_multi_exit_node_rejects_default_exit(env, two_exit):
+    g = branch_graph(env.vault["id"])
+    g["edges"].append({"source": "b", "target": "n1"})  # no handle = "out", which test.branch doesn't have
+    res = env.post("/api/workflows", json={"name": "Bad", **g})
+    assert res.status_code == 400
+
+
+def test_legacy_edges_without_handle_still_run(env):
+    wf = legacy_workflow(env.vault["id"])
+    assert all("source_handle" not in e for e in wf["edges"])
+    created = env.post("/api/workflows", json={"name": "Old", "nodes": wf["nodes"], "edges": wf["edges"]}).json()
+    run = env.wf.start(created["id"], payload="go", wait=True)
+    assert [s["type"] for s in run["steps"]] == ["trigger.manual", "filter", "vault.write"]
+
+
+def test_exits_match_frontend_catalog():
+    import re
+    from pathlib import Path
+    src = (Path(__file__).resolve().parents[2] / "app" / "src" / "workflows" / "catalog.ts").read_text(encoding="utf-8")
+    body = src[src.index("export const NODE_EXITS"):src.index("export const exitsOf")]
+    front = {t: re.findall(r'"([^"]+)"', v) for t, v in re.findall(r'"([^"]+)":\s*\[([^\]]*)\]', body)}
+    assert front == W.NODE_EXITS
+    assert 'DEFAULT_EXIT = "out"' in src and W.DEFAULT_EXIT == "out"
