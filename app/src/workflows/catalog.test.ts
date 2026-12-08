@@ -38,7 +38,7 @@ describe("node registry", () => {
   });
 
   it("shows the implemented nodes in the palette", () => {
-    expect(labels("when")).toEqual(["Run manually", "On Schedule", "Repo changed", "Calendar event", "Message"]);
+    expect(labels("when")).toEqual(["Run manually", "On Schedule", "Always on", "Repo changed", "Calendar event", "Message"]);
     expect(labels("do")).toEqual(["Write a doc", "Ask an echo", "Run in terminal"]);
   });
 
@@ -83,6 +83,10 @@ describe("node registry", () => {
     expect(summary({ id: "s", type: "trigger.schedule", x: 0, y: 0, data: { cron: "5,35 * * * *" } }, names)).toBe("CRON 5,35 * * * *");
     expect(summary({ id: "s", type: "trigger.schedule", x: 0, y: 0, data: { cron: "30 8 * * 1-5", clock_id: "tk" } }, { ...names, clock: (id) => (id === "tk" ? "Tokyo" : undefined) }))
       .toBe("Every weekday at 08:30 · Tokyo");
+    // Always on: the pause, and the active window with its clock.
+    expect(summary({ id: "a", type: "trigger.always", x: 0, y: 0, data: {} }, names)).toBe("1 min between runs");
+    expect(summary({ id: "a", type: "trigger.always", x: 0, y: 0, data: { pause_seconds: 5, clock_id: "tk", window: { from: "09:00", to: "18:00", weekdays: [1, 2, 3, 4, 5] } } },
+      { ...names, clock: (id) => (id === "tk" ? "Tokyo" : undefined) })).toBe("5 s between runs · 09:00–18:00 weekdays · Tokyo");
   });
 
   it("gives every palette entry a label, an icon and a small description, and unique types", () => {

@@ -7,6 +7,7 @@ import { Spinner } from "../components/Spinner";
 import { workflowApi } from "../lib/api";
 import type { WfMonitorDay, WfPlanned, WfRunSummary } from "../lib/workflowTypes";
 import { useApp } from "../store";
+import { alwaysStatusText } from "./always";
 import { useWorkflows } from "./store";
 
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -111,6 +112,20 @@ export function WorkflowMonitor() {
         )}
       </div>
 
+      {shown && day >= today && (shown.ongoing?.length ?? 0) > 0 && (
+        <div className="wf-mon-listening wf-mon-ongoing">
+          <span className="field-label">Always on <span className="muted tiny">these run again and again, with a pause between runs</span></span>
+          {shown.ongoing!.map((o) => {
+            const st = alwaysStatusText(o);
+            return (
+              <button key={`${o.workflow_id}:${o.node_id}`} className={`wf-mon-listen tone-${st.tone}`} onClick={() => open(o.workflow_id)} title={st.text}>
+                <Icon name="all_inclusive" size={16} /> <strong>{o.workflow}</strong>
+                <span className="muted tiny">{o.label.replace(/^Always on · /, "")} · {st.text}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
       {error ? (
         <p className="danger-text small">{error}</p>
       ) : !shown ? (

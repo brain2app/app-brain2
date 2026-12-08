@@ -32,6 +32,7 @@ import { type MenuItem, confirmDialog, promptDialog, reportError, useApp } from 
 import { CATEGORIES, type Names, type PaletteItem, exitLabel, exitsOf, isWhen, kindOf, nodeTitle, paletteSections, summary } from "./catalog";
 import { type FlowNode, fromFlow, fromFlowEdge, newFlowEdge, toFlow, toFlowEdge } from "./flow";
 import { WorkflowMonitor } from "./Monitor";
+import { AlwaysEditor } from "./AlwaysEditor";
 import { ScheduleEditor } from "./ScheduleEditor";
 import { useClocks, useWorkflows } from "./store";
 
@@ -546,7 +547,7 @@ function Editor({ initial }: { initial: Workflow }) {
             <RunsPanel workflowId={initial.id} nodes={nodes} />
           ) : sel ? (
             <Inspector key={sel.id} node={sel} step={steps[sel.id]} onChange={(p) => updateConfig(sel.id, p)} onRemove={() => removeNode(sel.id)}
-              onRun={isWhen(sel.data.wtype) ? () => run(sel.id) : undefined} />
+              onRun={isWhen(sel.data.wtype) ? () => run(sel.id) : undefined} workflowId={initial.id} enabled={enabled} />
           ) : (
             <div className="wf-side-empty muted small">
               <Icon name="ads_click" size={28} />
@@ -605,9 +606,11 @@ function Field({ label, children, hint }: { label: string; children: React.React
 
 const VARS_HINT = "Use {{input}} (previous node's result), {{trigger}}, {{date}}, {{time}}.";
 
-function Inspector({ node, step, onChange, onRemove, onRun }: {
+function Inspector({ node, step, onChange, onRemove, onRun, workflowId, enabled }: {
   node: FlowNode;
   step?: WfStep;
+  workflowId?: string;
+  enabled?: boolean;
   onChange: (patch: Record<string, unknown>) => void;
   onRemove: () => void;
   onRun?: () => void;
@@ -664,6 +667,7 @@ function Inspector({ node, step, onChange, onRemove, onRun }: {
         </>
       )}
       {node.data.wtype === "trigger.schedule" && <ScheduleEditor nodeId={node.id} data={d} onChange={onChange} />}
+      {node.data.wtype === "trigger.always" && <AlwaysEditor nodeId={node.id} workflowId={workflowId} enabled={enabled} data={d} onChange={onChange} />}
       {node.data.wtype === "trigger.vault" && (
         <>
           <Field label="Vault">{vaultSelect("vault_id")}</Field>

@@ -2,7 +2,7 @@
 export type NodeCategory = "when" | "operator" | "do";
 
 /** WHEN node types (they start a run; nothing connects into them). trigger.vault is legacy. */
-export type TriggerType = "trigger.manual" | "trigger.schedule" | "trigger.vault" | "trigger.repo" | "trigger.calendar";
+export type TriggerType = "trigger.manual" | "trigger.schedule" | "trigger.always" | "trigger.vault" | "trigger.repo" | "trigger.calendar";
 /** OPERATOR node types. filter is legacy. */
 export type OperatorType = "filter";
 /** DO node types (stored type strings never change: agent = Ask an echo, vault.write = Write a doc, repo.command = Run in terminal). */
@@ -85,6 +85,8 @@ export interface MonitorSchedule {
   kind: MonitorScheduleKind;
   cron?: string;
   interval_seconds?: number;
+  /** Always on: the active window (times on clock_id; weekdays 0 = Sunday). */
+  window?: { from: string; to: string; weekdays: number[] };
   clock_id: string;
   enabled: boolean;
   /** Names, added by the API (null when the workflow or node can't be read). */
@@ -144,6 +146,33 @@ export interface WfMonitorDay {
   runs: WfRunSummary[];
   planned: WfPlanned[];
   listening: { workflow_id: string; workflow: string; node_id: string; label: string }[];
+  /** Always on loops of the enabled workflows (only for today and later days). */
+  ongoing?: (AlwaysStatus & { workflow_id: string; workflow: string; node: string | null })[];
+}
+
+/** Where an Always on loop is: off (workflow inactive), running, waiting the pause, backing off after errors,
+ * outside its active window, busy (another run of the workflow is going) or starting (due now). */
+export type AlwaysState = "off" | "running" | "waiting" | "backoff" | "outside_window" | "busy" | "starting";
+
+/** GET /api/workflows/{id}/always: the loop state of each Always on node of a workflow. */
+export interface AlwaysStatus {
+  node_id: string;
+  state: AlwaysState;
+  pause_seconds: number;
+  /** Failed runs in a row (back-off starts at 3). */
+  errors: number;
+  /** Runs started by the loop since BRAIN2 started. */
+  runs: number;
+  last_status: WfRun["status"] | null;
+  last_finished_at?: string;
+  /** When the next run may start (ISO). */
+  next_at?: string;
+  /** The current wait after errors, in seconds. */
+  backoff_seconds?: number;
+  clock_id: string;
+  clock: string;
+  label: string;
+  warning?: string;
 }
 
 /** A clock: the built-in OS clock ("os") or a user clock in another IANA timezone. */

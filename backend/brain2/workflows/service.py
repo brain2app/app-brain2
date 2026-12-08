@@ -47,9 +47,15 @@ kept in sync on create / update / delete / duplicate and rebuilt from the workfl
 they change on disk); the scheduler and ``planned`` read their schedules from it. ``list()`` reports each
 workflow's ``schedule_count``.
 
+Always on (``trigger.always``, rules in ``always.py``) keeps a workflow running: the scheduler starts the node's next
+run ``pause_seconds`` after the last one finished (never while a run of the workflow is going), only inside its
+optional active window (counted on its clock), and backs off after 3 failed runs in a row. The loop state is kept in
+memory (``always_status`` for the Inspector and the monitor's ``ongoing`` list); turning the workflow off stops it at
+the next tick. The scheduler sleeps less than its 20 s when a loop is due sooner.
+
 Every node type belongs to one category (``NODE_TYPES``), shown in the editor in this order:
 
-WHEN        trigger.manual · trigger.schedule · trigger.repo · trigger.calendar · (legacy) trigger.vault
+WHEN        trigger.manual · trigger.schedule · trigger.always · trigger.repo · trigger.calendar · (legacy) trigger.vault
 OPERATORS   (legacy) filter
 DO          agent · vault.write · repo.command
 
@@ -72,6 +78,7 @@ from pathlib import Path
 from typing import Any, Callable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from . import always as alwayslib
 from . import cron as cronlib
 from .clocks import OS_ALIASES, os_timezone_name
 from .monitor import MonitorRegistry
@@ -83,6 +90,7 @@ CATEGORIES = (WHEN, OPERATOR, DO)
 NODE_TYPES: dict[str, str] = {
     "trigger.manual": WHEN,
     "trigger.schedule": WHEN,
+    "trigger.always": WHEN,  # Always on: re-runs after each run, with a pause (always.py)
     "trigger.repo": WHEN,
     "trigger.calendar": WHEN,
     "trigger.vault": WHEN,  # legacy: "Note changed", superseded by trigger.file
@@ -94,7 +102,6 @@ NODE_TYPES: dict[str, str] = {
 
 # Ids reserved for node kinds that are not implemented yet: still rejected by validation.
 RESERVED_TYPES: dict[str, str] = {
-    "trigger.always": WHEN,
     "trigger.file": WHEN,
     "trigger.message": WHEN,
     "op.if": OPERATOR,
@@ -251,6 +258,11 @@ class WorkflowService:
         self._thread: threading.Thread | None = None
         self._active: set[str] = set()
         self._stops: dict[str, threading.Event] = {}  # run id -> stop flag, while the run executes
+        self._live: dict[str, str] = {}  # run id -> workflow id, while the run executes
+        # Always on loops: "<workflow id>:<node id>" -> {run_id, next_at, errors, ...}; machine-local, in memory.
+        self._always: dict[str, dict[str, Any]] = {}
+        self._always_lock = threading.RLock()
+        self._wake = threading.Event()  # wakes the scheduler early (a run finished, a workflow changed)
         # The monitor's schedule registry (internal-monitor/monitor.json), rebuilt from the workflow files now.
         self.registry = MonitorRegistry(Path(home))
         self._files_sig: tuple | None = None
@@ -351,6 +363,13 @@ class WorkflowService:
             n.setdefault("data", {})
             if n["type"] == "trigger.schedule":
                 self._check_schedule(n)
+            elif n["type"] == "trigger.always":
+                if not isinstance(n.get("data"), dict):
+                    n["data"] = {}
+                try:
+                    alwayslib.normalize(n["data"])
+                except alwayslib.AlwaysError as e:
+                    raise WorkflowError(f"{node_name(n) or 'Always on'}: {e}") from None
         types = {n["id"]: n["type"] for n in nodes}
         edges = []
         seen: set[tuple[str, str, str]] = set()
@@ -427,6 +446,7 @@ class WorkflowService:
             self._save(wf)
             self.registry.sync(wf)
             self._files_sig = self._files_signature()
+        self._wake.set()  # an Always on loop starts or stops at the next tick, not 20 s later
         self.publish({"type": "workflows.changed"})
         return wf
 
@@ -492,6 +512,7 @@ class WorkflowService:
         flag = threading.Event()
         with self._runs_lock:
             self._stops[run["id"]] = flag
+            self._live[run["id"]] = wid
         self._store_run(run)
         t = threading.Thread(target=self._execute, args=(wf, starts, payload, run), daemon=True, name=f"workflow-{wid}")
         t.start()
@@ -536,7 +557,9 @@ class WorkflowService:
     def clock_usage(self, clock_id: str) -> list[str]:
         """Names of the workflows with an On Schedule trigger that uses this clock."""
         return [w["name"] for w in self.list()
-                if any(n["type"] == "trigger.schedule" and cronlib.clock_of(n.get("data") or {}) == clock_id
+                if any((n["type"] == "trigger.schedule"
+                        or (n["type"] == "trigger.always" and alwayslib.window_of(n.get("data") or {}) is not None))
+                       and cronlib.clock_of(n.get("data") or {}) == clock_id
                        for n in w["nodes"])]
 
     def _clock_value(self, clock_id: str, field: str) -> str | None:
@@ -553,9 +576,35 @@ class WorkflowService:
     def _execute(self, wf: dict[str, Any], starts: list[dict], payload: str, run: dict[str, Any]) -> None:
         try:
             self._execute_graph(wf, starts, payload, run)
+        except Exception as e:  # noqa: BLE001 - a run never stays "running" because the engine failed
+            run.update(status="error", finished_at=now_iso(), error=str(e) or e.__class__.__name__)
+            try:
+                self._store_run(run)
+            except Exception:  # noqa: BLE001
+                pass
         finally:
             with self._runs_lock:
                 self._stops.pop(run["id"], None)
+            try:
+                self._always_done(run)  # before the run stops counting as live: wait_idle() sees the next run planned
+            finally:
+                with self._runs_lock:
+                    self._live.pop(run["id"], None)
+
+    def running(self, wid: str) -> bool:
+        """True while a run of the workflow executes in this process."""
+        with self._runs_lock:
+            return wid in self._live.values()
+
+    def wait_idle(self, timeout: float = 10.0) -> bool:
+        """Wait until no run executes (tests, shutdown); False on timeout."""
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            with self._runs_lock:
+                if not self._live:
+                    return True
+            time.sleep(0.01)
+        return False
 
     def _execute_graph(self, wf: dict[str, Any], starts: list[dict], payload: str, run: dict[str, Any]) -> None:
         nodes = {n["id"]: n for n in wf["nodes"]}
@@ -713,11 +762,20 @@ class WorkflowService:
             r["workflow"] = names.get(r["workflow_id"], r.get("workflow"))
         planned: list[dict[str, Any]] = []
         listening: list[dict[str, Any]] = []
+        ongoing: list[dict[str, Any]] = []  # Always on loops: they run all the time, so they aren't "planned"
         if d1 > now:
             start = max(d0, now)
             for w in wfs:
                 if not w.get("enabled"):
                     continue
+                if any(n.get("type") == "trigger.always" for n in w["nodes"]):
+                    try:
+                        for st in self.always_status(w["id"]):
+                            node = next((n for n in w["nodes"] if n["id"] == st["node_id"]), {})
+                            ongoing.append({"workflow_id": w["id"], "workflow": w["name"], "node": node_name(node) or None,
+                                            **st})
+                    except WorkflowError:
+                        pass
                 for n in w["nodes"]:
                     nd = n.get("data") or {}
                     base = {"workflow_id": w["id"], "workflow": w["name"], "node_id": n["id"]}
@@ -748,7 +806,7 @@ class WorkflowService:
         planned.sort(key=lambda p: p["at"])
         return {"day": day, "today": now.strftime("%Y-%m-%d"),
                 "runs": sorted(runs.values(), key=lambda r: r["started_at"], reverse=True),
-                "planned": planned, "listening": listening}
+                "planned": planned, "listening": listening, "ongoing": ongoing}
 
     @staticmethod
     def _step(node: dict, data: str, output: str, status: str) -> dict[str, Any]:
@@ -1064,14 +1122,151 @@ class WorkflowService:
         return out
 
     def tick(self) -> None:
-        """Called every ~20 s: the schedules and calendar events of the monitor's registry."""
+        """Called every ~20 s (sooner when an Always on loop is due): the schedules, calendar events and
+        Always on loops of the monitor's registry."""
         now = self.clock()
-        for wf, n in self._scheduled_nodes(("schedule", "calendar")):
+        alive: set[str] = set()
+        for wf, n in self._scheduled_nodes(("schedule", "calendar", "always")):
             d = n.get("data") or {}
             if n["type"] == "trigger.schedule":
                 self._tick_schedule(wf, n, d, now)
             elif n["type"] == "trigger.calendar" and self.calendars:
                 self._tick_calendar(wf, n, d, now)
+            elif n["type"] == "trigger.always":
+                alive.add(f"{wf['id']}:{n['id']}")
+                self._tick_always(wf, n, d, now)
+        with self._always_lock:
+            for key in [k for k in self._always if k not in alive]:
+                del self._always[key]  # workflow turned off, node removed: the loop stops
+
+    # ------------------------------------------------------------ Always on
+    def _always_zone(self, d: dict[str, Any], now: datetime) -> tuple[Any, str | None, str | None]:
+        return self._schedule_zone(cronlib.clock_of(d), now)
+
+    def _tick_always(self, wf: dict, n: dict, d: dict, now: datetime) -> None:
+        """Start the node's next run when the last one finished, the pause is over and the window is open."""
+        key = f"{wf['id']}:{n['id']}"
+        with self._always_lock:
+            st = self._always.setdefault(key, {"run_id": None, "next_at": None, "errors": 0, "runs": 0,
+                                               "last_status": None, "last_finished_at": None, "waiting": None})
+            if st["run_id"] is not None:
+                return  # still running: never overlaps itself
+            if st["next_at"] is not None and now < st["next_at"]:
+                return
+            window = alwayslib.window_of(d)
+            z, warning, clock_name = self._always_zone(d, now)
+            local = now.astimezone(z)
+            if not alwayslib.in_window(window, local):
+                st["waiting"] = "window"
+                return
+            if self.running(wf["id"]):
+                st["waiting"] = "busy"  # a run of the workflow (e.g. started by hand) is still going
+                return
+            st["waiting"] = None
+            st["run_id"] = "starting"
+        label = "Always on" + (f" ({clock_name})" if clock_name and window is not None else "")
+        try:
+            run = self.start(wf["id"], n["id"], f"Always on run at {local:%Y-%m-%d %H:%M:%S}", label,
+                             origin=AUTOMATIC, warnings=[warning] if warning and window is not None else None)
+        except WorkflowError:
+            run = None
+        with self._always_lock:
+            st = self._always.get(key)
+            if st is None:
+                return
+            st["runs"] += 1
+            run_id = run.get("id") if isinstance(run, dict) else None
+            if st["run_id"] != "starting":
+                return  # the run already finished and _always_done planned the next one
+            if run_id is not None:
+                st["run_id"] = run_id  # _always_done clears it when the run ends
+            else:
+                # couldn't start (e.g. the workflow lost its trigger): wait the pause, then try again
+                st["run_id"] = None
+                st["next_at"] = now + timedelta(seconds=alwayslib.pause_of(d))
+
+    def _always_done(self, run: dict[str, Any]) -> None:
+        """A run finished: if an Always on loop started it, plan its next run (pause, or back-off after errors)."""
+        key = f"{run.get('workflow_id')}:{run.get('trigger_node')}"
+        with self._always_lock:
+            st = self._always.get(key)
+            if st is None or st["run_id"] not in (run.get("id"), "starting"):
+                return
+            try:
+                d = next((n.get("data") or {} for n in self.get(run["workflow_id"])["nodes"]
+                          if n.get("id") == run.get("trigger_node")), {})
+            except (WorkflowError, OSError, ValueError):
+                d = {}
+            status = run.get("status")
+            if status == "error":
+                st["errors"] += 1
+            elif status == "done":
+                st["errors"] = 0
+            now = self.clock()
+            st.update(run_id=None, last_status=status, last_finished_at=now,
+                      next_at=now + timedelta(seconds=alwayslib.delay_after(alwayslib.pause_of(d), st["errors"])))
+        self._wake.set()
+
+    def always_status(self, wid: str) -> list[dict[str, Any]]:
+        """The state of each Always on node of a workflow, for the Inspector and the monitor."""
+        wf = self.get(wid)
+        now = self.clock()
+        out = []
+        for n in wf.get("nodes") or []:
+            if n.get("type") != "trigger.always":
+                continue
+            d = n.get("data") or {}
+            key = f"{wid}:{n['id']}"
+            with self._always_lock:
+                st = dict(self._always.get(key) or {})
+            pause = alwayslib.pause_of(d)
+            errors = int(st.get("errors") or 0)
+            window = alwayslib.window_of(d)
+            z, warning, clock_name = self._always_zone(d, now)
+            local = now.astimezone(z)
+            item: dict[str, Any] = {"node_id": n["id"], "pause_seconds": pause, "errors": errors,
+                                    "runs": int(st.get("runs") or 0), "last_status": st.get("last_status"),
+                                    "clock_id": cronlib.clock_of(d), "clock": clock_name or "OS clock",
+                                    "label": alwayslib.describe(d, clock_name)}
+            if st.get("last_finished_at"):
+                item["last_finished_at"] = st["last_finished_at"].isoformat()
+            nxt = st.get("next_at")
+            if not wf.get("enabled"):
+                state = "off"
+            elif st.get("run_id"):
+                state = "running"
+            elif window is not None and not alwayslib.in_window(window, local):
+                state = "outside_window"
+                opens = alwayslib.next_opening(window, local)
+                if opens is not None:
+                    nxt = max(opens, nxt) if nxt is not None else opens
+            elif st.get("waiting") == "busy":
+                state = "busy"
+            elif errors >= alwayslib.ERRORS_BEFORE_BACKOFF:
+                state = "backoff"
+            elif nxt is not None and nxt > now:
+                state = "waiting"
+            else:
+                state = "starting"
+            item["state"] = state
+            if errors >= alwayslib.ERRORS_BEFORE_BACKOFF:
+                item["backoff_seconds"] = alwayslib.delay_after(pause, errors)
+            if state not in ("off", "running") and nxt is not None:
+                item["next_at"] = nxt.isoformat()
+            if warning and window is not None:
+                item["warning"] = warning
+            out.append(item)
+        return out
+
+    def _next_wake(self, interval: float) -> float:
+        """Seconds the scheduler may sleep: ``interval``, or less when an Always on loop is due sooner."""
+        now = self.clock()
+        wait = interval
+        with self._always_lock:
+            for st in self._always.values():
+                if st.get("run_id") is None and st.get("next_at") is not None:
+                    wait = min(wait, (st["next_at"] - now).total_seconds())
+        return max(0.5, wait)
 
     def _tick_schedule(self, wf: dict, n: dict, d: dict, now: datetime) -> None:
         """Fire the node's latest scheduled minute in ``(last fired, now]`` if it is at most ``SCHEDULE_GRACE`` old.
@@ -1145,7 +1340,15 @@ class WorkflowService:
         self._stop.clear()
 
         def loop() -> None:
-            while not self._stop.wait(interval):
+            while not self._stop.is_set():
+                try:
+                    timeout = self._next_wake(interval)
+                except Exception:  # noqa: BLE001
+                    timeout = interval
+                self._wake.wait(timeout)
+                self._wake.clear()
+                if self._stop.is_set():
+                    break
                 try:
                     self.tick()
                 except Exception:  # noqa: BLE001 - keep the scheduler alive
@@ -1156,6 +1359,7 @@ class WorkflowService:
 
     def stop(self) -> None:
         self._stop.set()
+        self._wake.set()
         if self._thread:
             self._thread.join(timeout=3)
             self._thread = None

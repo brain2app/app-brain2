@@ -163,3 +163,14 @@
 .wf-sched .input.invalid { border-color: var(--danger); }
 .wf-sched .input.mono { font-family: var(--font-mono); font-size: 13px; letter-spacing: 0.02em; }
 .wf-sched-day:focus-visible, .wf-sched .switch-row:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* Always on: loop status in the inspector and the monitor */
+.wf-always-status { display: flex; gap: 8px; align-items: flex-start; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg-primary); font-size: 12.5px; color: var(--text-normal); }
+.wf-always-status > .icon { flex-shrink: 0; margin-top: 1px; color: var(--text-muted); }
+.wf-always-status > span { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.wf-always-status.tone-ok > .icon { color: var(--accent); }
+.wf-always-status.tone-error { border-color: color-mix(in srgb, var(--danger) 45%, transparent); background: color-mix(in srgb, var(--danger) 8%, transparent); }
+.wf-always-status.tone-error > .icon { color: var(--danger); }
+.wf-always-status .icon.spin { animation: spin 1.2s linear infinite; }
+.wf-mon-ongoing .wf-mon-listen.tone-error .icon { color: var(--danger); }
+.wf-mon-ongoing .wf-mon-listen .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

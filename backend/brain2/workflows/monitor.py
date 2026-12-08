@@ -5,7 +5,7 @@ It lives in ``<home>/internal-monitor/monitor.json``::
     {"version": 1, "schedules": [
         {"id": "<workflow id>:<node id>", "workflow_id", "node_id",
          "kind": "schedule" | "always" | "file" | "repo" | "calendar",
-         "cron"?: "0 9 * * 1-5", "interval_seconds"?: 60, "clock_id": "os", "enabled": true}]}
+         "cron"?: "0 9 * * 1-5", "interval_seconds"?: 60, "window"?: {...}, "clock_id": "os", "enabled": true}]}
 
 There is a single monitor; every WHEN node that runs on time registers one schedule entry:
 
@@ -14,7 +14,8 @@ node type           kind        timing
 ==================  ==========  ===========================================================
 trigger.schedule    schedule    ``cron`` on ``clock_id`` (legacy "every N minutes" that CRON
                                 can't express: ``interval_seconds``)
-trigger.always      always      ``interval_seconds`` (how often it re-runs; default 60)
+trigger.always      always      ``interval_seconds`` = pause between runs (default 60, min 5);
+                                optional ``window`` {from, to, weekdays} on ``clock_id``
 trigger.file        file        ``interval_seconds`` = watch time (default 60)
 trigger.repo        repo        ``interval_seconds`` = watch time (default 60)
 trigger.calendar    calendar    ``cron`` only when a custom time is set
@@ -38,6 +39,7 @@ import threading
 from pathlib import Path
 from typing import Any, Iterable
 
+from . import always as alwayslib
 from . import cron as cronlib
 
 DIR_NAME = "internal-monitor"
@@ -93,7 +95,11 @@ def entry_for(workflow: dict[str, Any], node: dict[str, Any]) -> dict[str, Any] 
         if spec is not None and spec.start:
             e["start"] = spec.start.isoformat()
     elif kind == "always":
-        e["interval_seconds"] = _seconds(data, "interval_seconds", "every_seconds")
+        # how long it pauses between runs; the window (if any) is counted on clock_id
+        e["interval_seconds"] = alwayslib.pause_of(data)
+        w = data.get("window")
+        if alwayslib.window_of(data) is not None and isinstance(w, dict):
+            e["window"] = {k: w[k] for k in ("from", "to", "weekdays") if k in w}
     elif kind in ("file", "repo"):
         e["interval_seconds"] = _seconds(data, "watch_seconds", "interval_seconds")
     elif kind == "calendar":

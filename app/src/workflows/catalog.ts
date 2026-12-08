@@ -2,6 +2,7 @@
 // defaults, its palette slot and its one-line summary on the canvas. Mirrors NODE_TYPES in
 // backend/brain2/workflows/service.py (a backend test checks both lists agree).
 import type { NodeCategory, WfNode, WfNodeType } from "../lib/workflowTypes";
+import { alwaysSummary } from "./always";
 import { scheduleSummary } from "./cron";
 
 export interface NodeKind {
@@ -48,6 +49,7 @@ export const CATALOG: NodeKind[] = [
   // WHEN
   { type: "trigger.manual", label: "Run manually", icon: "play_circle", group: "when", order: slot("when", "Run manually"), hint: "You press to run it", defaults: {} },
   { type: "trigger.schedule", label: "On Schedule", icon: "schedule", group: "when", order: slot("when", "On Schedule"), hint: "Runs every N moments", defaults: { cron: "0 9 * * *", clock_id: "os" } },
+  { type: "trigger.always", label: "Always on", icon: "all_inclusive", group: "when", order: slot("when", "Always on"), hint: "Keep this workflow always working", defaults: { pause_seconds: 60, clock_id: "os" } },
   { type: "trigger.repo", label: "Repo changed", icon: "account_tree", group: "when", order: slot("when", "Repo changed"), hint: "Look if a repo has changed", defaults: {} },
   { type: "trigger.calendar", label: "Calendar event", icon: "event", group: "when", order: slot("when", "Calendar event"), hint: "React to a calendar event", defaults: { minutes_before: 10 } },
   { type: "trigger.vault", label: "Note changed", icon: "inventory_2", group: "when", order: 900, legacy: true, hint: "When notes change in a vault folder", defaults: { folder: "", pattern: "*.md" } },
@@ -129,6 +131,10 @@ export function summary(n: WfNode, names: Names): string {
       const cid = (d.clock_id ?? d.clock) as string | undefined;
       const clock = cid && cid !== "os" ? names.clock?.(cid) : undefined;
       return `${scheduleSummary(n.data as Record<string, unknown>)}${clock ? ` · ${clock}` : ""}`;
+    }
+    case "trigger.always": {
+      const cid = d.clock_id as string | undefined;
+      return alwaysSummary(n.data as Record<string, unknown>, cid && cid !== "os" ? names.clock?.(cid) : undefined);
     }
     case "trigger.vault":
       return names.vault(d.vault_id as string) ? `${names.vault(d.vault_id as string)}${d.folder ? ` / ${d.folder}` : ""} · ${d.pattern || "*.md"}` : "Pick a vault";
