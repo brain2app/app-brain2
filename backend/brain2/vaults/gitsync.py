@@ -76,7 +76,8 @@ class VaultGitSync:
             raise SyncError("The repository check did not finish — see the vault's terminal.") from None
         if res["code"] != 0:
             raise SyncError("Could not reach the repository — check the URL and your access (see the terminal).")
-        heads = re.findall(r"^[0-9a-f]{40}\s+refs/heads/(\S+)", res["output"], re.M)
+        # Not anchored to the line start: some shells (dash) print their prompt on the same line.
+        heads = re.findall(r"\b[0-9a-f]{40}\s+refs/heads/(\S+)", res["output"])
         if heads and "main" not in heads:
             raise SyncError(f"The repository has no 'main' branch (found: {', '.join(heads[:5])}).")
         return {"ok": True, "empty": not heads, "terminal_id": term.id}

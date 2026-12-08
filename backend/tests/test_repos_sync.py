@@ -1,5 +1,6 @@
 """Terminal jobs, the repos module and vault git sync, against throwaway local repositories."""
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -32,7 +33,7 @@ def sh(cwd, *args):
 
 @pytest.fixture
 def terms():
-    m = TerminalManager(shell=["/bin/sh"])
+    m = TerminalManager(shell=[os.environ.get("B2_TEST_SH", "/bin/sh")])
     yield m
     m.close_all()
 
