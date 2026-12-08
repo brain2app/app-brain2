@@ -17,7 +17,7 @@ import type {
 } from "./repoTypes";
 import type { BoardInfo, BoardTemplate, GhBoard, GhProjectRef, VaultKanban } from "./boardTypes";
 import type { EchoCliInfo, EchoInfo, EchoModelOptions, EchoRunResult } from "./echoTypes";
-import type { AlwaysStatus, Clock, ConditionPreview, FileWatchStatus, RepoValidation, RepoWatchStatus, CronPreview, MonitorSchedule, TimezoneInfo, WfEdge, WfNode, WfRun, Workflow, WfMonitorDay, WfPlanned } from "./workflowTypes";
+import type { AggregatePreview, AlwaysStatus, Clock, ConditionPreview, FileWatchStatus, RepoValidation, RepoWatchStatus, CronPreview, MonitorSchedule, TimezoneInfo, WfEdge, WfNode, WfRun, Workflow, WfMonitorDay, WfPlanned } from "./workflowTypes";
 import type { Account, CalEvent, Calendar, CalendarSource, Connectors, DetectedProvider, EventInput, OAuthFlow, OAuthStatus, RemoteCalendar } from "./calTypes";
 
 export class ApiError extends Error {
@@ -234,6 +234,9 @@ export const workflowApi = {
   /** IF condition builder: the conditions evaluated against the latest run (``input`` overrides {{input}}). */
   conditionPreview: (id: string, body: { node_id: string; data: Record<string, unknown>; input?: string }) =>
     request<ConditionPreview>("POST", `${w(id)}/conditions/preview`, body),
+  /** AGGREGATE TEXT: the combined text from the latest run's outputs (nothing is stored). */
+  aggregatePreview: (id: string, body: { node_id: string; data: Record<string, unknown> }) =>
+    request<AggregatePreview>("POST", `${w(id)}/aggregate/preview`, body),
   /** Stop a run: the running step finishes, nothing else starts; the run ends as "stopped". */
   stopRun: (id: string, runId: string) => request<WfRun>("POST", `${w(id)}/runs/${encodeURIComponent(runId)}/stop`),
   /** One local day (YYYY-MM-DD): runs that happened and runs planned. */

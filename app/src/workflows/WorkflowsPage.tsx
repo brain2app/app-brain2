@@ -32,6 +32,7 @@ import { type MenuItem, confirmDialog, promptDialog, reportError, useApp } from 
 import { CATEGORIES, type Names, type PaletteItem, exitLabel, exitsOf, isWhen, kindOf, nodeTitle, paletteSections, summary } from "./catalog";
 import { type FlowNode, fromFlow, fromFlowEdge, newFlowEdge, toFlow, toFlowEdge } from "./flow";
 import { WorkflowMonitor } from "./Monitor";
+import { AggregateEditor } from "./AggregateEditor";
 import { AlwaysEditor } from "./AlwaysEditor";
 import { CalendarEventEditor } from "./CalendarEventEditor";
 import { FileWatchEditor } from "./FileWatchEditor";
@@ -775,6 +776,7 @@ function Inspector({ node, step, onChange, onRemove, onRun, workflowId, enabled,
           </Field>
         </>
       )}
+      {node.data.wtype === "op.aggregate" && <AggregateEditor nodeId={node.id} workflowId={workflowId} data={d} onChange={onChange} nodes={nodes} edges={edges} />}
       {node.data.wtype === "op.case" && <CaseEditor nodeId={node.id} workflowId={workflowId} data={d} onChange={onChange} nodes={nodes} edges={edges} />}
       {node.data.wtype === "op.if" && <ConditionEditor nodeId={node.id} workflowId={workflowId} data={d} onChange={onChange} nodes={nodes} edges={edges} />}
       {node.data.wtype === "filter" && (

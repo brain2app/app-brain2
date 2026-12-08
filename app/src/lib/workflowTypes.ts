@@ -4,7 +4,7 @@ export type NodeCategory = "when" | "operator" | "do";
 /** WHEN node types (they start a run; nothing connects into them). trigger.vault is legacy. */
 export type TriggerType = "trigger.manual" | "trigger.schedule" | "trigger.always" | "trigger.file" | "trigger.vault" | "trigger.repo" | "trigger.calendar";
 /** OPERATOR node types. filter is legacy (superseded by op.if = IF). */
-export type OperatorType = "op.if" | "op.case" | "filter";
+export type OperatorType = "op.if" | "op.case" | "op.aggregate" | "filter";
 /** DO node types (stored type strings never change: agent = Ask an echo, vault.write = Write a doc, repo.command = Run in terminal). */
 export type DoType = "agent" | "vault.write" | "repo.command";
 export type WfNodeType = TriggerType | OperatorType | DoType;
@@ -304,4 +304,13 @@ export interface CasePreview extends Omit<ConditionPreview, "match"> {
   matched?: string[];
   /** What {{node.<id>.case}} would be. */
   case?: string;
+}
+
+/** AGGREGATE TEXT inspector preview: the combined text built from the latest run (placeholders where a node didn't run). */
+export interface AggregatePreview {
+  run_id: string | null;
+  run_started_at?: string | null;
+  text: string;
+  parts: { node_id: string; name: string; text: string; sample: boolean }[];
+  error: string | null;
 }

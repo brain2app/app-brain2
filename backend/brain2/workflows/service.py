@@ -26,7 +26,8 @@ anything unknown is left as written.
 
 Join nodes (``JOIN_TYPES``) don't run once per arrival: they wait until every branch that could still reach them
 has arrived or died (skipped, other exit taken, never reached), then run once with the list of inputs
-(``RunContext.inputs``). A run can be stopped (``request_stop``): the running step finishes, nothing else starts and
+(``RunContext.inputs``, with the node each came from in ``RunContext.input_sources``). AGGREGATE TEXT
+(``op.aggregate``, rules in ``aggregate.py``) is the join node: it combines what it received into one text. A run can be stopped (``request_stop``): the running step finishes, nothing else starts and
 the run ends as ``"stopped"``.
 
 Triggers fire only while BRAIN2 runs: a scheduler thread checks schedules and calendar events every
@@ -76,7 +77,7 @@ time). Each fire has a dedupe key ``<workflow>:<node>:<event id>:<event start>``
 Every node type belongs to one category (``NODE_TYPES``), shown in the editor in this order:
 
 WHEN        trigger.manual · trigger.schedule · trigger.always · trigger.file · trigger.repo · trigger.calendar · (legacy) trigger.vault
-OPERATORS   op.if · op.case · (legacy) filter
+OPERATORS   op.if · op.case · op.aggregate · (legacy) filter
 DO          agent · vault.write · repo.command
 
 Stored type strings never change, so older workflow files keep loading. ``RESERVED_TYPES`` lists the ids
@@ -98,6 +99,7 @@ from pathlib import Path
 from typing import Any, Callable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from . import aggregate as agglib
 from . import always as alwayslib
 from . import calevent as calevlib
 from . import cases as caselib
@@ -122,6 +124,7 @@ NODE_TYPES: dict[str, str] = {
     "trigger.vault": WHEN,  # legacy: "Note changed", superseded by trigger.file
     "op.if": OPERATOR,  # IF: conditions (conditions.py), exits TRUE / FALSE, passes its input on unchanged
     "op.case": OPERATOR,  # CASE: labelled condition groups (cases.py), exits TRUE / FALSE, label in {{node.<id>.case}}
+    "op.aggregate": OPERATOR,  # AGGREGATE TEXT: join node, combines every incoming message into one (aggregate.py)
     "filter": OPERATOR,  # legacy: "Only if…", superseded by op.if
     "agent": DO,  # Ask an echo
     "vault.write": DO,  # Write a doc
@@ -131,7 +134,6 @@ NODE_TYPES: dict[str, str] = {
 # Ids reserved for node kinds that are not implemented yet: still rejected by validation.
 RESERVED_TYPES: dict[str, str] = {
     "trigger.message": WHEN,
-    "op.aggregate": OPERATOR,
     "op.set_var": OPERATOR,
     "doc.update": DO,
     "terminal.run": DO,
@@ -222,6 +224,7 @@ class RunContext:
         self.trigger = trigger
         self.trigger_data = trigger_data or {}  # named parts of the trigger payload, e.g. File changed's path
         self.inputs: list[str] = []
+        self.input_sources: list[str] = []  # the node each of ``inputs`` came from (same order)
         self.clock = clock
 
     def record(self, node: dict[str, Any], output: str, exit_: str = DEFAULT_EXIT,
@@ -457,6 +460,13 @@ class WorkflowService:
                     caselib.normalize(n["data"])
                 except condlib.ConditionError as e:
                     raise WorkflowError(f"{node_name(n) or 'CASE'}: {e}") from None
+            elif n["type"] == "op.aggregate":
+                if not isinstance(n.get("data"), dict):
+                    n["data"] = {}
+                try:
+                    agglib.normalize(n["data"])
+                except agglib.AggregateError as e:
+                    raise WorkflowError(f"{node_name(n) or 'AGGREGATE TEXT'}: {e}") from None
         types = {n["id"]: n["type"] for n in nodes}
         edges = []
         seen: set[tuple[str, str, str]] = set()
@@ -741,19 +751,20 @@ class WorkflowService:
         with self._runs_lock:
             flag = self._stops.get(run["id"]) or threading.Event()
         ctx = RunContext(payload, self._clock_value, trigger_data)
-        queue: deque[tuple[str, str]] = deque()
-        joins: dict[str, list[str]] = {}  # join node -> inputs that arrived, waiting for the other branches
+        queue: deque[tuple[str, str, str]] = deque()  # (node, input, the node the input came from)
+        # join node -> (source, input) that arrived, waiting for the other branches
+        joins: dict[str, list[tuple[str, str]]] = {}
         for s in starts:
             run["steps"].append(self._step(s, "", payload, "done"))
             ctx.record(s, payload)
             for t in out_edges.get((s["id"], DEFAULT_EXIT), []):
-                queue.append((t, payload))
+                queue.append((t, payload, s["id"]))
         self._store_run(run)
 
         def ready_join() -> str | None:
             """A waiting join node that nothing still queued or waiting can reach any more."""
             for j in joins:
-                if any(j == q or j in reach(q) for q, _ in queue):
+                if any(j == q or j in reach(q) for q, _, _ in queue):
                     continue
                 if any(j in reach(o) for o in joins if o != j):
                     continue
@@ -769,13 +780,14 @@ class WorkflowService:
                 break
             j = ready_join()
             if j is not None:
-                inputs = joins.pop(j)
+                arrived = joins.pop(j)
+                sources, inputs = [a[0] for a in arrived], [a[1] for a in arrived]
                 node_id, data = j, "\n\n".join(inputs)
             elif queue:
-                node_id, data = queue.popleft()
-                inputs = [data]
+                node_id, data, src = queue.popleft()
+                sources, inputs = [src], [data]
                 if is_join((nodes.get(node_id) or {}).get("type")):
-                    joins.setdefault(node_id, []).append(data)
+                    joins.setdefault(node_id, []).append((src, data))
                     continue
             else:
                 break
@@ -783,7 +795,7 @@ class WorkflowService:
             if not node:
                 continue
             steps += 1
-            ctx.inputs = inputs
+            ctx.inputs, ctx.input_sources = inputs, sources
             step = self._step(node, data, "", "running")
             run["steps"].append(step)
             self._store_run(run)
@@ -798,7 +810,7 @@ class WorkflowService:
                     step["exit"] = exit_
                 ctx.record(node, output, exit_, extra)
                 for t in out_edges.get((node_id, exit_), []):
-                    queue.append((t, output))
+                    queue.append((t, output, node_id))
             except Stop as e:
                 step.update(status="skipped", output=str(e), finished_at=now_iso())
             except Exception as e:  # noqa: BLE001 - recorded on the step, the rest of the run stops
@@ -979,6 +991,8 @@ class WorkflowService:
             except condlib.ConditionError as e:
                 raise WorkflowError(f"{node_name(node) or 'CASE'}: {e}") from None
             return data, ("true" if matched else "false"), {"case": caselib.label_of(matched)}
+        if kind == "op.aggregate":
+            return self._aggregate(wf, node, vars, ctx)
         if kind == "agent":
             if not self.echoes or not d.get("echo_id"):
                 raise WorkflowError("Pick the echo (agent) for this step")
@@ -1018,6 +1032,69 @@ class WorkflowService:
                 raise WorkflowError(res.get("error") or f"The command stopped with exit code {res['code']}")
             return res.get("output") or ""
         raise WorkflowError(f"{kind} can't run as a step")
+
+    @staticmethod
+    def _incoming(wf: dict, node_id: str) -> list[str]:
+        """The nodes connected into ``node_id``, in connection (edge) order, each once."""
+        return list(dict.fromkeys(e["source"] for e in wf["edges"] if e["target"] == node_id))
+
+    def _aggregate(self, wf: dict, node: dict, vars: dict[str, str], ctx: RunContext,
+                   data: dict[str, Any] | None = None) -> str:
+        """AGGREGATE TEXT: ``ctx.inputs`` (from ``ctx.input_sources``) combined into one text (aggregate.py)."""
+        d = agglib.normalize(dict(data if data is not None else (node.get("data") or {})))
+        nodes = {n["id"]: n for n in wf["nodes"]}
+        sources = list(ctx.input_sources) or [""] * len(ctx.inputs)
+        parts = list(zip(sources, ctx.inputs))
+        names = {s: agglib.label_of(nodes.get(s), s) for s in sources}
+        text, count = agglib.combine(parts, d, self._incoming(wf, node["id"]), names)
+        if not d["template"].strip():
+            return text
+        return render(d["template"], {**vars, "inputs": text, "count": str(count)}, ctx)
+
+    def aggregate_preview(self, wid: str, node_id: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
+        """AGGREGATE TEXT inspector preview: the text the node would build from the latest run. Each connected node
+        gives its latest output in that run (``sample: false``), or a placeholder when it didn't run (``sample:
+        true``). "arrival" order uses the order those nodes finished. Nothing is stored."""
+        wf = self.get(wid)
+        nodes = {n["id"]: n for n in wf["nodes"]}
+        node = nodes.get(node_id) or {"id": node_id, "type": "op.aggregate", "data": {}}
+        d = data if data is not None else (node.get("data") or {})
+        if not isinstance(d, dict):
+            raise WorkflowError("The settings must be an object")
+        try:
+            d = agglib.normalize(dict(d))
+        except agglib.AggregateError as e:
+            return {"run_id": None, "text": "", "parts": [], "error": str(e)}
+        runs = [r for r in self.runs(wid) if r.get("steps")]
+        incoming = self._incoming(wf, node_id)
+        run = next((r for r in runs if any(s.get("node_id") in incoming for s in r["steps"])), None)
+        payload = str(run["steps"][0].get("output") or "") if run else ""
+        ctx = RunContext(payload, self._clock_value, dict(run.get("trigger_data") or {}) if run else None)
+        got: dict[str, tuple[int, str]] = {}  # source -> (finish position, latest output)
+        for i, st in enumerate(run["steps"] if run else []):
+            if st.get("status") != "done":
+                continue
+            n = nodes.get(st.get("node_id")) or {"id": st.get("node_id"), "data": {}}
+            ctx.record(n, str(st.get("output") or ""), st.get("exit") or DEFAULT_EXIT)
+            if st.get("node_id") in incoming:
+                got[st["node_id"]] = (i, str(st.get("output") or ""))
+        parts: list[dict[str, Any]] = []
+        for pos, s in enumerate(incoming):
+            name = agglib.label_of(nodes.get(s), s)
+            if s in got:
+                parts.append({"node_id": s, "name": name, "text": got[s][1], "sample": False, "at": got[s][0]})
+            else:
+                parts.append({"node_id": s, "name": name, "text": f"(the output of {name})", "sample": True,
+                              "at": 10_000 + pos})
+        arrival = sorted(parts, key=lambda p: p["at"])
+        ctx.inputs = [p["text"] for p in arrival]
+        ctx.input_sources = [p["node_id"] for p in arrival]
+        vars = self._vars(wf, "\n\n".join(ctx.inputs), payload)
+        text = self._aggregate(wf, node, vars, ctx, d)
+        for p in parts:
+            p.pop("at")
+        return {"run_id": run["id"] if run else None, "run_started_at": run.get("started_at") if run else None,
+                "text": text[:20_000], "parts": parts, "error": None if incoming else "Connect nodes into this AGGREGATE TEXT"}
 
     def condition_preview(self, wid: str, node_id: str | None = None, data: dict[str, Any] | None = None,
                           input: str | None = None) -> dict[str, Any]:

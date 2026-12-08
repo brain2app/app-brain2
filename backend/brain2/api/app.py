@@ -1006,6 +1006,11 @@ def create_app(
         """IF condition builder: evaluates the conditions against the workflow's latest run (nothing is stored)."""
         return workflows.condition_preview(wid, body.node_id, body.data, body.input)
 
+    @app.post("/api/workflows/{wid}/aggregate/preview", dependencies=[api])
+    def workflow_aggregate_preview(wid: str, body: ConditionPreviewBody):
+        """AGGREGATE TEXT inspector: the combined text from the latest run's outputs (nothing is stored)."""
+        return workflows.aggregate_preview(wid, body.node_id or "", body.data)
+
     @app.get("/api/workflows/{wid}/runs", dependencies=[api])
     def workflow_runs(wid: str):
         return workflows.runs(wid)
