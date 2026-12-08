@@ -2,6 +2,10 @@
 .echo-card { position: relative; text-align: left; cursor: pointer; }
 .echo-card > .icon, .echo-card > .emoji-icon { color: var(--accent); }
 .echo-card .kind-badge { margin: 4px 0 0; align-self: flex-start; }
+.echo-card .kind-badge.echo-key-missing { display: inline-flex; align-items: center; gap: 4px; margin-top: 2px; background: color-mix(in srgb, var(--danger) 14%, transparent); color: var(--danger); }
+.echo-key-warning { align-items: center; max-width: 720px; }
+.echo-key-warning > div { flex: 1; }
+.echo-key-warning p { margin: 2px 0 0; }
 .echo-card-actions { position: absolute; top: 8px; right: 8px; display: flex; gap: 2px; opacity: 0; transition: opacity 0.12s; }
 .echo-card:hover .echo-card-actions, .echo-card:focus-within .echo-card-actions { opacity: 1; }
 .icon-button.danger:hover { color: var(--danger); }

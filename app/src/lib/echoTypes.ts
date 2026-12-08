@@ -23,6 +23,8 @@ export interface EchoInfo {
   /** Folder terminal agents run in; null = the user's home folder. */
   cwd?: string | null;
   has_key: boolean;
+  /** An API agent synced from another computer that used a key there: set one here (keys are never synced). */
+  key_missing?: boolean;
   sort_order: number;
   created_at: string;
   updated_at: string;

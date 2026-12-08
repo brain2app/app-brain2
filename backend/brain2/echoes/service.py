@@ -183,11 +183,13 @@ class EchoService:
         meta["file_text"] = file_text
         meta["file_error"] = file_error
         meta["has_key"] = bool(self.secrets.get(self._key_name(meta["id"])))
+        # An API echo that had a key on another computer (Sync & Backup never copies keys) needs one here.
+        meta["key_missing"] = meta.get("kind") == "api" and bool(meta.get("uses_api_key")) and not meta["has_key"]
         return meta
 
     def _write(self, d: Path, echo: dict[str, Any]) -> None:
         d.mkdir(parents=True, exist_ok=True)
-        meta = {k: v for k, v in echo.items() if k not in TEXTS and k not in ("has_key", "api_key", "file_text", "file_error")}
+        meta = {k: v for k, v in echo.items() if k not in TEXTS and k not in ("has_key", "key_missing", "api_key", "file_text", "file_error")}
         _atomic(d / "echo.json", json.dumps(meta, indent=2, ensure_ascii=False) + "\n")
         for key in TEXTS:
             _atomic(d / f"{key}.md", echo.get(key) or "")
@@ -282,7 +284,7 @@ class EchoService:
 
     def copy(self, echo_id: str) -> dict[str, Any]:
         src = self.get(echo_id)
-        data = {k: v for k, v in src.items() if k not in ("id", "created_at", "updated_at", "has_key", "sort_order", "file_text", "file_error")}
+        data = {k: v for k, v in src.items() if k not in ("id", "created_at", "updated_at", "has_key", "key_missing", "sort_order", "file_text", "file_error")}
         data["name"] = f"{src['name']} copy"[:NAME_MAX]
         key = self.secrets.get(self._key_name(echo_id))
         if key:

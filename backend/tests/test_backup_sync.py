@@ -279,7 +279,9 @@ def test_api(terms, remote, tmp_path, monkeypatch):
         r = c.post("/api/backup/sync", json={"module": "configs"})
         assert r.status_code == 200 and r.json()["results"]["configs"]["state"] == "synced"
         assert CONFIGS in heads(remote)
-        assert c.post("/api/backup/sync", json={"module": "echoes"}).status_code == 400
+        r = c.post("/api/backup/sync", json={"module": "echoes"})
+        assert r.status_code == 200 and r.json()["results"]["echoes"]["state"] == "synced"
+        assert c.post("/api/backup/sync", json={"module": "nope"}).status_code == 400
         assert c.post("/api/backup/configs/resolve", json={"choices": {}}).status_code == 400
         assert c.post("/api/backup/configs/abort").status_code == 200
         m = {x["id"]: x for x in c.get("/api/backup/status").json()["modules"]}

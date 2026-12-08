@@ -22,6 +22,8 @@ from ..sync.backup import BackupService, backup_router
 from ..sync.boards_module import BoardsModule
 from ..sync.calendars_module import CalendarsModule
 from ..sync.configs_module import ConfigsModule
+from ..sync.echoes_module import EchoesModule
+from ..sync.workflows_module import WorkflowsModule
 from ..db import Database
 from ..accounts.providers import ProviderError
 from ..accounts.secrets import default_secrets
@@ -398,6 +400,8 @@ def create_app(
     backup.register(ConfigsModule(db, bus.publish))
     backup.register(CalendarsModule(calendars, Path(config.home) / "internal-sync" / "calendars.items.json"))
     backup.register(BoardsModule(boards, Path(config.home) / "internal-sync" / "boards.items.json"))
+    backup.register(EchoesModule(echoes, Path(config.home) / "internal-sync" / "echoes.items.json"))
+    backup.register(WorkflowsModule(workflows, Path(config.home) / "internal-sync" / "workflows.items.json"))
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
