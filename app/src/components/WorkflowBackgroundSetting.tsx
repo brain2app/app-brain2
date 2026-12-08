@@ -10,6 +10,7 @@ export function WorkflowBackgroundSetting() {
   const update = useApp((s) => s.updateSettings);
   const titleId = useId();
   const descId = useId();
+  const tray = config.tray !== false; // false: a Linux desktop without a system tray
   return (
     <>
       <h3>Workflow</h3>
@@ -17,10 +18,10 @@ export function WorkflowBackgroundSetting() {
         <div className="setting-info">
           <div className="setting-title" id={titleId}>Run workflows in the background</div>
           <div className="setting-description" id={descId}>
-            {backgroundDescription(config.platform, isElectron)}
+            {backgroundDescription(config.platform, isElectron, tray)}
             {isElectron && (
               <div className="setting-hint" data-testid="background-state">
-                {closeBehaviour(config.platform, on)} {NEVER_AT_LOGIN}
+                {closeBehaviour(config.platform, on, tray)} {NEVER_AT_LOGIN}
               </div>
             )}
           </div>

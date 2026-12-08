@@ -64,12 +64,14 @@ export function pausedSinceText(since: string | null, now: Date = new Date()): s
 
 /**
  * The hint under Settings → Workflow → "Pause background workflows": when it was paused and, on macOS with
- * background mode ON, that the menu bar icon has the same switch. Empty when there is nothing to say.
+ * background mode ON, that the menu bar icon has the same switch (``tray``: the system tray icon on Windows / Linux).
+ * Empty when there is nothing to say.
  */
-export function pauseHint(opts: { paused: boolean; since: string | null; menuBar: boolean; now?: Date }): string {
+export function pauseHint(opts: { paused: boolean; since: string | null; menuBar: boolean; tray?: boolean; now?: Date }): string {
   const parts: string[] = [];
   if (opts.paused) parts.push(`${pausedSinceText(opts.since, opts.now)}.`);
   if (opts.menuBar) parts.push("Also in the BRAIN2 menu bar icon.");
+  else if (opts.tray) parts.push("Also in the BRAIN2 system tray icon.");
   return parts.join(" ");
 }
 

@@ -1,7 +1,8 @@
 // Access to the Electron preload bridge, with browser fallbacks for server mode.
 
 interface Bridge {
-  config: { baseUrl: string; token: string; platform: string };
+  /** ``tray``: false on a Linux desktop without a system tray (desktop app only). */
+  config: { baseUrl: string; token: string; platform: string; tray?: boolean };
   pickFolder(): Promise<string | null>;
   pickFile?(opts?: { defaultPath?: string; filters?: { name: string; extensions: string[] }[] }): Promise<string | null>;
   openWindow(query: Record<string, string>): Promise<void>;
@@ -54,7 +55,7 @@ export function saveServer(server: SavedServer | null) {
   }
 }
 
-function browserConfig() {
+function browserConfig(): Bridge["config"] {
   if (isNativeMobile) {
     const server = savedServer();
     return { baseUrl: server?.baseUrl ?? "", token: server?.token ?? "", platform: "android" };

@@ -1,7 +1,7 @@
 // Pause background workflows: the Settings → Workflow row and the banner on the Workflow home while paused.
 import { useEffect, useId } from "react";
 import { Icon } from "../components/Icon";
-import { isElectron, isMac } from "../lib/bridge";
+import { config, isElectron, isMac } from "../lib/bridge";
 import { reportError, useApp } from "../store";
 import { pauseHint, sinceText, usePause } from "./pause";
 
@@ -17,7 +17,9 @@ function useLoadedPause() {
 export function PauseSettingRow() {
   const { paused, since, busy } = useLoadedPause();
   const background = useApp((s) => s.settings.backgroundWorkflows === true);
-  const hint = pauseHint({ paused, since, menuBar: isElectron && isMac && background });
+  const hint = pauseHint({ paused, since, menuBar: isElectron && isMac && background,
+    tray: isElectron && !isMac && background && config.tray !== false,
+  });
   const titleId = useId();
   const descId = useId();
   return (

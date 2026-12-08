@@ -12,12 +12,16 @@
 
 /**
  * What a window 'close' should do. `others` counts the other app windows (visible or hidden).
- * Only the last window of a background-mode app on macOS is hidden instead of closed; everywhere else the window
- * closes (Windows/Linux keep the app alive through `keepAliveWhenAllClosed`).
+ * Background mode ON keeps the last window around instead of closing it:
+ *   - macOS: "hide" (menu bar icon, Dock);
+ *   - Windows / Linux with a tray icon (`tray`): "hide" to the tray, a click on the icon shows it again;
+ *   - Linux without a tray (stock GNOME): "minimize", so the window can still be found in the dock / taskbar.
+ * Every other close really closes (Windows/Linux keep the app alive through `keepAliveWhenAllClosed`).
  */
-function closeAction({ platform, background, quitting, others }) {
-  if (quitting || !background) return "close";
-  return platform === "darwin" && others === 0 ? "hide" : "close";
+function closeAction({ platform, background, quitting, others, tray = false }) {
+  if (quitting || !background || others > 0) return "close";
+  if (platform === "darwin") return "hide";
+  return tray ? "hide" : "minimize";
 }
 
 /** Whether the app stays alive once every window is gone. */
@@ -205,6 +209,7 @@ function setupBackground(deps) {
   let paused = false; // background workflows paused (tray "Pause background workflows"; kept by the backend)
   let config = null;
   let eventBridge = null;
+  let trayShown = () => false; // whether the tray icon exists right now (Windows / Linux close-to-tray)
 
   const alive = () => [...windows].filter((w) => !w.isDestroyed());
   const visible = () => alive().filter((w) => w.isVisible());
@@ -233,6 +238,8 @@ function setupBackground(deps) {
     on = next;
     applyThrottling();
     emitStatus();
+    // Windows / Linux: turning it OFF removes the tray icon, so a window hidden in the tray comes back.
+    if (!on && platform !== "darwin" && alive().length && visible().length === 0) showWindow();
   }
 
   /** Registers an app window: close-to-background, re-show notification, throttling. */
@@ -241,7 +248,11 @@ function setupBackground(deps) {
     win.webContents.setBackgroundThrottling(!on);
     win.on("close", (event) => {
       const others = alive().filter((w) => w !== win).length;
-      if (closeAction({ platform, background: on, quitting: !!app.isQuitting, others }) === "hide") {
+      const action = closeAction({ platform, background: on, quitting: !!app.isQuitting, others, tray: !!trayShown() });
+      if (action === "minimize") {
+        event.preventDefault();
+        win.minimize();
+      } else if (action === "hide") {
         event.preventDefault();
         if (win.isFullScreen()) {
           // A fullscreen window must leave fullscreen first, or macOS leaves a black space behind.
@@ -375,6 +386,10 @@ function setupBackground(deps) {
   return {
     isOn: () => on,
     set,
+    /** The tray tells whether its icon exists (closing hides to the tray only then). */
+    setTrayProbe(fn) {
+      trayShown = typeof fn === "function" ? fn : () => false;
+    },
     track,
     showWindow,
     start,

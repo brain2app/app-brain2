@@ -7,7 +7,8 @@ const fs = require("node:fs");
 const net = require("node:net");
 const path = require("node:path");
 const { setupBackground } = require("./background.cjs");
-const { setupTray } = require("./tray.cjs");
+const { detectLinuxTray, setupTray } = require("./tray.cjs");
+const { stopProcess } = require("./backendProcess.cjs");
 
 const isMac = process.platform === "darwin";
 const isWin = process.platform === "win32";
@@ -19,6 +20,8 @@ const ICON_PNG = path.join(RESOURCES, "icon.png");
 
 let backend = null;
 let backendConfig = null; // { baseUrl, token }
+// Whether this desktop shows tray icons (Linux: detected at startup; false = closing minimises in background mode).
+let trayAvailable = true;
 
 // ---------------------------------------------------------------- backend
 /** The self-contained backend shipped inside installed builds (PyInstaller, see backend/packaging). */
@@ -88,10 +91,12 @@ async function startBackend() {
   await waitForHealth(backendConfig.baseUrl);
 }
 
+let backendStopped = false;
 function stopBackend() {
-  if (backend && backend.exitCode === null) {
-    backend.kill();
-  }
+  // Quit (tray, menu, signal) ends the backend and, on Windows, its whole process tree: no orphan python left.
+  if (!backend || backendStopped) return;
+  backendStopped = true;
+  stopProcess(backend);
 }
 
 // ---------------------------------------------------------------- windows
@@ -153,15 +158,21 @@ function showAndSend(action, payload) {
   else send();
 }
 
-// Background mode's menu bar icon (macOS; created and removed with the setting).
+// Background mode's menu bar (macOS) / system tray (Windows, Linux) icon, created and removed with the setting.
 let tray = null;
-function startTray() {
+async function startTray() {
+  if (process.platform === "linux") {
+    const found = await detectLinuxTray();
+    trayAvailable = found.available;
+    if (!found.available) console.log(`[brain2] no system tray (${found.reason}): background mode minimises the window instead`);
+  }
   tray = setupTray({
     Tray,
     Menu,
     nativeImage,
     background,
     resourcesDir: RESOURCES,
+    supported: trayAvailable,
     actions: {
       open: () => background.showWindow(),
       monitor: () => showAndSend("workflows-monitor"),
@@ -171,7 +182,8 @@ function startTray() {
   // e2e hook: drive the menu bar icon without clicking the real menu bar.
   if (process.env.BRAIN2_E2E) {
     global.__brain2E2E = {
-      tray: () => ({ exists: !!tray.tray(), items: tray.items(), status: background.status() }),
+      tray: () => ({ exists: !!tray.tray(), supported: tray.supported, items: tray.items(), status: background.status() }),
+      backendPid: () => (backend ? backend.pid : null),
       clickTray: (id) => tray.click(id),
       background,
     };
@@ -267,7 +279,7 @@ function buildMenu() {
 
 // ---------------------------------------------------------------- IPC
 ipcMain.on("brain2:config", (event) => {
-  event.returnValue = { ...backendConfig, platform: process.platform };
+  event.returnValue = { ...backendConfig, platform: process.platform, tray: trayAvailable };
 });
 // Export to PDF: print a self-contained HTML page (the rendered note) in a hidden window.
 const PDF_KEYS = ["pageSize", "landscape", "scale", "margins", "printBackground", "preferCSSPageSize",
@@ -361,6 +373,8 @@ if (!gotLock) {
 
   app.whenReady().then(async () => {
     app.setName("BRAIN2");
+    // Windows: tray tooltips and notifications are attributed to BRAIN2 (the installer's appId).
+    if (isWin) app.setAppUserModelId("app.brain2.desktop");
     // Dev runs show Electron's icon in the Dock otherwise (installed builds use the bundle icon).
     if (isMac && !app.isPackaged && fs.existsSync(ICON_PNG)) app.dock?.setIcon(ICON_PNG);
     try {
@@ -382,7 +396,7 @@ if (!gotLock) {
     session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(ALLOWED.has(permission)));
     session.defaultSession.setPermissionCheckHandler((_wc, permission) => ALLOWED.has(permission));
     await background.start(backendConfig);
-    startTray();
+    await startTray();
     createWindow();
     app.on("activate", () => {
       // Dock click: re-create the window, or show the one hidden by background mode.

@@ -24,6 +24,16 @@ describe("background mode setting", () => {
   it("states where BRAIN2 goes when on", () => {
     expect(closeBehaviour("darwin", true)).toMatch(/^On:.*menu bar/);
     expect(closeBehaviour("win32", true)).toMatch(/^On:.*system tray/);
+    expect(closeBehaviour("linux", true, true)).toMatch(/^On:.*system tray/);
+  });
+
+  it("explains the minimise fallback on a Linux desktop without a tray", () => {
+    expect(closeBehaviour("linux", true, false)).toMatch(/^On:.*no system tray.*minimizes/);
+    expect(closeBehaviour("linux", false, false)).toMatch(/^Off:.*quits/);
+    expect(closeBehaviour("darwin", true, false)).toMatch(/menu bar/); // macOS always has the menu bar
+    expect(backgroundDescription("linux", true, false)).not.toMatch(/tray/);
+    expect(backgroundDescription("linux", true, false)).toMatch(/File menu/);
+    expect(backgroundDescription("win32", true, true)).toMatch(/tray icon/);
   });
 
   it("points browser users to the desktop app", () => {

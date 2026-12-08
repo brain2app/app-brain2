@@ -19,10 +19,16 @@ describe("closing windows", () => {
     expect(keepAliveWhenAllClosed({ platform: "linux", background: false })).toBe(false);
   });
 
-  it("ON: the last window hides on macOS, closes elsewhere while the app stays alive", () => {
+  it("ON: the last window hides (menu bar / tray), or minimises on a Linux desktop without a tray", () => {
     expect(closeAction({ platform: "darwin", background: true, quitting: false, others: 0 })).toBe("hide");
     expect(closeAction({ platform: "darwin", background: true, quitting: false, others: 1 })).toBe("close");
-    expect(closeAction({ platform: "win32", background: true, quitting: false, others: 0 })).toBe("close");
+    for (const platform of ["win32", "linux"]) {
+      expect(closeAction({ platform, background: true, quitting: false, others: 0, tray: true })).toBe("hide");
+      expect(closeAction({ platform, background: true, quitting: false, others: 1, tray: true })).toBe("close");
+      expect(closeAction({ platform, background: true, quitting: false, others: 0, tray: false })).toBe("minimize");
+      expect(closeAction({ platform, background: false, quitting: false, others: 0, tray: true })).toBe("close");
+      expect(closeAction({ platform, background: true, quitting: true, others: 0, tray: true })).toBe("close");
+    }
     expect(keepAliveWhenAllClosed({ platform: "win32", background: true })).toBe(true);
     expect(keepAliveWhenAllClosed({ platform: "linux", background: true })).toBe(true);
   });
@@ -137,11 +143,12 @@ class FakeWindow extends EventEmitter {
   }
   isDestroyed() { return this.destroyed; }
   isVisible() { return this.visible; }
-  isMinimized() { return false; }
+  isMinimized() { return !!this.minimized; }
+  minimize() { this.minimized = true; }
   isFullScreen() { return false; }
   hide() { this.visible = false; }
   show() { this.visible = true; this.emit("show"); }
-  restore() {}
+  restore() { this.minimized = false; }
   focus() {}
   /** What Electron does on a close request. */
   requestClose() {
@@ -192,15 +199,60 @@ describe("setupBackground", () => {
     expect(w.sent).toContain("brain2:window-shown");
   });
 
-  it("ON (Windows): windows close, the app stays alive and a second launch creates a window", () => {
+  it("ON (Windows): extra windows close; with none left the app stays alive and a second launch creates one", () => {
     const { bg, ipc, createWindow, created } = wire("win32");
+    bg.setTrayProbe(() => true);
     ipc.emit("brain2:background", {}, true);
-    const w = createWindow();
-    expect(w.requestClose()).toBe(true);
+    const w1 = createWindow();
+    const w2 = createWindow();
+    expect(w1.requestClose()).toBe(true); // not the last one
+    w2.destroyed = true; // e.g. destroyed by the OS
+    w2.emit("closed");
+    expect(bg.windows()).toHaveLength(0);
     expect(bg.keepAlive()).toBe(true);
     bg.showWindow();
-    expect(created).toHaveLength(2);
+    expect(created).toHaveLength(3);
     expect(bg.windows()).toHaveLength(1);
+  });
+
+  it("ON (Windows) with the tray icon: closing hides to the tray, the tray shows it again", () => {
+    const { bg, ipc, createWindow, created } = wire("win32");
+    bg.setTrayProbe(() => true);
+    ipc.emit("brain2:background", {}, true);
+    const w = createWindow();
+    expect(w.requestClose()).toBe(false);
+    expect(w.visible).toBe(false);
+    expect(bg.windows()).toHaveLength(1);
+    bg.showWindow();
+    expect(created).toHaveLength(1);
+    expect(w.visible).toBe(true);
+    expect(w.sent).toContain("brain2:window-shown");
+  });
+
+  it("ON (Linux) without a tray: closing minimises the window, which stays in the taskbar", () => {
+    const { bg, ipc, createWindow } = wire("linux");
+    bg.setTrayProbe(() => false);
+    ipc.emit("brain2:background", {}, true);
+    const w = createWindow();
+    expect(w.requestClose()).toBe(false);
+    expect(w.minimized).toBe(true);
+    expect(w.visible).toBe(true);
+    bg.showWindow();
+    expect(w.minimized).toBe(false);
+  });
+
+  it("turning OFF on Windows/Linux brings a window hidden in the tray back", () => {
+    const { bg, ipc, createWindow } = wire("linux");
+    bg.setTrayProbe(() => true);
+    ipc.emit("brain2:background", {}, true);
+    const w = createWindow();
+    w.requestClose();
+    expect(w.visible).toBe(false);
+    ipc.emit("brain2:background", {}, false);
+    expect(w.visible).toBe(true);
+    // OFF: closing really closes and the app quits on Windows/Linux.
+    expect(w.requestClose()).toBe(true);
+    expect(bg.keepAlive()).toBe(false);
   });
 
   it("a real quit closes hidden windows too", () => {

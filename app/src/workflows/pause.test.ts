@@ -44,6 +44,7 @@ describe("pause background workflows (renderer)", () => {
     expect(pauseHint({ paused: false, since: null, menuBar: true })).toBe("Also in the BRAIN2 menu bar icon.");
     expect(pauseHint({ paused: true, since: at, menuBar: false, now })).toMatch(/^Paused since .*05.*\.$/);
     expect(pauseHint({ paused: true, since: null, menuBar: true, now })).toBe("Paused. Also in the BRAIN2 menu bar icon.");
+    expect(pauseHint({ paused: false, since: null, menuBar: false, tray: true })).toBe("Also in the BRAIN2 system tray icon.");
   });
 
   it("tray Monitor opens Workflow → Monitor, also when the home is already on screen", () => {

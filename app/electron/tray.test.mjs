@@ -2,20 +2,26 @@
 // line, pause/resume through the backend, and the background controller's pause state.
 import { createRequire } from "node:module";
 import { EventEmitter } from "node:events";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const require = createRequire(import.meta.url);
-const { trayWanted, trayIconPath, statusLine, trayTooltip, trayMenuItems, trayMenuTemplate, setupTray } = require("./tray.cjs");
+const {
+  trayWanted, trayIconPath, statusLine, trayTooltip, trayMenuItems, trayMenuTemplate, setupTray, linuxTrayDecision,
+  parseNameHasOwner, detectLinuxTray,
+} = require("./tray.cjs");
+const { buildIco, readIco } = require("../../scripts/ico.cjs");
 const { RunTracker, setupBackground } = require("./background.cjs");
 
 describe("menu bar icon: pure parts", () => {
-  it("exists only on macOS while background mode is ON", () => {
-    expect(trayWanted({ platform: "darwin", background: true })).toBe(true);
-    expect(trayWanted({ platform: "darwin", background: false })).toBe(false);
-    expect(trayWanted({ platform: "win32", background: true })).toBe(false); // W4-28
-    expect(trayWanted({ platform: "linux", background: true })).toBe(false);
+  it("exists on macOS, Windows and Linux while background mode is ON (not on a Linux desktop without a tray)", () => {
+    for (const platform of ["darwin", "win32", "linux"]) {
+      expect(trayWanted({ platform, background: true })).toBe(true);
+      expect(trayWanted({ platform, background: false })).toBe(false);
+    }
+    expect(trayWanted({ platform: "linux", background: true, supported: false })).toBe(false);
+    expect(trayWanted({ platform: "freebsd", background: true })).toBe(false);
   });
 
   it("uses the generated template image (black + alpha, @1x and @2x)", () => {
@@ -36,6 +42,15 @@ describe("menu bar icon: pure parts", () => {
     expect(trayMenuItems({ label: "No runs yet", paused: true }).find((i) => i.id === "pause").checked).toBe(true);
   });
 
+  it("Windows / Linux: same menu, without the macOS ⌘Q shortcut", () => {
+    for (const platform of ["win32", "linux"]) {
+      const items = trayMenuItems({ label: "No runs yet" }, platform);
+      expect(items.filter((i) => i.id).map((i) => i.id)).toEqual(["open", "monitor", "status", "pause", "quit"]);
+      expect(items.find((i) => i.id === "quit").accelerator).toBeUndefined();
+    }
+    expect(trayMenuItems({ label: "x" }, "darwin").find((i) => i.id === "quit").accelerator).toBe("CmdOrCtrl+Q");
+  });
+
   it("status line and tooltip say when paused", () => {
     expect(statusLine(null)).toBe("No runs yet");
     expect(statusLine({ label: "Last run: done at 14:05", paused: false })).toBe("Last run: done at 14:05");
@@ -53,6 +68,91 @@ describe("menu bar icon: pure parts", () => {
     expect(quit.registerAccelerator).toBe(false);
     expect(tpl.find((i) => i.label === "x").click).toBeUndefined(); // the status line does nothing
     expect(tpl.every((i) => !("id" in i))).toBe(true);
+  });
+});
+
+describe("tray icons per platform", () => {
+  const build = resolve(import.meta.dirname, "..", "build");
+
+  it("Windows uses a multi-size .ico (16-48 px at every display scaling)", () => {
+    const file = trayIconPath(build, "win32");
+    expect(file.endsWith("brain2-tray.ico")).toBe(true);
+    const sizes = readIco(readFileSync(file)).map((e) => e.size);
+    for (const s of [16, 20, 24, 32, 40, 48]) expect(sizes).toContain(s);
+  });
+
+  it("Linux uses a color PNG with a @2x companion", () => {
+    const file = trayIconPath(build, "linux");
+    expect(file.endsWith("brain2-tray.png")).toBe(true);
+    const png = readFileSync(file);
+    expect(png.subarray(1, 4).toString()).toBe("PNG");
+    expect(png.readUInt32BE(16)).toBe(32); // width
+    expect(existsSync(file.replace(".png", "@2x.png"))).toBe(true);
+  });
+
+  it("buildIco / readIco round-trip", () => {
+    const a = Buffer.from("aaaa");
+    const b = Buffer.from("bbbbbbbb");
+    const ico = buildIco([{ size: 16, png: a }, { size: 256, png: b }]);
+    const dir = readIco(ico);
+    expect(dir).toEqual([
+      { size: 16, bytes: 4, offset: 6 + 32 },
+      { size: 256, bytes: 8, offset: 6 + 32 + 4 },
+    ]);
+    expect(ico.subarray(dir[1].offset).toString()).toBe("bbbbbbbb");
+    expect(() => buildIco([{ size: 300, png: a }])).toThrow();
+  });
+});
+
+describe("Linux tray detection", () => {
+  it("parses gdbus and dbus-send answers", () => {
+    expect(parseNameHasOwner("(true,)\n")).toBe(true);
+    expect(parseNameHasOwner("(false,)")).toBe(false);
+    expect(parseNameHasOwner("method return time=1 sender=org.freedesktop.DBus\n   boolean true\n")).toBe(true);
+    expect(parseNameHasOwner("   boolean false")).toBe(false);
+    expect(parseNameHasOwner("")).toBe(null);
+  });
+
+  it("a StatusNotifierWatcher (KDE, GNOME + AppIndicator) means a tray", () => {
+    expect(linuxTrayDecision({ watcher: true, env: { XDG_CURRENT_DESKTOP: "GNOME" } }).available).toBe(true);
+    expect(linuxTrayDecision({ watcher: true, env: { XDG_CURRENT_DESKTOP: "KDE", WAYLAND_DISPLAY: "wayland-0" } }).available).toBe(true);
+  });
+
+  it("stock GNOME without the watcher has none: fall back to minimising", () => {
+    expect(linuxTrayDecision({ watcher: false, env: { XDG_CURRENT_DESKTOP: "GNOME", DISPLAY: ":0" } })).toEqual({ available: false, reason: "no StatusNotifierWatcher" });
+    expect(linuxTrayDecision({ watcher: null, env: { XDG_CURRENT_DESKTOP: "GNOME" } }).available).toBe(false);
+    expect(linuxTrayDecision({ watcher: null, env: { XDG_CURRENT_DESKTOP: "ubuntu:GNOME" } }).available).toBe(true);
+  });
+
+  it("X11 desktops with an XEmbed tray show the fallback icon", () => {
+    expect(linuxTrayDecision({ watcher: false, env: { XDG_CURRENT_DESKTOP: "XFCE", DISPLAY: ":0" } }).available).toBe(true);
+    expect(linuxTrayDecision({ watcher: false, env: { XDG_CURRENT_DESKTOP: "X-Cinnamon", DISPLAY: ":0" } }).available).toBe(true);
+    expect(linuxTrayDecision({ watcher: false, env: { XDG_CURRENT_DESKTOP: "XFCE" } }).available).toBe(false); // no X11
+  });
+
+  it("BRAIN2_TRAY forces it either way", () => {
+    expect(linuxTrayDecision({ watcher: false, env: { BRAIN2_TRAY: "1" } }).available).toBe(true);
+    expect(linuxTrayDecision({ watcher: true, env: { BRAIN2_TRAY: "off" } }).available).toBe(false);
+  });
+
+  it("asks the session bus with gdbus, then dbus-send", async () => {
+    const calls = [];
+    const execFile = (cmd, args, opts, cb) => {
+      calls.push(cmd);
+      if (cmd === "gdbus") cb(new Error("ENOENT"));
+      else cb(null, "   boolean true\n");
+    };
+    expect(await detectLinuxTray({ env: { XDG_CURRENT_DESKTOP: "GNOME" }, execFile })).toEqual({ available: true, reason: "StatusNotifierWatcher" });
+    expect(calls).toEqual(["gdbus", "dbus-send"]);
+  });
+
+  it("no bus tools: decides from the desktop; a forced value skips the bus", async () => {
+    const failing = (_c, _a, _o, cb) => cb(new Error("ENOENT"));
+    expect((await detectLinuxTray({ env: { XDG_CURRENT_DESKTOP: "GNOME" }, execFile: failing })).available).toBe(false);
+    expect((await detectLinuxTray({ env: { XDG_CURRENT_DESKTOP: "KDE" }, execFile: failing })).available).toBe(true);
+    const never = vi.fn();
+    expect((await detectLinuxTray({ env: { BRAIN2_TRAY: "0" }, execFile: never })).available).toBe(false);
+    expect(never).not.toHaveBeenCalled();
   });
 });
 
@@ -84,6 +184,8 @@ class FakeTray {
   setContextMenu(m) { this.menu = m; }
   setToolTip(t) { this.tooltip = t; }
   setTitle(t) { this.title = t; }
+  on(event, cb) { (this.handlers ||= {})[event] = cb; }
+  emit(event) { this.handlers?.[event]?.(); }
 }
 const Menu = { buildFromTemplate: (t) => t };
 const nativeImage = {
@@ -127,13 +229,13 @@ describe("setupTray", () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
-  async function wire(platform = "darwin") {
+  async function wire(platform = "darwin", supported = true) {
     const ipc = new EventEmitter();
     const app = { isQuitting: false };
     const bg = setupBackground({ app, ipcMain: ipc, shell: { beep: vi.fn() }, Notification: null, createWindow: () => null, platform });
     await bg.start({ baseUrl: "http://127.0.0.1:8831", token: "tok" });
     const actions = { open: vi.fn(), monitor: vi.fn(), quit: vi.fn() };
-    const tray = setupTray({ Tray: FakeTray, Menu, nativeImage, background: bg, resourcesDir: "/res", platform, actions });
+    const tray = setupTray({ Tray: FakeTray, Menu, nativeImage, background: bg, resourcesDir: "/res", platform, supported, actions });
     return { ipc, bg, tray, actions, ws: FakeSocket.all.at(-1) };
   }
 
@@ -168,10 +270,33 @@ describe("setupTray", () => {
     expect(tray.items().find((i) => i.id === "status").label).toMatch(/^Last run: failed at /);
   });
 
-  it("never on Windows/Linux (their tray is W4-28)", async () => {
+  it("Windows: a color .ico in the notification area; left click opens the window", async () => {
     backend.background = true;
-    const { tray } = await wire("win32");
-    expect(tray.tray()).toBeNull();
+    const { tray, actions } = await wire("win32");
+    const t = tray.tray();
+    expect(t).not.toBeNull();
+    expect(t.image.path).toBe(trayIconPath("/res", "win32"));
+    expect(t.image.template).toBe(false);
+    t.emit("click");
+    expect(actions.open).toHaveBeenCalledOnce();
+    expect(t.menu.map((i) => i.label).filter(Boolean)).toContain("Quit BRAIN2");
+  });
+
+  it("macOS: a click only opens the menu (no click handler)", async () => {
+    backend.background = true;
+    const { tray } = await wire("darwin");
+    expect(tray.tray().handlers?.click).toBeUndefined();
+  });
+
+  it("Linux: a PNG icon; none on a desktop without a tray", async () => {
+    backend.background = true;
+    const { tray } = await wire("linux");
+    expect(tray.tray().image.path).toBe(trayIconPath("/res", "linux"));
+    expect(tray.supported).toBe(true);
+    tray.destroy();
+    const fallback = (await wire("linux", false)).tray;
+    expect(fallback.tray()).toBeNull();
+    expect(fallback.supported).toBe(false);
   });
 
   it("status line updates live from the event stream", async () => {
