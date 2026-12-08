@@ -17,7 +17,7 @@ import type {
 } from "./repoTypes";
 import type { BoardInfo, BoardTemplate, GhBoard, GhProjectRef, VaultKanban } from "./boardTypes";
 import type { EchoCliInfo, EchoInfo, EchoModelOptions, EchoRunResult } from "./echoTypes";
-import type { WfEdge, WfNode, WfRun, Workflow, WfMonitorDay } from "./workflowTypes";
+import type { Clock, TimezoneInfo, WfEdge, WfNode, WfRun, Workflow, WfMonitorDay } from "./workflowTypes";
 import type { Account, CalEvent, Calendar, CalendarSource, Connectors, DetectedProvider, EventInput, OAuthFlow, OAuthStatus, RemoteCalendar } from "./calTypes";
 
 export class ApiError extends Error {
@@ -226,6 +226,18 @@ export const workflowApi = {
   stopRun: (id: string, runId: string) => request<WfRun>("POST", `${w(id)}/runs/${encodeURIComponent(runId)}/stop`),
   /** One local day (YYYY-MM-DD): runs that happened and runs planned. */
   monitor: (day: string) => request<WfMonitorDay>("GET", `/api/workflows/monitor?day=${encodeURIComponent(day)}`),
+};
+
+const ck = (id: string) => `/api/clocks/${encodeURIComponent(id)}`;
+
+export const clockApi = {
+  /** The OS clock first, then the user's clocks. */
+  list: () => request<Clock[]>("GET", "/api/clocks"),
+  timezones: () => request<TimezoneInfo[]>("GET", "/api/clocks/timezones"),
+  create: (name: string, tz: string) => request<Clock>("POST", "/api/clocks", { name, tz }),
+  update: (id: string, body: { name?: string; tz?: string }) => request<Clock>("PATCH", ck(id), body),
+  /** Refused (400) while an On Schedule trigger uses the clock; the message names the workflows. */
+  remove: (id: string) => request<{ ok: true }>("DELETE", ck(id)),
 };
 
 const e = (id: string) => `/api/echoes/${encodeURIComponent(id)}`;

@@ -11,6 +11,7 @@ import { Icon } from "./Icon";
 import { Modal } from "./Modal";
 import { VaultSettingsSection } from "../vaultSync";
 import { ConnectorsSection } from "../connectors/ConnectorsSection";
+import { ClocksSection } from "./ClocksSection";
 import { ABOUT_SECTION, REPO_URL, SITE_URL, settingsLabel, settingsNav } from "./settingsSections";
 import { SCHEMES, type TerminalLook, imageToDataUrl, lookOf, panelBackground, xtermTheme } from "../terminal/look";
 
@@ -708,7 +709,7 @@ export function SettingsModal() {
           {section === "workflow" && (
             <Coming title="Workflow" items={["List all workflows and the monitor schedules they are in", "Run workflows in the background"]} />
           )}
-          {section === "clocks" && <Coming title="Clocks" items={["See the system clock", "Create clocks in other timezones for monitor schedules"]} />}
+          {section === "clocks" && <ClocksSection />}
         </div>
       </div>
     </Modal>

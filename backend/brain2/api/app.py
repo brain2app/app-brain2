@@ -26,6 +26,7 @@ from ..notion.sync import NotionSyncError, NotionVaultSync
 from ..accounts.service import AccountError, AccountService
 from ..boards.service import BoardError, BoardService
 from ..echoes.service import EchoError, EchoService
+from ..workflows.clocks import ClockError, ClockService
 from ..workflows.service import CATEGORIES as WORKFLOW_CATEGORIES, NODE_TYPES as WORKFLOW_NODE_TYPES, WorkflowError, WorkflowService
 from ..workflows.service import exits as workflow_exits
 from ..calendars.service import CalendarError, CalendarService
@@ -234,6 +235,16 @@ class WorkflowBody(BaseModel):
     sort_order: int | None = None
 
 
+class ClockCreate(BaseModel):
+    name: str
+    tz: str
+
+
+class ClockUpdate(BaseModel):
+    name: str | None = None
+    tz: str | None = None
+
+
 class WorkflowRun(BaseModel):
     trigger_id: str | None = None
     input: str = ""
@@ -357,6 +368,8 @@ def create_app(
     echoes = EchoService(config.home, terminals, keychain, bus.publish, http)
     workflows = WorkflowService(config.home, bus.publish, vaults=vaults, repos=repos, echoes=echoes, calendars=calendars)
     bus.subscribe(workflows.on_event)
+    clocks = ClockService(db, bus.publish, usage=workflows.clock_usage)
+    workflows.clocks = clocks
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -386,6 +399,7 @@ def create_app(
     app.state.boards = boards
     app.state.echoes = echoes
     app.state.workflows = workflows
+    app.state.clocks = clocks
 
     app.add_middleware(
         CORSMiddleware,
@@ -412,6 +426,10 @@ def create_app(
 
     @app.exception_handler(WorkflowError)
     async def workflow_error(_: Request, exc: WorkflowError):
+        return JSONResponse({"detail": str(exc)}, status_code=exc.status)
+
+    @app.exception_handler(ClockError)
+    async def clock_error(_: Request, exc: ClockError):
         return JSONResponse({"detail": str(exc)}, status_code=exc.status)
 
     @app.exception_handler(EchoError)
@@ -955,6 +973,32 @@ def create_app(
     @app.post("/api/workflows/{wid}/runs/{run_id}/stop", dependencies=[api])
     def stop_workflow_run(wid: str, run_id: str):
         return workflows.request_stop(wid, run_id)
+
+    # ---------------------------------------------------------------- clocks
+    @app.get("/api/clocks", dependencies=[api])
+    def list_clocks():
+        return clocks.list()
+
+    @app.get("/api/clocks/timezones", dependencies=[api])
+    def clock_timezones():
+        return clocks.timezones()
+
+    @app.post("/api/clocks", dependencies=[api], status_code=201)
+    def create_clock(body: ClockCreate):
+        return clocks.create(body.name, body.tz)
+
+    @app.get("/api/clocks/{cid}", dependencies=[api])
+    def get_clock(cid: str):
+        return clocks.get(cid)
+
+    @app.patch("/api/clocks/{cid}", dependencies=[api])
+    def update_clock(cid: str, body: ClockUpdate):
+        return clocks.update(cid, body.name, body.tz)
+
+    @app.delete("/api/clocks/{cid}", dependencies=[api])
+    def delete_clock(cid: str):
+        clocks.delete(cid)
+        return {"ok": True}
 
     # ---------------------------------------------------------------- echoes
     @app.get("/api/echoes", dependencies=[api])

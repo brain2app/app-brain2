@@ -55,6 +55,8 @@ export interface WfRun {
   finished_at: string | null;
   status: "running" | "done" | "error" | "stopped";
   steps: WfStep[];
+  /** Things to know about this run (e.g. its schedule's clock no longer exists and the OS clock was used). */
+  warnings?: string[];
 }
 
 export interface Workflow {
@@ -100,4 +102,26 @@ export interface WfMonitorDay {
   runs: WfRunSummary[];
   planned: WfPlanned[];
   listening: { workflow_id: string; workflow: string; node_id: string; label: string }[];
+}
+
+/** A clock: the built-in OS clock ("os") or a user clock in another IANA timezone. */
+export interface Clock {
+  id: string;
+  name: string;
+  /** IANA timezone, e.g. "Asia/Tokyo" (the OS clock may report an abbreviation when the name can't be found). */
+  tz: string;
+  builtin: boolean;
+  /** "UTC+09:00" */
+  offset: string;
+  offset_minutes: number;
+  /** ISO time on this clock when it was listed. */
+  now: string;
+  time: string;
+  date: string;
+}
+
+export interface TimezoneInfo {
+  tz: string;
+  offset: string;
+  offset_minutes: number;
 }

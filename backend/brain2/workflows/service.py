@@ -30,7 +30,9 @@ has arrived or died (skipped, other exit taken, never reached), then run once wi
 the run ends as ``"stopped"``.
 
 Triggers fire only while BRAIN2 runs: a scheduler thread checks schedules and calendar events every
-20 s, and vault/repo triggers react to the app's own change events.
+20 s, and vault/repo triggers react to the app's own change events. An On Schedule trigger may name a ``clock``
+(``clocks.ClockService``: the OS clock or a user clock in another timezone); its times are counted on that clock.
+A clock that no longer exists falls back to the OS clock and the run records a warning (``run["warnings"]``).
 
 Every node type belongs to one category (``NODE_TYPES``), shown in the editor in this order:
 
@@ -55,6 +57,7 @@ from datetime import datetime, timedelta, timezone
 from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any, Callable
+from zoneinfo import ZoneInfo
 
 WHEN, OPERATOR, DO = "when", "operator", "do"
 CATEGORIES = (WHEN, OPERATOR, DO)
@@ -208,13 +211,14 @@ class Stop(Exception):
 
 class WorkflowService:
     def __init__(self, home: Path, publish: Callable[[dict], None], *, vaults=None, repos=None, echoes=None,
-                 calendars=None, clock: Callable[[], datetime] | None = None):
+                 calendars=None, clocks=None, clock: Callable[[], datetime] | None = None):
         self.root = Path(home) / "internal-workflows"
         self.publish = publish
         self.vaults = vaults
         self.repos = repos
         self.echoes = echoes
         self.calendars = calendars
+        self.clocks = clocks  # ClockService: user clocks in other timezones (schedules pick one)
         self.clock = clock or (lambda: datetime.now().astimezone())
         self._lock = threading.Lock()
         self._runs_lock = threading.Lock()
@@ -357,7 +361,7 @@ class WorkflowService:
         self.publish({"type": "workflow.run", "workflow_id": run["workflow_id"], "run": run})
 
     def start(self, wid: str, trigger_id: str | None = None, payload: str = "", label: str = MANUAL_LABEL,
-              wait: bool = False, origin: str | None = None) -> dict[str, Any]:
+              wait: bool = False, origin: str | None = None, warnings: list[str] | None = None) -> dict[str, Any]:
         """Start a run from ``trigger_id`` (default: the first manual trigger, else every trigger).
         ``origin`` is "manual" (the user asked for it) or "automatic" (scheduler, app events); when it's not given,
         a run labelled "Run now" is manual and anything else automatic."""
@@ -374,6 +378,8 @@ class WorkflowService:
         run = {"id": uuid.uuid4().hex[:10], "workflow_id": wid, "trigger": label, "origin": origin,
                "trigger_node": starts[0]["id"], "started_at": now_iso(), "finished_at": None, "status": "running",
                "steps": []}
+        if warnings:
+            run["warnings"] = list(warnings)
         flag = threading.Event()
         with self._runs_lock:
             self._stops[run["id"]] = flag
@@ -406,11 +412,31 @@ class WorkflowService:
             self._store_run(run)
         return run
 
+    def now_on(self, clock_id: str | None) -> tuple[datetime, str | None]:
+        """The current time on a clock (``None`` / "os" = the computer's clock) and, when the clock doesn't
+        exist (any more), a warning: the OS clock is used instead."""
+        base = self.clock()
+        if (clock_id or "") in ("", "os", "local"):
+            return base, None
+        if self.clocks is not None:
+            c, known = self.clocks.resolve(clock_id)
+            if known and c:
+                return self.clocks.now(clock_id, base), None
+        return base, f"Clock “{clock_id}” doesn't exist any more; the OS clock was used instead."
+
+    def clock_usage(self, clock_id: str) -> list[str]:
+        """Names of the workflows with an On Schedule trigger that uses this clock."""
+        return [w["name"] for w in self.list()
+                if any(n["type"] == "trigger.schedule" and (n.get("data") or {}).get("clock") == clock_id for n in w["nodes"])]
+
     def _clock_value(self, clock_id: str, field: str) -> str | None:
-        """``{{clock.<id>.<field>}}``: "os" (or "local") is the computer's clock; user clocks come later."""
+        """``{{clock.<id>.<field>}}``: "os" (or "local") is the computer's clock; any other id is a user clock."""
         if clock_id not in ("os", "local"):
-            return None
-        now = self.clock()
+            if self.clocks is None or not self.clocks.resolve(clock_id)[1]:
+                return None
+            now = self.clocks.now(clock_id, self.clock())
+        else:
+            now = self.clock()
         return {"time": now.strftime("%H:%M"), "date": now.strftime("%Y-%m-%d"),
                 "datetime": now.strftime("%Y-%m-%d %H:%M")}.get(field)
 
@@ -599,15 +625,10 @@ class WorkflowService:
                                                 "repeat": {"minutes": minutes, "count": count}})
                             continue
                         hh, _, mm = (nd.get("time") or "09:00").partition(":")
-                        try:
-                            at = d0.replace(hour=int(hh), minute=int(mm or 0))
-                        except ValueError:
-                            continue
-                        if every == "weekdays" and at.weekday() >= 5:
-                            continue
-                        if at >= now:
-                            planned.append({**base, "at": at.isoformat(), "label": f"Daily at {at:%H:%M}"
-                                            if every == "daily" else f"Weekdays at {at:%H:%M}"})
+                        for at, label in self._daily_times(nd, d0, d1, int(hh) if hh.isdigit() else -1,
+                                                           int(mm) if mm.isdigit() else (0 if not mm else -1)):
+                            if at >= now:
+                                planned.append({**base, "at": at.isoformat(), "label": label})
                     elif n["type"] == "trigger.calendar" and self.calendars:
                         lead = max(0, int(nd.get("minutes_before") or 10))
                         try:
@@ -633,6 +654,34 @@ class WorkflowService:
         return {"day": day, "today": now.strftime("%Y-%m-%d"),
                 "runs": sorted(runs.values(), key=lambda r: r["started_at"], reverse=True),
                 "planned": planned, "listening": listening}
+
+    def _daily_times(self, nd: dict, d0: datetime, d1: datetime, hh: int, mm: int) -> list[tuple[datetime, str]]:
+        """The daily / weekdays schedule times inside the local day ``[d0, d1)``, as local datetimes.
+        With a user clock the time of day (and the weekday) is counted on that clock, so it can fall at any
+        local hour, or twice / never in one local day."""
+        if not (0 <= hh < 24 and 0 <= mm < 60):
+            return []
+        every = nd.get("every") or "daily"
+        kind = "Daily" if every == "daily" else "Weekdays"
+        tz = self.clocks.tz_of(nd.get("clock")) if self.clocks is not None and nd.get("clock") else None
+        if not tz:
+            at = d0.replace(hour=hh, minute=mm)
+            if every == "weekdays" and at.weekday() >= 5:
+                return []
+            return [(at, f"{kind} at {at:%H:%M}")]
+        z = ZoneInfo(tz)
+        name = self.clocks.name_of(nd.get("clock"))
+        out = []
+        first = d0.astimezone(z).date() - timedelta(days=1)
+        for i in range(3):
+            day = first + timedelta(days=i)
+            if every == "weekdays" and day.weekday() >= 5:
+                continue
+            at_clock = datetime(day.year, day.month, day.day, hh, mm, tzinfo=z)
+            at = at_clock.astimezone(d0.tzinfo)
+            if d0 <= at < d1:
+                out.append((at, f"{kind} at {hh:02d}:{mm:02d} ({name})"))
+        return out
 
     @staticmethod
     def _step(node: dict, data: str, output: str, status: str) -> dict[str, Any]:
@@ -756,6 +805,8 @@ class WorkflowService:
                     self._tick_calendar(wf, n, d, now)
 
     def _tick_schedule(self, wf: dict, n: dict, d: dict, now: datetime) -> None:
+        """``now`` is the computer's time; a schedule with a ``clock`` counts its times on that clock."""
+        now, warning = self.now_on(d.get("clock")) if d.get("clock") else (now, None)
         every = d.get("every") or "daily"
         k = f"{wf['id']}:{n['id']}:sched"
         if every == "minutes":
@@ -765,7 +816,7 @@ class WorkflowService:
                 self._fired[k] = now  # first interval starts now
             elif (now - last).total_seconds() >= minutes * 60:
                 self._fired[k] = now
-                self._start_safe(wf, n, f"Scheduled run at {now:%Y-%m-%d %H:%M}", f"Every {minutes} min")
+                self._start_safe(wf, n, f"Scheduled run at {now:%Y-%m-%d %H:%M}", f"Every {minutes} min", warning)
             return
         hh, _, mm = (d.get("time") or "09:00").partition(":")
         try:
@@ -776,7 +827,8 @@ class WorkflowService:
             return
         if at <= now < at + timedelta(minutes=5) and self._fired.get(k) != now.date():
             self._fired[k] = now.date()
-            self._start_safe(wf, n, f"Scheduled run at {now:%Y-%m-%d %H:%M}", f"Daily at {at:%H:%M}")
+            on = f" ({self.clocks.name_of(d['clock'])})" if d.get("clock") and self.clocks is not None and not warning else ""
+            self._start_safe(wf, n, f"Scheduled run at {now:%Y-%m-%d %H:%M}", f"Daily at {at:%H:%M}{on}", warning)
 
     def _tick_calendar(self, wf: dict, n: dict, d: dict, now: datetime) -> None:
         lead = max(0, int(d.get("minutes_before") or 10))
@@ -798,9 +850,9 @@ class WorkflowService:
                 + (f"\n{ev['description']}" if ev.get("description") else "")
             self._start_safe(wf, n, text, f"Event: {ev.get('title') or 'event'}")
 
-    def _start_safe(self, wf: dict, n: dict, payload: str, label: str) -> None:
+    def _start_safe(self, wf: dict, n: dict, payload: str, label: str, warning: str | None = None) -> None:
         try:
-            self.start(wf["id"], n["id"], payload, label, origin=AUTOMATIC)
+            self.start(wf["id"], n["id"], payload, label, origin=AUTOMATIC, warnings=[warning] if warning else None)
         except WorkflowError:
             pass
 

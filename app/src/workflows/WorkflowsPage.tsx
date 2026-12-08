@@ -822,6 +822,11 @@ function RunsPanel({ workflowId, nodes }: { workflowId: string; nodes: FlowNode[
           </button>
           {open === r.id && (
             <ol className="wf-run-steps">
+              {r.warnings?.map((w, i) => (
+                <li key={`w${i}`} className="wf-run-warning">
+                  <Icon name="warning" size={14} /> <span className="small">{w}</span>
+                </li>
+              ))}
               {r.steps.map((s, i) => (
                 <li key={i} className={`st-${s.status}`}>
                   <strong>{label(s.node_id)}</strong> <span className="muted tiny">{s.status}</span>

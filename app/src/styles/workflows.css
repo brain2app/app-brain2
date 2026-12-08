@@ -75,6 +75,7 @@
 .wf-run.st-error > .wf-run-head > .icon:first-child { color: var(--danger); }
 .wf-run.st-running > .wf-run-head > .icon:first-child { color: var(--accent); animation: spin 1.2s linear infinite; }
 .wf-run-steps { margin: 0; padding: 0 10px 10px 28px; display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+.wf-run-warning { list-style: none; display: flex; align-items: flex-start; gap: 6px; color: var(--warning, var(--text-muted)); margin-left: -18px; }
 
 /* ---------------------------------------------------------------- canvas grid */
 .wf-canvas .wf-grid-minor { --xy-background-pattern-color: color-mix(in srgb, var(--text-normal) 10%, transparent); }

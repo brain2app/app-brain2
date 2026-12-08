@@ -317,3 +317,33 @@
 .terminal-panel .terminal-tab.col-start { margin-left: 6px; position: relative; }
 .terminal-panel .terminal-tab.col-start::before { content: ""; position: absolute; left: -5px; top: 8px; bottom: 8px; width: 1px; background: color-mix(in srgb, var(--terminal-fg) 25%, transparent); }
 .terminal-panel .terminal-tab.shown:not(.active) { color: color-mix(in srgb, var(--terminal-fg) 85%, transparent); border-bottom-color: color-mix(in srgb, var(--accent) 40%, transparent); }
+
+/* ========================================================================== clocks (Settings → Clocks) */
+.clock-list { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.clock-card { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--border);
+  border-radius: var(--radius-m); background: var(--bg-secondary); }
+.clock-card.is-os { border-color: var(--accent); }
+.clock-card-icon { color: var(--accent); flex-shrink: 0; }
+.clock-card-text { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.clock-card-text > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.clock-card-time { display: flex; flex-direction: column; align-items: flex-end; flex-shrink: 0; }
+.clock-time { font-family: var(--font-mono); font-size: 18px; font-variant-numeric: tabular-nums; color: var(--text-normal); }
+.add-clock-dialog { width: 600px; }
+.add-clock { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.add-clock-search { position: relative; display: flex; align-items: center; }
+.add-clock-search > .icon { position: absolute; left: 9px; pointer-events: none; }
+.add-clock-search > .input { width: 100%; padding-left: 32px; }
+.add-clock-name { display: flex; flex-direction: column; gap: 4px; color: var(--text-muted); }
+.add-clock-name > .input { width: 100%; }
+.add-clock-preview { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.tz-list { display: flex; flex-direction: column; max-height: 280px; overflow-y: auto; border: 1px solid var(--border);
+  border-radius: var(--radius-s); padding: 4px; }
+.tz-option { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: var(--radius-s); text-align: left;
+  color: var(--text-normal); background: transparent; }
+.tz-option:hover { background: var(--bg-hover); }
+.tz-option.active { background: var(--accent-soft); color: var(--text-normal); }
+.tz-option-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tz-option-tag { margin-left: 8px; padding: 1px 6px; border-radius: var(--radius-s); background: var(--bg-active); color: var(--text-muted); }
+.tz-option-offset { flex-shrink: 0; font-variant-numeric: tabular-nums; }
+.tz-option-time { flex-shrink: 0; width: 44px; text-align: right; font-variant-numeric: tabular-nums; }
+.tz-empty { padding: 8px; }
