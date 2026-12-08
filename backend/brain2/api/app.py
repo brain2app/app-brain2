@@ -160,6 +160,7 @@ class RepoCommand(BaseModel):
 
 class VaultGitAttach(BaseModel):
     url: str | None = None
+    branch: str | None = None  # optional: sync to this branch (default brain2-vaults/<vault>/main)
 
 
 class VaultResolve(BaseModel):
@@ -376,6 +377,7 @@ def create_app(
     keychain = secret_store or default_secrets(config.config_dir)
     signing = SigningKeys(keychain, config.config_dir)
     gitsync = VaultGitSync(vaults, terminals, bus.publish, signing)
+    gitsync.migrate()  # vaults attached before wave 4 get their brain2-vaults/<vault>/main branch
     accounts = AccountService(db, keychain, bus.publish, http)
     notion = NotionVaultSync(vaults, accounts, bus.publish)
     vault_repos = VaultRepos(vaults, repos, bus.publish)
@@ -635,7 +637,7 @@ def create_app(
 
     @app.put("/api/vaults/{vault_id}/git", dependencies=[api])
     def vault_git_attach(vault_id: str, body: VaultGitAttach):
-        return gitsync.attach(vault_id, body.url)
+        return gitsync.attach(vault_id, body.url, body.branch)
 
     # Passphrase of the SSH key git signs commits with, kept in the system keychain.
     @app.get("/api/git/signing", dependencies=[api])

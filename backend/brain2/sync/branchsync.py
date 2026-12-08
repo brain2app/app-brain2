@@ -102,7 +102,8 @@ class BranchSync:
 
     def __init__(self, workdir: str | Path, url: str | None, branch: str, terminal_key: str, *,
                  terminals, title: str | None = None, signing=None, label: str = "Sync",
-                 gitignore: str | None = None, on_conflicts: Callable[[], None] | None = None):
+                 gitignore: str | None = None, on_conflicts: Callable[[], None] | None = None,
+                 legacy_branch: str | None = None):
         if not valid_branch(branch):
             raise SyncError(f"'{branch}' is not a valid branch name to sync")
         self.root = Path(workdir)
@@ -115,6 +116,8 @@ class BranchSync:
         self.label = label
         self.gitignore = gitignore
         self.on_conflicts = on_conflicts or (lambda: None)
+        # Branch an older scheme synced to (vaults: main). Interrupted syncs of that scheme can be aborted back to it.
+        self.legacy_branch = legacy_branch if legacy_branch and legacy_branch != branch else None
 
     # ---------------------------------------------------------------- helpers
     def terminal(self):
@@ -360,13 +363,19 @@ class BranchSync:
         remaining = self.conflicts()
         if remaining:
             return {"state": "conflicts", "conflicts": remaining, "terminal_id": term.id}
+        merged = self._git("rev-parse", "-q", "--verify", "MERGE_HEAD")
+        target = self._git("rev-parse", "-q", "--verify", f"refs/remotes/origin/{self.branch}")
         self._step(term, ["git", "commit", "--no-edit", "-q"])
         work = self._git("branch", "--show-current")
         if not work.startswith("sync/"):
             raise SyncError(f"Expected a sync/… work branch, found {work or 'a detached HEAD'} — see the terminal.")
-        user = self._identity()
-        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         with _lock_for(root):
+            if not target or merged != target:
+                # The merge came from another branch (a sync of an older scheme interrupted by conflicts):
+                # carry on with a regular sync of this branch, which resumes the work branch.
+                return self._sync()
+            user = self._identity()
+            stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
             return self._finish(term, work, user, stamp)
 
     def _union(self, path: str) -> bytes:
@@ -395,9 +404,10 @@ class BranchSync:
         work = self._git("branch", "--show-current")
         if self._merging():
             self._step(term, ["git", "merge", "--abort"])
-        if work.startswith("sync/") and self._has_ref(f"refs/heads/{b}"):
-            self._step(term, ["git", "reset", "-q", "--soft", b])
-            self._step(term, ["git", "switch", "-q", b])
+        base = b if self._has_ref(f"refs/heads/{b}") else self.legacy_branch
+        if work.startswith("sync/") and base and self._has_ref(f"refs/heads/{base}"):
+            self._step(term, ["git", "reset", "-q", "--soft", base])
+            self._step(term, ["git", "switch", "-q", base])
             self._step(term, ["git", "branch", "-D", work])
             self._step(term, ["git", "reset", "-q"])
         return {"state": "idle", "terminal_id": term.id}

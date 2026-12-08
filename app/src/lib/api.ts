@@ -13,7 +13,7 @@ import type {
 } from "./types";
 import type {
   Blob, Branch, CommandResult, GitSigning, Commit, CommitDetail, PullList, PushEvent, Refs, Repo, RepoInspect, RepoTree, SyncResult,
-  Tag, TerminalInfo, VaultGitStatus, NotionStatus,
+  Tag, TerminalInfo, VaultGitStatus, VaultGitAttachResult, NotionStatus,
 } from "./repoTypes";
 import type { BoardInfo, BoardTemplate, GhBoard, GhProjectRef, VaultKanban } from "./boardTypes";
 import type { EchoCliInfo, EchoInfo, EchoModelOptions, EchoRunResult } from "./echoTypes";
@@ -104,7 +104,8 @@ export const api = {
 
   // vault git sync
   vaultGit: (id: string) => request<VaultGitStatus>("GET", `${v(id)}/git`),
-  attachVaultGit: (id: string, url: string | null) => request<{ ok: boolean; empty?: boolean }>("PUT", `${v(id)}/git`, { url }),
+  attachVaultGit: (id: string, url: string | null, branch?: string) =>
+    request<VaultGitAttachResult>("PUT", `${v(id)}/git`, branch ? { url, branch } : { url }),
   gitSigning: () => request<GitSigning>("GET", "/api/git/signing"),
   rememberSigningPassphrase: (passphrase: string) => request<GitSigning>("PUT", "/api/git/signing/passphrase", { passphrase }),
   forgetSigningPassphrase: () => request<GitSigning>("DELETE", "/api/git/signing/passphrase"),

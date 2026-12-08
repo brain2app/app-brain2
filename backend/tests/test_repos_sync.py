@@ -128,21 +128,24 @@ def make_vault(tmp_path, name):
 
 def test_vault_sync_two_people_with_conflict(terms, remote, tmp_path):
     url = f"file://{remote}"
+    main_before = sh(tmp_path, "git", "ls-remote", str(remote), "refs/heads/main").split()[0]
     a_svc, b_svc = make_vault(tmp_path, "a"), make_vault(tmp_path, "b")
-    a = a_svc.create_vault("A", str(tmp_path / "vault-a"))
-    b = b_svc.create_vault("B", str(tmp_path / "vault-b"))
+    # Two people, each with their own copy of the "Notes" vault: both sync to brain2-vaults/notes/main.
+    a = a_svc.create_vault("Notes", str(tmp_path / "vault-a"))
+    b = b_svc.create_vault("Notes", str(tmp_path / "vault-b"))
     a_sync, b_sync = VaultGitSync(a_svc, terms), VaultGitSync(b_svc, terms)
+    branch = "brain2-vaults/notes/main"
 
-    # Person A has local notes already; first sync adopts the remote without losing anything.
+    # Person A has local notes already; the first sync creates the vault branch from them.
     a_root = Path(a["path"])
     (a_root / "Mine.md").write_text("mine\n")
-    assert a_sync.attach(a["id"], url)["ok"]
+    (a_root / "Welcome.md").write_text("# Welcome\n\nline one\nline two\n")
+    assert a_sync.attach(a["id"], url)["branch"] == branch
     assert a_sync.sync(a["id"])["state"] == "synced"
-    assert (a_root / "Welcome.md").exists() and (a_root / "Mine.md").exists()
     assert ".brain2/*" in (a_root / ".gitignore").read_text()
-    assert sh(a_root, "git", "branch", "--list").strip() == "* main"  # work branch deleted
+    assert sh(a_root, "git", "branch", "--list").strip() == f"* {branch}"  # work branch deleted
 
-    # Person B gets A's note.
+    # Person B gets A's notes.
     b_root = Path(b["path"])
     b_sync.attach(b["id"], url)
     assert b_sync.sync(b["id"])["state"] == "synced"
@@ -163,16 +166,18 @@ def test_vault_sync_two_people_with_conflict(terms, remote, tmp_path):
     # A receives the union.
     assert a_sync.sync(a["id"])["state"] == "synced"
     assert "from B" in (a_root / "Welcome.md").read_text()
-    log = sh(a_root, "git", "log", "--format=%s", "main")
+    log = sh(a_root, "git", "log", "--format=%s", branch)
     assert "Vault sync: Test User" in log
     assert not sh(a_root, "git", "status", "--porcelain").strip()
+    # The remote main was never touched.
+    assert sh(tmp_path, "git", "ls-remote", str(remote), "refs/heads/main").split()[0] == main_before
 
 
 def test_vault_sync_abort_keeps_local_edits(terms, remote, tmp_path):
     url = f"file://{remote}"
     a_svc, b_svc = make_vault(tmp_path, "a"), make_vault(tmp_path, "b")
-    a = a_svc.create_vault("A", str(tmp_path / "vault-a"))
-    b = b_svc.create_vault("B", str(tmp_path / "vault-b"))
+    a = a_svc.create_vault("Notes", str(tmp_path / "vault-a"))
+    b = b_svc.create_vault("Notes", str(tmp_path / "vault-b"))
     a_sync, b_sync = VaultGitSync(a_svc, terms), VaultGitSync(b_svc, terms)
     for s, v in ((a_sync, a), (b_sync, b)):
         s.attach(v["id"], url)
@@ -184,7 +189,7 @@ def test_vault_sync_abort_keeps_local_edits(terms, remote, tmp_path):
     assert b_sync.abort(b["id"])["state"] == "idle"
     b_root = Path(b["path"])
     assert (b_root / "Welcome.md").read_text() == "B\n"
-    assert sh(b_root, "git", "branch", "--show-current").strip() == "main"
+    assert sh(b_root, "git", "branch", "--show-current").strip() == "brain2-vaults/notes/main"
 
 
 def test_attach_accepts_repo_without_main(terms, tmp_path):
