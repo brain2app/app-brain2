@@ -23,8 +23,10 @@ export function Modal({ title, onClose, children, className, footer }: {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       // Floating pickers/menus above the modal handle Escape themselves.
-      if (e.key === "Escape" && stack[stack.length - 1] === self.current && !document.querySelector(".icon-picker-pop, .menu")) {
+      // defaultPrevented: the dialog above already took this Escape (React may unmount it before our listener runs).
+      if (e.key === "Escape" && !e.defaultPrevented && stack[stack.length - 1] === self.current && !document.querySelector(".icon-picker-pop, .menu")) {
         e.stopPropagation();
+        e.preventDefault();
         onClose();
       }
     };

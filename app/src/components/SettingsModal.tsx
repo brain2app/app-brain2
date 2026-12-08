@@ -13,6 +13,7 @@ import { VaultSettingsSection } from "../vaultSync";
 import { ConnectorsSection } from "../connectors/ConnectorsSection";
 import { ClocksSection } from "./ClocksSection";
 import { WorkflowSettingsSection } from "./WorkflowSettingsSection";
+import { ReposSettingsSection } from "../repos/ReposSettingsSection";
 import { ABOUT_SECTION, REPO_URL, SITE_URL, settingsLabel, settingsNav } from "./settingsSections";
 import { SCHEMES, type TerminalLook, imageToDataUrl, lookOf, panelBackground, xtermTheme } from "../terminal/look";
 
@@ -703,7 +704,7 @@ export function SettingsModal() {
               <p className="muted">No queues yet — coming soon.</p>
             </div>
           )}
-          {section === "repos" && <Coming title="Repos" items={["List the repos in the system", "Sync or delete a repo"]} />}
+          {section === "repos" && <ReposSettingsSection />}
           {section === "calendars" && <Coming title="Calendars" items={["List all calendars, showing which ones are Google calendars", "Sync or delete a calendar"]} />}
           {section === "boards" && <Coming title="Boards" items={["List all boards, showing which ones are GitHub projects", "Sync or delete a board"]} />}
           {section === "echoes" && <Coming title="Echoes" items={["List all echoes with their type", "Go to an echo, or chat with it"]} />}
