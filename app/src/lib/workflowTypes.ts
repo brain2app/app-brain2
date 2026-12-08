@@ -134,6 +134,8 @@ export interface CronPreview {
   /** ISO times on the clock's timezone. */
   next: string[];
   warning?: string;
+  /** The start day the runs were counted from (YYYY-MM-DD), when one was given. */
+  start?: string;
 }
 
 export interface WfMonitorDay {

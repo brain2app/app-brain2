@@ -2,6 +2,7 @@
 // defaults, its palette slot and its one-line summary on the canvas. Mirrors NODE_TYPES in
 // backend/brain2/workflows/service.py (a backend test checks both lists agree).
 import type { NodeCategory, WfNode, WfNodeType } from "../lib/workflowTypes";
+import { scheduleSummary } from "./cron";
 
 export interface NodeKind {
   type: WfNodeType;
@@ -46,7 +47,7 @@ const slot = (group: NodeCategory, label: string) => (SPEC_ORDER[group].indexOf(
 export const CATALOG: NodeKind[] = [
   // WHEN
   { type: "trigger.manual", label: "Run manually", icon: "play_circle", group: "when", order: slot("when", "Run manually"), hint: "You press to run it", defaults: {} },
-  { type: "trigger.schedule", label: "On Schedule", icon: "schedule", group: "when", order: slot("when", "On Schedule"), hint: "Runs every N moments", defaults: { every: "daily", time: "09:00", minutes: 60 } },
+  { type: "trigger.schedule", label: "On Schedule", icon: "schedule", group: "when", order: slot("when", "On Schedule"), hint: "Runs every N moments", defaults: { cron: "0 9 * * *", clock_id: "os" } },
   { type: "trigger.repo", label: "Repo changed", icon: "account_tree", group: "when", order: slot("when", "Repo changed"), hint: "Look if a repo has changed", defaults: {} },
   { type: "trigger.calendar", label: "Calendar event", icon: "event", group: "when", order: slot("when", "Calendar event"), hint: "React to a calendar event", defaults: { minutes_before: 10 } },
   { type: "trigger.vault", label: "Note changed", icon: "inventory_2", group: "when", order: 900, legacy: true, hint: "When notes change in a vault folder", defaults: { folder: "", pattern: "*.md" } },
@@ -114,6 +115,8 @@ export interface Names {
   repo: (id?: string) => string | undefined;
   echo: (id?: string) => string | undefined;
   calendar: (id?: string) => string | undefined;
+  /** A user clock's name (undefined for the OS clock or an unknown id). */
+  clock?: (id?: string) => string | undefined;
 }
 
 /** Short description shown on the node. */
@@ -122,9 +125,11 @@ export function summary(n: WfNode, names: Names): string {
   switch (n.type) {
     case "trigger.manual":
       return "Press Run to start";
-    case "trigger.schedule":
-      if (typeof d.cron === "string" && d.cron.trim()) return `CRON ${d.cron.trim()}`;
-      return d.every === "minutes" ? `Every ${d.minutes || 60} minutes` : `${d.every === "weekdays" ? "Weekdays" : "Every day"} at ${d.time || "09:00"}`;
+    case "trigger.schedule": {
+      const cid = (d.clock_id ?? d.clock) as string | undefined;
+      const clock = cid && cid !== "os" ? names.clock?.(cid) : undefined;
+      return `${scheduleSummary(n.data as Record<string, unknown>)}${clock ? ` · ${clock}` : ""}`;
+    }
     case "trigger.vault":
       return names.vault(d.vault_id as string) ? `${names.vault(d.vault_id as string)}${d.folder ? ` / ${d.folder}` : ""} · ${d.pattern || "*.md"}` : "Pick a vault";
     case "trigger.repo":

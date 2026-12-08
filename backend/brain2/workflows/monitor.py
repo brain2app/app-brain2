@@ -90,6 +90,8 @@ def entry_for(workflow: dict[str, Any], node: dict[str, Any]) -> dict[str, Any] 
             e["cron"] = spec.cron
         elif spec is not None and spec.interval:
             e["interval_seconds"] = int(spec.interval) * 60
+        if spec is not None and spec.start:
+            e["start"] = spec.start.isoformat()
     elif kind == "always":
         e["interval_seconds"] = _seconds(data, "interval_seconds", "every_seconds")
     elif kind in ("file", "repo"):

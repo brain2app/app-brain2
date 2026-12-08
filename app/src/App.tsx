@@ -23,7 +23,7 @@ import { BoardPage, BoardsHome } from "./boards/BoardsPage";
 import { EchoPage, EchoesHome } from "./echoes/EchoesPage";
 import { useEchoes } from "./echoes/store";
 import { WorkflowPage, WorkflowsHome } from "./workflows/WorkflowsPage";
-import { useWorkflows } from "./workflows/store";
+import { useClocks, useWorkflows } from "./workflows/store";
 import type { WfRun } from "./lib/workflowTypes";
 import { SOURCE_CHANGED, useBoards } from "./boards/store";
 import { useCalendars } from "./calendars/store";
@@ -171,6 +171,10 @@ export function App() {
       }
       if (ev.type === "workflows.changed") {
         useWorkflows.getState().load().catch(() => undefined);
+        return;
+      }
+      if (ev.type === "clocks.changed") {
+        useClocks.getState().load().catch(() => undefined);
         return;
       }
       if (ev.type === "workflow.run" && ev.run) {

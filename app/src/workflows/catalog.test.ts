@@ -77,8 +77,12 @@ describe("node registry", () => {
     const names = { vault: () => undefined, repo: () => undefined, echo: () => undefined, calendar: () => undefined };
     expect(summary({ id: "t", type: "trigger.manual", x: 0, y: 0, data: {} }, names)).toBe("Press Run to start");
     // On Schedule: a CRON expression wins over the older every/time fields, which still read as before.
-    expect(summary({ id: "s", type: "trigger.schedule", x: 0, y: 0, data: { cron: "0 9 * * 1-5", every: "daily" } }, names)).toBe("CRON 0 9 * * 1-5");
-    expect(summary({ id: "s", type: "trigger.schedule", x: 0, y: 0, data: { every: "weekdays", time: "07:30" } }, names)).toBe("Weekdays at 07:30");
+    expect(summary({ id: "s", type: "trigger.schedule", x: 0, y: 0, data: { cron: "0 9 * * 1-5", every: "daily" } }, names)).toBe("Every weekday at 09:00");
+    expect(summary({ id: "s", type: "trigger.schedule", x: 0, y: 0, data: { every: "weekdays", time: "07:30" } }, names)).toBe("Every weekday at 07:30");
+    expect(summary({ id: "s", type: "trigger.schedule", x: 0, y: 0, data: { every: "daily", time: "09:00" } }, names)).toBe("Every day at 09:00");
+    expect(summary({ id: "s", type: "trigger.schedule", x: 0, y: 0, data: { cron: "5,35 * * * *" } }, names)).toBe("CRON 5,35 * * * *");
+    expect(summary({ id: "s", type: "trigger.schedule", x: 0, y: 0, data: { cron: "30 8 * * 1-5", clock_id: "tk" } }, { ...names, clock: (id) => (id === "tk" ? "Tokyo" : undefined) }))
+      .toBe("Every weekday at 08:30 · Tokyo");
   });
 
   it("gives every palette entry a label, an icon and a small description, and unique types", () => {

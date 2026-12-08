@@ -1,6 +1,6 @@
 import { create } from "zustand";
-import { workflowApi } from "../lib/api";
-import type { WfRun, Workflow } from "../lib/workflowTypes";
+import { clockApi, workflowApi } from "../lib/api";
+import type { Clock, WfRun, Workflow } from "../lib/workflowTypes";
 import { loadError } from "../echoes/store";
 
 interface WorkflowsState {
@@ -39,5 +39,21 @@ export const useWorkflows = create<WorkflowsState>((set, get) => ({
       live: { ...get().live, [run.workflow_id]: run },
       workflows: get().workflows.map((w) => (w.id === run.workflow_id ? { ...w, last_run: run } : w)),
     });
+  },
+}));
+
+interface ClocksState {
+  /** The OS clock first, then the user's clocks (for the On Schedule clock picker and the canvas summaries). */
+  clocks: Clock[];
+  loaded: boolean;
+  load(): Promise<void>;
+}
+
+export const useClocks = create<ClocksState>((set) => ({
+  clocks: [],
+  loaded: false,
+  async load() {
+    const clocks = await clockApi.list();
+    set({ clocks, loaded: true });
   },
 }));

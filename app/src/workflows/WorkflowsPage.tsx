@@ -32,7 +32,8 @@ import { type MenuItem, confirmDialog, promptDialog, reportError, useApp } from 
 import { CATEGORIES, type Names, type PaletteItem, exitLabel, exitsOf, isWhen, kindOf, nodeTitle, paletteSections, summary } from "./catalog";
 import { type FlowNode, fromFlow, fromFlowEdge, newFlowEdge, toFlow, toFlowEdge } from "./flow";
 import { WorkflowMonitor } from "./Monitor";
-import { useWorkflows } from "./store";
+import { ScheduleEditor } from "./ScheduleEditor";
+import { useClocks, useWorkflows } from "./store";
 
 const pref = (k: string) => localStorage.getItem(`brain2.workflow.${k}`) === "1";
 const setPref = (k: string, on: boolean) => localStorage.setItem(`brain2.workflow.${k}`, on ? "1" : "0");
@@ -55,14 +56,16 @@ function useNames(): Names {
   const repos = useRepos((s) => s.repos);
   const echoes = useEchoes((s) => s.echoes);
   const calendars = useCalendars((s) => s.calendars);
+  const clocks = useClocks((s) => s.clocks);
   return useMemo(
     () => ({
       vault: (id) => vaults.find((v) => v.id === id)?.name,
       repo: (id) => repos.find((r) => r.id === id)?.name,
       echo: (id) => echoes.find((e) => e.id === id)?.name,
       calendar: (id) => calendars.find((c) => c.id === id)?.name,
+      clock: (id) => clocks.find((c) => c.id === id && !c.builtin)?.name,
     }),
-    [vaults, repos, echoes, calendars],
+    [vaults, repos, echoes, calendars, clocks],
   );
 }
 
@@ -71,6 +74,7 @@ function useSources() {
     useEchoes.getState().load().catch(() => undefined);
     useRepos.getState().load().catch(() => undefined);
     useCalendars.getState().load().catch(() => undefined);
+    useClocks.getState().load().catch(() => undefined);
   }, []);
 }
 
@@ -659,27 +663,7 @@ function Inspector({ node, step, onChange, onRemove, onRun }: {
           )}
         </>
       )}
-      {node.data.wtype === "trigger.schedule" && (
-        <>
-          <Field label="Repeat">
-            <select className="select" value={d.every ?? "daily"} onChange={set("every")}>
-              <option value="minutes">Every few minutes</option>
-              <option value="daily">Every day</option>
-              <option value="weekdays">Weekdays (Mon–Fri)</option>
-            </select>
-          </Field>
-          {d.every === "minutes" ? (
-            <Field label="Every (minutes)">
-              <input className="input" type="number" min={1} value={d.minutes ?? 60} onChange={(e) => onChange({ minutes: Number(e.target.value) || 1 })} />
-            </Field>
-          ) : (
-            <Field label="At">
-              <input className="input" type="time" value={d.time ?? "09:00"} onChange={set("time")} />
-            </Field>
-          )}
-          <p className="muted tiny">Schedules run while BRAIN2 is open and the workflow is Active.</p>
-        </>
-      )}
+      {node.data.wtype === "trigger.schedule" && <ScheduleEditor nodeId={node.id} data={d} onChange={onChange} />}
       {node.data.wtype === "trigger.vault" && (
         <>
           <Field label="Vault">{vaultSelect("vault_id")}</Field>

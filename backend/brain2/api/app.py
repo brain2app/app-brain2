@@ -235,6 +235,13 @@ class WorkflowBody(BaseModel):
     sort_order: int | None = None
 
 
+class CronPreviewBody(BaseModel):
+    cron: str = ""
+    clock_id: str = "os"
+    count: int = 5
+    start: str | None = None
+
+
 class ClockCreate(BaseModel):
     name: str
     tz: str
@@ -946,8 +953,13 @@ def create_app(
         return workflows.planned_range(start, end)
 
     @app.get("/api/workflows/cron", dependencies=[api])
-    def workflows_cron(expr: str, clock: str = "os", count: int = 5):
-        return workflows.cron_preview(expr, clock, count)
+    def workflows_cron(expr: str, clock: str = "os", count: int = 5, start: str | None = None):
+        return workflows.cron_preview(expr, clock, count, start)
+
+    @app.post("/api/workflows/cron/preview", dependencies=[api])
+    def workflows_cron_preview(body: CronPreviewBody):
+        """Validate a CRON expression (schedule editor) and list its next runs on a clock, or the error."""
+        return workflows.cron_preview(body.cron, body.clock_id or "os", body.count, body.start)
 
     @app.post("/api/workflows", dependencies=[api], status_code=201)
     def create_workflow(body: WorkflowBody):

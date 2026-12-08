@@ -232,6 +232,9 @@ export const workflowApi = {
   /** Check a CRON expression on a clock and list its next runs. */
   cron: (expr: string, clock = "os", count = 5) =>
     request<CronPreview>("GET", `/api/workflows/cron?expr=${encodeURIComponent(expr)}&clock=${encodeURIComponent(clock)}&count=${count}`),
+  /** Validate a CRON expression for the schedule editor: its next runs on a clock (from the start day), or the error. */
+  cronPreview: (cron: string, clockId = "os", start?: string | null, count = 5) =>
+    request<CronPreview>("POST", "/api/workflows/cron/preview", { cron, clock_id: clockId, count, start: start || null }),
 };
 
 export const monitorApi = {

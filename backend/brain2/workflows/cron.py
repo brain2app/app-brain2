@@ -6,7 +6,9 @@ Standard 5-field CRON: ``minute hour day-of-month month day-of-week``.
 * months accept ``JAN``..``DEC`` and weekdays ``SUN``..``SAT`` (case ignored); weekday ``0`` and ``7`` are Sunday;
 * ``?`` is accepted as ``*`` in the day fields; macros ``@yearly`` (``@annually``), ``@monthly``, ``@weekly``,
   ``@daily`` (``@midnight``) and ``@hourly`` are accepted;
-* when both day-of-month and day-of-week are restricted, a day matches if *either* does (classic cron).
+* when both day-of-month and day-of-week are restricted, a day matches if *either* does (classic cron);
+* the day-of-week field also accepts ``D#N`` (the Nth weekday D of the month, N = 1..5, e.g. ``2#3`` = third
+  Tuesday) and ``DL`` (the last weekday D of the month, e.g. ``5L`` = last Friday), as Quartz / croniter do.
 
 Times are wall-clock times on the schedule's timezone (an IANA ``ZoneInfo`` or a fixed offset):
 
@@ -19,8 +21,10 @@ Times are wall-clock times on the schedule's timezone (an IANA ``ZoneInfo`` or a
 run in ``[start, end)``. Both return aware datetimes on the schedule's timezone.
 
 ``schedule_spec(data)`` turns an On Schedule node's data into what the scheduler runs. Nodes store
-``{cron, clock_id, widget?}``; nodes saved before CRON existed store ``{every, time, minutes, clock}`` and are
-converted when read (the file is only rewritten when the user saves the node):
+``{cron, clock_id, start?, widget?, cron_manual?}`` (``start`` = first day, ``YYYY-MM-DD`` on the clock; ``widget`` =
+the recurrence widget's choices, kept for the editor only; ``cron_manual`` = the user typed the CRON); nodes saved
+before CRON existed store ``{every, time, minutes, clock}`` and are converted when read (the file is only
+rewritten when the user saves the node):
 
 * ``daily`` at ``HH:MM``     -> ``M H * * *``
 * ``weekdays`` at ``HH:MM``  -> ``M H * * 1-5``
@@ -37,7 +41,7 @@ from functools import lru_cache
 from typing import Any
 
 __all__ = ["CronError", "Cron", "parse", "validate", "next_after", "occurrences", "describe",
-           "ScheduleSpec", "schedule_spec", "OS_CLOCK"]
+           "ScheduleSpec", "schedule_spec", "start_of", "start_instant", "OS_CLOCK"]
 
 OS_CLOCK = "os"
 MONTHS = {n: i for i, n in enumerate("JAN FEB MAR APR MAY JUN JUL AUG SEP OCT NOV DEC".split(), start=1)}
@@ -64,6 +68,7 @@ class Cron:
     dows: frozenset[int]  # 0 = Sunday
     dom_star: bool
     dow_star: bool
+    nth: frozenset[tuple[int, int]] = frozenset()  # (weekday, n): n = 1..5, or -1 for the last one in the month
 
     @property
     def every_hour(self) -> bool:
@@ -73,10 +78,31 @@ class Cron:
         if d.month not in self.months:
             return False
         dom_ok = d.day in self.doms
-        dow_ok = (d.weekday() + 1) % 7 in self.dows
+        wd = (d.weekday() + 1) % 7
+        dow_ok = wd in self.dows or any(w == wd and _is_nth(d, n) for w, n in self.nth)
         if self.dom_star or self.dow_star:
             return dom_ok and dow_ok
         return dom_ok or dow_ok
+
+
+def _is_nth(d: date, n: int) -> bool:
+    """Is ``d`` the n-th (1..5) or the last (-1) of its weekday in its month?"""
+    if n == -1:
+        return (d + timedelta(days=7)).month != d.month
+    return (d.day - 1) // 7 + 1 == n
+
+
+def _nth_item(part: str) -> tuple[int, int] | None:
+    """``D#N`` / ``DL`` of the day-of-week field as ``(weekday, n)``; None for any other item."""
+    t = part.strip().upper()
+    if "#" in t:
+        d, _, n = t.partition("#")
+        if not n.isdigit() or not 1 <= int(n) <= 5:
+            raise CronError(f"“{part}”: the number after # must be 1 to 5 (the Nth weekday of the month)")
+        return _value(d, "day of week", 0, 7, WEEKDAYS) % 7, int(n)
+    if len(t) > 1 and t.endswith("L"):
+        return _value(t[:-1], "day of week", 0, 7, WEEKDAYS) % 7, -1
+    return None
 
 
 def _value(tok: str, name: str, lo: int, hi: int, names: dict[str, int] | None) -> int:
@@ -128,11 +154,21 @@ def parse(expr: str) -> Cron:
     parts = text.split(" ")
     if len(parts) != 5:
         raise CronError("A CRON expression has 5 fields: minute hour day-of-month month day-of-week")
-    sets = [_field(p, n, lo, hi, names) for p, (n, lo, hi, names) in zip(parts, FIELDS)]
+    nth: set[tuple[int, int]] = set()
+    plain: list[str] = []
+    for item in parts[4].split(","):
+        hit = _nth_item(item) if item else None
+        if hit is None:
+            plain.append(item)
+        else:
+            nth.add(hit)
+    sets = [_field(p, n, lo, hi, names) for p, (n, lo, hi, names) in zip(parts[:4], FIELDS)]
+    sets.append(_field(",".join(plain), *FIELDS[4]) if plain else set())
     dows = {0 if d == 7 else d for d in sets[4]}
     return Cron(expr=text, minutes=tuple(sorted(sets[0])), hours=tuple(sorted(sets[1])), doms=frozenset(sets[2]),
                 months=frozenset(sets[3]), dows=frozenset(dows),
-                dom_star=parts[2][:1] in ("*", "?"), dow_star=parts[4][:1] in ("*", "?"))
+                dom_star=parts[2][:1] in ("*", "?"), dow_star=parts[4][:1] in ("*", "?") and not nth,
+                nth=frozenset(nth))
 
 
 def validate(expr: str) -> str:
@@ -242,6 +278,7 @@ class ScheduleSpec:
     cron: str | None = None
     interval: int | None = None  # minutes; only for legacy "every N minutes" that CRON can't express
     legacy: bool = False  # converted from {every, time, minutes}
+    start: date | None = None  # no run before this day (on the schedule's clock)
 
     @property
     def label(self) -> str:
@@ -254,6 +291,22 @@ def clock_of(data: dict[str, Any]) -> str:
     """The clock an On Schedule node uses (``clock_id``; older nodes stored ``clock``); "os" by default."""
     cid = data.get("clock_id") or data.get("clock") or OS_CLOCK
     return str(cid) if isinstance(cid, str) else OS_CLOCK
+
+
+def start_of(data: dict[str, Any]) -> date | None:
+    """The node's start day (``start``: ``YYYY-MM-DD`` on its clock); None when unset or unreadable."""
+    raw = data.get("start")
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        return date.fromisoformat(raw.strip()[:10])
+    except ValueError:
+        return None
+
+
+def start_instant(start: date | None, tz: tzinfo) -> datetime | None:
+    """Midnight of the start day on the schedule's timezone."""
+    return None if start is None else datetime(start.year, start.month, start.day, tzinfo=tz)
 
 
 def legacy_to_cron(data: dict[str, Any]) -> tuple[str | None, int | None]:
@@ -285,15 +338,16 @@ def schedule_spec(data: dict[str, Any] | None) -> ScheduleSpec | None:
     """The schedule of an On Schedule node, or None when it can't run (unreadable CRON / time)."""
     data = data or {}
     clock = clock_of(data)
+    start = start_of(data)
     raw = data.get("cron")
     if isinstance(raw, str) and raw.strip():
         try:
-            return ScheduleSpec(clock_id=clock, cron=validate(raw))
+            return ScheduleSpec(clock_id=clock, cron=validate(raw), start=start)
         except CronError:
             return None
     cron, interval = legacy_to_cron(data)
     if cron:
-        return ScheduleSpec(clock_id=clock, cron=cron, legacy=True)
+        return ScheduleSpec(clock_id=clock, cron=cron, legacy=True, start=start)
     if interval:
-        return ScheduleSpec(clock_id=clock, interval=interval, legacy=True)
+        return ScheduleSpec(clock_id=clock, interval=interval, legacy=True, start=start)
     return None

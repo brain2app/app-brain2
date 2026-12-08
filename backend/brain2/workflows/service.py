@@ -379,6 +379,17 @@ class WorkflowService:
         if not isinstance(d, dict):
             n["data"] = d = {}
         raw = d.get("cron")
+        start = d.get("start")
+        if start is None or (isinstance(start, str) and not start.strip()):
+            d.pop("start", None)
+        elif not isinstance(start, str) or cronlib.start_of(d) is None:
+            raise WorkflowError(f"{node_name(n) or 'On Schedule'}: the start date must be a day like 2026-01-31")
+        else:
+            d["start"] = cronlib.start_of(d).isoformat()  # type: ignore[union-attr]
+        if "widget" in d and not isinstance(d["widget"], dict):
+            d.pop("widget")  # only the editor reads it
+        if "cron_manual" in d:
+            d["cron_manual"] = bool(d["cron_manual"])
         if raw is None or (isinstance(raw, str) and not raw.strip()):
             d.pop("cron", None)
             return
@@ -947,14 +958,18 @@ class WorkflowService:
             if spec is None:
                 continue
             z, warning, clock_name = self._schedule_zone(spec.clock_id)
+            first = cronlib.start_instant(spec.start, z)
+            a = max(start, first) if first is not None else start
+            if a >= end:
+                continue
             if spec.cron:
-                times = cronlib.occurrences(spec.cron, start, end, tz=z, limit=PLANNED_LIMIT)
+                times = cronlib.occurrences(spec.cron, a, end, tz=z, limit=PLANNED_LIMIT)
             else:
                 step = timedelta(minutes=spec.interval or 60)
                 t = self._last_fired(f"{w['id']}:{n['id']}") or self.clock()
                 t = t + step
-                if t < start:
-                    t += step * -(-(start - t) // step)
+                if t < a:
+                    t += step * -(-(a - t) // step)
                 times = []
                 while t < end and len(times) < PLANNED_LIMIT:
                     times.append(t)
@@ -985,14 +1000,22 @@ class WorkflowService:
             raise WorkflowError("Ask for at most 62 days at a time")
         return self.planned(a, b)
 
-    def cron_preview(self, expr: str, clock_id: str | None = None, count: int = 5) -> dict[str, Any]:
-        """Check a CRON expression and list its next runs on a clock (for the schedule editor)."""
+    def cron_preview(self, expr: str, clock_id: str | None = None, count: int = 5,
+                     start: str | None = None) -> dict[str, Any]:
+        """Check a CRON expression and list its next runs on a clock (for the schedule editor). ``start``
+        (``YYYY-MM-DD`` on the clock) = no run before that day."""
         try:
             normalized = cronlib.validate(expr)
         except cronlib.CronError as e:
             return {"valid": False, "error": str(e), "next": []}
+        first_day = cronlib.start_of({"start": start}) if start else None
+        if start and first_day is None:
+            return {"valid": False, "error": f"The start date must be a day like 2026-01-31 (got {start!r})", "next": []}
         z, warning, clock_name = self._schedule_zone(clock_id or cronlib.OS_CLOCK)
         t, nxt = self.clock(), []
+        first = cronlib.start_instant(first_day, z)
+        if first is not None and first > t:
+            t = first - timedelta(microseconds=1)  # a run at midnight of the start day counts
         for _ in range(max(1, min(int(count or 5), 50))):
             t = cronlib.next_after(normalized, t, tz=z)
             if t is None:
@@ -1000,6 +1023,8 @@ class WorkflowService:
             nxt.append(t.isoformat())
         out = {"valid": True, "cron": normalized, "label": cronlib.describe(normalized), "clock_id": clock_id or "os",
                "clock": clock_name or "OS clock", "next": nxt}
+        if first_day:
+            out["start"] = first_day.isoformat()
         if warning:
             out["warning"] = warning
         return out
@@ -1076,6 +1101,9 @@ class WorkflowService:
             if now - at > SCHEDULE_GRACE:
                 self._set_fired(key, at, anchor=True)  # missed while BRAIN2 was closed: skip it
                 return
+        first = cronlib.start_instant(spec.start, z)
+        if first is not None and at < first:
+            return  # the schedule hasn't started yet
         dedupe = f"{key}:{self._minute_iso(at)}"
         if dedupe in self._fired:
             return
