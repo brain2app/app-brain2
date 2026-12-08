@@ -8,7 +8,8 @@
 // - All of this also works inside "> " blockquotes (nested quotes too): the quote prefix is kept on
 //   every line and indentation is added/removed after it ("> - a" -> ">   - a" or "> \t- a").
 import { ensureSyntaxTree } from "@codemirror/language";
-import { type ChangeSpec, type EditorState, Prec } from "@codemirror/state";
+import { acceptCompletion, completionStatus } from "@codemirror/autocomplete";
+import { type ChangeSpec, type EditorState, Facet, Prec } from "@codemirror/state";
 import { type EditorView, keymap } from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
 
@@ -295,13 +296,38 @@ export function backspaceMarker(view: EditorView): boolean {
   return true;
 }
 
+/**
+ * Other popups that own Enter/Tab while they are open (e.g. the ":" emoji picker) register a check
+ * here, so the list keys step aside for them whatever the extension order is.
+ */
+export const listKeysYield = Facet.define<(state: EditorState) => boolean>();
+
+/** Is a popup open that should get Enter/Tab instead of the list commands? */
+export function popupOwnsKeys(state: EditorState): boolean {
+  return state.facet(listKeysYield).some((open) => open(state));
+}
+
+/**
+ * Run ``cmd`` unless a popup owns the key. With the autocomplete popup open (#tags, [[links]]) the
+ * key accepts the highlighted suggestion; if it can't (nothing selected, or the popup has just
+ * changed and CodeMirror's interaction delay hasn't passed) the list command runs as usual.
+ */
+export function yieldingToPopups(cmd: (view: EditorView) => boolean) {
+  return (view: EditorView): boolean => {
+    if (popupOwnsKeys(view.state)) return false;
+    if (completionStatus(view.state) === "active" && acceptCompletion(view)) return true;
+    return cmd(view);
+  };
+}
+
 const enterInList = (view: EditorView) => enterOnEmptyItem(view) || continueListItem(view);
 
-/** Highest precedence so it runs before the markdown language's own Enter and the generic Tab indent. */
+/** Highest precedence so it runs before the markdown language's own Enter and the generic Tab indent.
+ *  Enter/Tab defer to an open completion or emoji popup (see ``yieldingToPopups``). */
 export const listKeymap = Prec.highest(
   keymap.of([
-    { key: "Tab", run: indentListItem, shift: outdentListItem },
-    { key: "Enter", run: enterInList },
+    { key: "Tab", run: yieldingToPopups(indentListItem), shift: outdentListItem },
+    { key: "Enter", run: yieldingToPopups(enterInList) },
     { key: "Backspace", run: backspaceMarker },
   ]),
 );
