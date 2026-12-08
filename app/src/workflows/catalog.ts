@@ -1,29 +1,97 @@
-// Every kind of workflow node: how it looks, its defaults and its one-line summary on the canvas.
-import type { WfNode, WfNodeType } from "../lib/workflowTypes";
+// The node registry: every kind of workflow node, its category (WHEN / OPERATORS / DO), how it looks, its
+// defaults, its palette slot and its one-line summary on the canvas. Mirrors NODE_TYPES in
+// backend/brain2/workflows/service.py (a backend test checks both lists agree).
+import type { NodeCategory, WfNode, WfNodeType } from "../lib/workflowTypes";
 
 export interface NodeKind {
   type: WfNodeType;
   label: string;
   icon: string;
-  group: "trigger" | "step";
+  group: NodeCategory;
+  /** Small description, shown in the palette and the inspector. */
   hint: string;
+  /** Position inside its palette section (see SPEC_ORDER). */
+  order: number;
+  /** Older node kinds that have no place in the palette any more: they still open, render and run. */
+  legacy?: boolean;
   defaults: Record<string, unknown>;
 }
 
+/** A palette slot for a node that isn't available yet: shown disabled. */
+export interface ComingSoon {
+  key: string;
+  label: string;
+  icon: string;
+  group: NodeCategory;
+  hint: string;
+  order: number;
+}
+
+export const CATEGORIES: { id: NodeCategory; label: string; nodeLabel: string }[] = [
+  { id: "when", label: "When", nodeLabel: "When" },
+  { id: "operator", label: "Operators", nodeLabel: "Operator" },
+  { id: "do", label: "Do", nodeLabel: "Do" },
+];
+
+/** The palette order of each section, as the spec lists it. Each node takes its slot when it is implemented. */
+export const SPEC_ORDER: Record<NodeCategory, string[]> = {
+  when: ["Run manually", "On Schedule", "Always on", "File changed", "Repo changed", "Calendar event", "Message"],
+  operator: ["IF", "CASE", "AGGREGATE TEXT", "SET VARIABLE"],
+  do: ["Write a doc", "Update a doc", "Ask an echo", "Run in terminal", "Beep a sound", "Open a file"],
+};
+
+/** Palette slot of a spec label: 10, 20, 30… so a later node can always be placed between two others. */
+const slot = (group: NodeCategory, label: string) => (SPEC_ORDER[group].indexOf(label) + 1) * 10;
+
 export const CATALOG: NodeKind[] = [
-  { type: "trigger.manual", label: "Run manually", icon: "play_circle", group: "trigger", hint: "When you press Run", defaults: {} },
-  { type: "trigger.schedule", label: "On a schedule", icon: "schedule", group: "trigger", hint: "Every N minutes, daily or on weekdays", defaults: { every: "daily", time: "09:00", minutes: 60 } },
-  { type: "trigger.vault", label: "Note changed", icon: "inventory_2", group: "trigger", hint: "When notes change in a vault folder", defaults: { folder: "", pattern: "*.md" } },
-  { type: "trigger.repo", label: "Repo changed", icon: "account_tree", group: "trigger", hint: "On checkout, commit or pull", defaults: {} },
-  { type: "trigger.calendar", label: "Calendar event", icon: "event", group: "trigger", hint: "Minutes before an event starts", defaults: { minutes_before: 10 } },
-  { type: "agent", label: "Echo (agent)", icon: "graphic_eq", group: "step", hint: "An agent does a task with a custom prompt", defaults: { prompt: "{{input}}" } },
-  { type: "vault.write", label: "Write to a note", icon: "edit_note", group: "step", hint: "Append to or replace a note in a vault", defaults: { path: "Workflow output {{date}}.md", mode: "append", content: "{{input}}" } },
-  { type: "repo.command", label: "Run in a repo", icon: "terminal", group: "step", hint: "A command in the repo's terminal", defaults: { command: "git status" } },
-  { type: "filter", label: "Only if…", icon: "filter_alt", group: "step", hint: "Continue only when the input contains a text", defaults: { contains: "", negate: false } },
+  // WHEN
+  { type: "trigger.manual", label: "Run manually", icon: "play_circle", group: "when", order: slot("when", "Run manually"), hint: "You press to run it", defaults: {} },
+  { type: "trigger.schedule", label: "On Schedule", icon: "schedule", group: "when", order: slot("when", "On Schedule"), hint: "Runs every N moments", defaults: { every: "daily", time: "09:00", minutes: 60 } },
+  { type: "trigger.repo", label: "Repo changed", icon: "account_tree", group: "when", order: slot("when", "Repo changed"), hint: "Look if a repo has changed", defaults: {} },
+  { type: "trigger.calendar", label: "Calendar event", icon: "event", group: "when", order: slot("when", "Calendar event"), hint: "React to a calendar event", defaults: { minutes_before: 10 } },
+  { type: "trigger.vault", label: "Note changed", icon: "inventory_2", group: "when", order: 900, legacy: true, hint: "When notes change in a vault folder", defaults: { folder: "", pattern: "*.md" } },
+  // OPERATORS
+  { type: "filter", label: "Only if…", icon: "filter_alt", group: "operator", order: 900, legacy: true, hint: "Continue only when the input contains a text", defaults: { contains: "", negate: false } },
+  // DO
+  { type: "vault.write", label: "Write a doc", icon: "edit_note", group: "do", order: slot("do", "Write a doc"), hint: "Append to or replace a note in a vault", defaults: { path: "Workflow output {{date}}.md", mode: "append", content: "{{input}}" } },
+  { type: "agent", label: "Ask an echo", icon: "graphic_eq", group: "do", order: slot("do", "Ask an echo"), hint: "An echo does a task with your prompt", defaults: { prompt: "{{input}}" } },
+  { type: "repo.command", label: "Run in terminal", icon: "terminal", group: "do", order: slot("do", "Run in terminal"), hint: "A command in a repo's terminal", defaults: { command: "git status" } },
+];
+
+export const COMING_SOON: ComingSoon[] = [
+  { key: "trigger.message", label: "Message", icon: "forum", group: "when", order: slot("when", "Message"), hint: "Coming soon" },
 ];
 
 export const KIND = Object.fromEntries(CATALOG.map((k) => [k.type, k])) as Record<WfNodeType, NodeKind>;
-export const isTrigger = (t: WfNodeType) => t.startsWith("trigger.");
+
+/** The registry entry of a type; an unknown type (e.g. from a newer BRAIN2) gets a neutral stand-in. */
+export function kindOf(t: WfNodeType | string): NodeKind {
+  return KIND[t as WfNodeType] ?? { type: t as WfNodeType, label: t, icon: "help", group: t.startsWith("trigger.") ? "when" : "do", hint: "", order: 999, legacy: true, defaults: {} };
+}
+
+export const categoryOf = (t: WfNodeType | string): NodeCategory => kindOf(t).group;
+/** WHEN nodes start a run: nothing may connect into them. */
+export const isWhen = (t: WfNodeType | string) => categoryOf(t) === "when";
+
+export type PaletteItem = { kind: NodeKind; soon?: undefined } | { kind?: undefined; soon: ComingSoon };
+
+/** The palette: WHEN, OPERATORS, DO, each in its fixed order; legacy kinds are left out. */
+export function paletteSections(): { id: NodeCategory; label: string; items: PaletteItem[] }[] {
+  return CATEGORIES.map((c) => {
+    const items: (PaletteItem & { order: number })[] = [
+      ...CATALOG.filter((k) => k.group === c.id && !k.legacy).map((kind) => ({ kind, order: kind.order })),
+      ...COMING_SOON.filter((s) => s.group === c.id).map((soon) => ({ soon, order: soon.order })),
+    ];
+    items.sort((a, b) => a.order - b.order);
+    return { id: c.id, label: c.label, items: items.map(({ order: _o, ...it }) => it as PaletteItem) };
+  });
+}
+
+/** The name shown on the canvas: the node name the user gave, else the kind's label. */
+export function nodeTitle(n: { type: WfNodeType | string; data?: Record<string, unknown> }): string {
+  const t = n.data?.title;
+  return (typeof t === "string" && t.trim()) || kindOf(n.type).label;
+}
 
 export interface Names {
   vault: (id?: string) => string | undefined;
@@ -58,5 +126,7 @@ export function summary(n: WfNode, names: Names): string {
       return names.repo(d.repo_id as string) ? `${names.repo(d.repo_id as string)}: ${d.command || ""}` : "Pick a repo";
     case "filter":
       return d.contains ? `${d.negate ? "Unless" : "If"} input contains “${d.contains}”` : "If the input isn't empty";
+    default:
+      return "";
   }
 }

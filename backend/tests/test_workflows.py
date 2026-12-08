@@ -147,3 +147,98 @@ def test_monitor_past_runs_and_planned(env):
     past = env.get("/api/workflows/monitor", params={"day": "2020-01-01"}).json()
     assert past["runs"] == [] and past["planned"] == [] and past["listening"] == []
     assert env.get("/api/workflows/monitor", params={"day": "nope"}).status_code == 400
+
+
+# ---------------------------------------------------------------- node registry (WHEN / OPERATORS / DO)
+LEGACY_TYPES = ["trigger.manual", "trigger.schedule", "trigger.vault", "trigger.repo", "trigger.calendar",
+                "agent", "vault.write", "repo.command", "filter"]
+
+
+def legacy_workflow(vault_id):
+    """A workflow file as BRAIN2 wrote it before wave 4, with every node type it knew."""
+    nodes = [{"id": f"n{i}", "type": t, "x": i * 100, "y": 0, "data": {"title": f"Node {i}"}} for i, t in enumerate(LEGACY_TYPES)]
+    for n in nodes:
+        if n["type"] == "vault.write":
+            n["data"].update(vault_id=vault_id, path="Legacy.md", mode="overwrite", content="legacy {{input}}")
+        if n["type"] == "filter":
+            n["data"].update(contains="go")
+    by = {n["type"]: n["id"] for n in nodes}
+    edges = [{"id": "e1", "source": by["trigger.manual"], "target": by["filter"]},
+             {"id": "e2", "source": by["filter"], "target": by["vault.write"]}]
+    return {"id": "abc123def456", "name": "Legacy", "enabled": False, "nodes": nodes, "edges": edges,
+            "sort_order": 0, "created_at": "2026-01-01T00:00:00+00:00", "updated_at": "2026-01-01T00:00:00+00:00"}
+
+
+def test_registry_categories():
+    assert W.CATEGORIES == ("when", "operator", "do")
+    assert set(LEGACY_TYPES) <= set(W.NODE_TYPES)
+    assert all(c in W.CATEGORIES for c in W.NODE_TYPES.values())
+    assert [t for t in LEGACY_TYPES if W.is_when(t)] == LEGACY_TYPES[:5]
+    assert W.category("filter") == "operator" and W.category("agent") == "do" and W.category("rocket") is None
+    # Reserved ids are not implemented yet: they don't overlap the known types and are not "when" yet.
+    assert not set(W.RESERVED_TYPES) & set(W.NODE_TYPES)
+    assert not W.is_when("trigger.always")
+
+
+def test_registry_matches_frontend_catalog():
+    """The frontend catalog lists the same types, with the same categories."""
+    import re
+    from pathlib import Path
+    src = (Path(__file__).resolve().parents[2] / "app" / "src" / "workflows" / "catalog.ts").read_text(encoding="utf-8")
+    body = src[src.index("export const CATALOG"):src.index("export const COMING_SOON")]
+    front = dict(re.findall(r'type: "([^"]+)",[^\n]*?group: "(\w+)"', body))
+    assert front == W.NODE_TYPES
+
+
+def test_node_types_endpoint(env):
+    res = env.get("/api/workflows/node-types").json()
+    assert res["categories"] == ["when", "operator", "do"]
+    assert res["types"]["trigger.manual"] == "when" and res["types"]["filter"] == "operator"
+
+
+def test_legacy_workflow_loads_saves_and_runs(env):
+    wf = legacy_workflow(env.vault["id"])
+    f = env.wf.root / f"{wf['id']}.json"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    import json
+    f.write_text(json.dumps(wf, indent=2), encoding="utf-8")
+    listed = env.get("/api/workflows").json()
+    assert [w["id"] for w in listed] == [wf["id"]]
+    got = env.get(f"/api/workflows/{wf['id']}").json()
+    assert [n["type"] for n in got["nodes"]] == LEGACY_TYPES
+    # Saving it back keeps every stored type and node data untouched.
+    saved = env.patch(f"/api/workflows/{wf['id']}", json={"nodes": got["nodes"], "edges": got["edges"]})
+    assert saved.status_code == 200
+    on_disk = json.loads(f.read_text(encoding="utf-8"))
+    assert [n["type"] for n in on_disk["nodes"]] == LEGACY_TYPES
+    assert on_disk["nodes"] == wf["nodes"] and on_disk["edges"] == wf["edges"]
+    # And it still runs: manual -> filter -> write a doc.
+    run = env.wf.start(wf["id"], payload="go now", wait=True)
+    assert run["status"] == "done"
+    assert [s["type"] for s in run["steps"]] == ["trigger.manual", "filter", "vault.write"]
+    assert (env.root / "Legacy.md").read_text() == "legacy go now"
+
+
+@pytest.mark.parametrize("target", LEGACY_TYPES[:5])
+def test_edges_into_when_nodes_rejected(env, target):
+    wf = env.post("/api/workflows", json={"name": "Edges"}).json()
+    nodes = [{"id": "a", "type": "trigger.manual"}, {"id": "s", "type": "agent"}, {"id": "w", "type": target}]
+    res = env.patch(f"/api/workflows/{wf['id']}", json={"nodes": nodes, "edges": [{"source": "s", "target": "w"}]})
+    assert res.status_code == 400 and "WHEN" in res.json()["detail"]
+    ok = env.patch(f"/api/workflows/{wf['id']}", json={"nodes": nodes, "edges": [{"source": "w", "target": "s"}]})
+    assert ok.status_code == 200
+
+
+def test_reserved_types_still_rejected(env):
+    wf = env.post("/api/workflows", json={"name": "Reserved"}).json()
+    for t in W.RESERVED_TYPES:
+        res = env.patch(f"/api/workflows/{wf['id']}", json={"nodes": [{"id": "x", "type": t}]})
+        assert res.status_code == 400, t
+
+
+def test_run_manually_with_node_name(env):
+    wf = env.post("/api/workflows", json={"name": "Named", "nodes": [
+        {"id": "t1", "type": "trigger.manual", "x": 0, "y": 0, "data": {"title": "Kick-off"}}]}).json()
+    assert wf["nodes"][0]["data"]["title"] == "Kick-off"
+    res = env.post(f"/api/workflows/{wf['id']}/run", json={"trigger_id": "t1"})
+    assert res.status_code == 200 and res.json()["workflow_id"] == wf["id"]

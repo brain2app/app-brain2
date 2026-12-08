@@ -32,6 +32,9 @@ export const useWorkflows = create<WorkflowsState>((set, get) => ({
     set({ workflows, loaded: true, live, error: null });
   },
   setRun(run) {
+    const cur = get().live[run.workflow_id];
+    // The run API answers with the run as it started; its live events may already have finished it.
+    if (cur && cur.id === run.id && cur.status !== "running" && run.status === "running") return;
     set({
       live: { ...get().live, [run.workflow_id]: run },
       workflows: get().workflows.map((w) => (w.id === run.workflow_id ? { ...w, last_run: run } : w)),

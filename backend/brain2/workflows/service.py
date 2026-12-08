@@ -14,8 +14,14 @@ it started), which the monitor reads to show any past day.
 Triggers fire only while BRAIN2 runs: a scheduler thread checks schedules and calendar events every
 20 s, and vault/repo triggers react to the app's own change events.
 
-Trigger types   trigger.manual · trigger.schedule · trigger.vault · trigger.repo · trigger.calendar
-Step types      agent · vault.write · repo.command · filter
+Every node type belongs to one category (``NODE_TYPES``), shown in the editor in this order:
+
+WHEN        trigger.manual · trigger.schedule · trigger.repo · trigger.calendar · (legacy) trigger.vault
+OPERATORS   (legacy) filter
+DO          agent · vault.write · repo.command
+
+Stored type strings never change, so older workflow files keep loading. ``RESERVED_TYPES`` lists the ids
+that later node kinds will use; they are rejected until their node is implemented.
 """
 
 from __future__ import annotations
@@ -32,8 +38,48 @@ from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any, Callable
 
-TRIGGERS = ("trigger.manual", "trigger.schedule", "trigger.vault", "trigger.repo", "trigger.calendar")
-STEPS = ("agent", "vault.write", "repo.command", "filter")
+WHEN, OPERATOR, DO = "when", "operator", "do"
+CATEGORIES = (WHEN, OPERATOR, DO)
+
+# Every node type BRAIN2 can store and run, with its category.
+NODE_TYPES: dict[str, str] = {
+    "trigger.manual": WHEN,
+    "trigger.schedule": WHEN,
+    "trigger.repo": WHEN,
+    "trigger.calendar": WHEN,
+    "trigger.vault": WHEN,  # legacy: "Note changed", superseded by trigger.file
+    "filter": OPERATOR,  # legacy: "Only if…", superseded by op.if
+    "agent": DO,  # Ask an echo
+    "vault.write": DO,  # Write a doc
+    "repo.command": DO,  # Run in terminal (legacy storage, superseded by terminal.run)
+}
+
+# Ids reserved for node kinds that are not implemented yet: still rejected by validation.
+RESERVED_TYPES: dict[str, str] = {
+    "trigger.always": WHEN,
+    "trigger.file": WHEN,
+    "trigger.message": WHEN,
+    "op.if": OPERATOR,
+    "op.case": OPERATOR,
+    "op.aggregate": OPERATOR,
+    "op.set_var": OPERATOR,
+    "doc.update": DO,
+    "terminal.run": DO,
+    "do.beep": DO,
+    "do.open_file": DO,
+}
+
+
+def category(t: str | None) -> str | None:
+    """The category of a known node type (``None`` when it's unknown or not implemented yet)."""
+    return NODE_TYPES.get(t or "")
+
+
+def is_when(t: str | None) -> bool:
+    """True for nodes that start a run (nothing may connect into them)."""
+    return category(t) == WHEN
+
+
 MAX_STEPS = 60
 MAX_RUNS = 50
 VAR_RE = re.compile(r"\{\{\s*(\w+)\s*\}\}")
@@ -119,7 +165,9 @@ class WorkflowService:
         nodes = wf.get("nodes") or []
         ids = set()
         for n in nodes:
-            if n.get("type") not in TRIGGERS + STEPS:
+            if n.get("type") not in NODE_TYPES:
+                if n.get("type") in RESERVED_TYPES:
+                    raise WorkflowError(f"This kind of node isn't available yet: {n.get('type')}")
                 raise WorkflowError(f"Unknown step type: {n.get('type')}")
             if not n.get("id") or n["id"] in ids:
                 raise WorkflowError("Every step needs a unique id")
@@ -129,8 +177,8 @@ class WorkflowService:
         for e in wf.get("edges") or []:
             if e.get("source") in ids and e.get("target") in ids and e["source"] != e["target"]:
                 target = next(n for n in nodes if n["id"] == e["target"])
-                if target["type"] in TRIGGERS:
-                    raise WorkflowError("Nothing can connect into a trigger: triggers start the workflow")
+                if is_when(target["type"]):
+                    raise WorkflowError("Nothing can connect into a WHEN node: WHEN nodes start the workflow")
                 edges.append({"id": e.get("id") or uuid.uuid4().hex[:8], "source": e["source"], "target": e["target"]})
         wf["nodes"], wf["edges"] = nodes, edges
         wf["enabled"] = bool(wf.get("enabled", False))
@@ -194,7 +242,7 @@ class WorkflowService:
               wait: bool = False) -> dict[str, Any]:
         """Start a run from ``trigger_id`` (default: the first manual trigger, else every trigger)."""
         wf = self.get(wid)
-        triggers = [n for n in wf["nodes"] if n["type"] in TRIGGERS]
+        triggers = [n for n in wf["nodes"] if is_when(n["type"])]
         if trigger_id:
             starts = [n for n in triggers if n["id"] == trigger_id]
         else:

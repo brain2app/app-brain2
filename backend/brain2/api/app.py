@@ -26,7 +26,7 @@ from ..notion.sync import NotionSyncError, NotionVaultSync
 from ..accounts.service import AccountError, AccountService
 from ..boards.service import BoardError, BoardService
 from ..echoes.service import EchoError, EchoService
-from ..workflows.service import WorkflowError, WorkflowService
+from ..workflows.service import CATEGORIES as WORKFLOW_CATEGORIES, NODE_TYPES as WORKFLOW_NODE_TYPES, WorkflowError, WorkflowService
 from ..calendars.service import CalendarError, CalendarService
 from ..gitcli import GitError
 from ..repos.service import RepoError, RepoService
@@ -912,6 +912,10 @@ def create_app(
     @app.get("/api/workflows", dependencies=[api])
     def list_workflows():
         return workflows.list()
+
+    @app.get("/api/workflows/node-types", dependencies=[api])
+    def workflow_node_types():
+        return {"categories": list(WORKFLOW_CATEGORIES), "types": WORKFLOW_NODE_TYPES}
 
     @app.get("/api/workflows/monitor", dependencies=[api])
     def workflows_monitor(day: str):

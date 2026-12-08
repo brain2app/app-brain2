@@ -1,0 +1,92 @@
+import { describe, expect, it } from "vitest";
+import { CATALOG, CATEGORIES, COMING_SOON, SPEC_ORDER, categoryOf, isWhen, kindOf, nodeTitle, paletteSections, summary } from "./catalog";
+
+// The order the spec gives for each section of the palette (docs/specs/wave4-workflow.md, section 3).
+const SPEC = {
+  when: ["Run manually", "On Schedule", "Always on", "File changed", "Repo changed", "Calendar event", "Message"],
+  operator: ["IF", "CASE", "AGGREGATE TEXT", "SET VARIABLE"],
+  do: ["Write a doc", "Update a doc", "Ask an echo", "Run in terminal", "Beep a sound", "Open a file"],
+};
+
+const labels = (id: string) => paletteSections().find((s) => s.id === id)!.items.map((i) => (i.kind ?? i.soon).label);
+
+describe("node registry", () => {
+  it("has the three categories in order: WHEN, OPERATORS, DO", () => {
+    expect(CATEGORIES.map((c) => c.id)).toEqual(["when", "operator", "do"]);
+    expect(paletteSections().map((s) => s.label.toUpperCase())).toEqual(["WHEN", "OPERATORS", "DO"]);
+  });
+
+  it("keeps the spec order inside each section", () => {
+    expect(SPEC_ORDER).toEqual(SPEC);
+    for (const [id, order] of Object.entries(SPEC)) {
+      const present = labels(id);
+      // Every palette entry is a spec entry; entries not implemented yet are skipped, the rest keep their relative order.
+      for (const l of present) expect(order).toContain(l);
+      expect(present).toEqual(order.filter((l) => present.includes(l)));
+    }
+  });
+
+  it("gives every entry a unique explicit order that matches its spec slot", () => {
+    for (const sec of paletteSections()) {
+      const orders = sec.items.map((i) => (i.kind ?? i.soon).order);
+      expect(new Set(orders).size).toBe(orders.length);
+      expect([...orders].sort((a, b) => a - b)).toEqual(orders);
+    }
+    for (const k of [...CATALOG.filter((k) => !k.legacy), ...COMING_SOON]) {
+      expect(k.order).toBe((SPEC_ORDER[k.group].indexOf(k.label) + 1) * 10);
+    }
+  });
+
+  it("shows the implemented nodes in the palette", () => {
+    expect(labels("when")).toEqual(["Run manually", "On Schedule", "Repo changed", "Calendar event", "Message"]);
+    expect(labels("do")).toEqual(["Write a doc", "Ask an echo", "Run in terminal"]);
+  });
+
+  it("keeps Message as a disabled coming-soon placeholder", () => {
+    const msg = paletteSections()[0].items.find((i) => i.soon?.label === "Message");
+    expect(msg?.soon?.hint).toMatch(/coming soon/i);
+    expect(msg?.kind).toBeUndefined();
+  });
+
+  it("flags legacy types and leaves them out of the palette, keeping their stored type strings", () => {
+    const legacy = CATALOG.filter((k) => k.legacy).map((k) => k.type);
+    expect(legacy.sort()).toEqual(["filter", "trigger.vault"]);
+    const offered = paletteSections().flatMap((s) => s.items.map((i) => i.kind?.type)).filter(Boolean);
+    for (const t of legacy) expect(offered).not.toContain(t);
+    // Every stored type from before wave 4 is still known.
+    for (const t of ["trigger.manual", "trigger.schedule", "trigger.vault", "trigger.repo", "trigger.calendar", "agent", "vault.write", "repo.command", "filter"])
+      expect(kindOf(t).type).toBe(t);
+  });
+
+  it("categorises types and WHEN nodes", () => {
+    expect(categoryOf("trigger.vault")).toBe("when");
+    expect(categoryOf("filter")).toBe("operator");
+    expect(categoryOf("agent")).toBe("do");
+    expect(isWhen("trigger.manual")).toBe(true);
+    expect(isWhen("repo.command")).toBe(false);
+    expect(kindOf("rocket").label).toBe("rocket"); // unknown types still render
+  });
+
+  it("uses the node name as the canvas title", () => {
+    expect(nodeTitle({ type: "trigger.manual", data: { title: "Morning kick-off" } })).toBe("Morning kick-off");
+    expect(nodeTitle({ type: "trigger.manual", data: { title: "  " } })).toBe("Run manually");
+    expect(nodeTitle({ type: "agent" })).toBe("Ask an echo");
+  });
+
+  it("summarises nodes", () => {
+    const names = { vault: () => undefined, repo: () => undefined, echo: () => undefined, calendar: () => undefined };
+    expect(summary({ id: "t", type: "trigger.manual", x: 0, y: 0, data: {} }, names)).toBe("Press Run to start");
+  });
+
+  it("gives every palette entry a label, an icon and a small description, and unique types", () => {
+    for (const sec of paletteSections())
+      for (const it of sec.items) {
+        const k = it.kind ?? it.soon;
+        expect(k.label.trim()).not.toBe("");
+        expect(k.icon.trim()).not.toBe("");
+        expect(k.hint.trim()).not.toBe("");
+      }
+    const types = CATALOG.map((k) => k.type);
+    expect(new Set(types).size).toBe(types.length);
+  });
+});

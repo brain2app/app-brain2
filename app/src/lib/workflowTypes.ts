@@ -1,6 +1,13 @@
+/** The three node categories of the editor, in palette order: WHEN starts a run, OPERATORS shape the flow, DO acts. */
+export type NodeCategory = "when" | "operator" | "do";
+
+/** WHEN node types (they start a run; nothing connects into them). trigger.vault is legacy. */
 export type TriggerType = "trigger.manual" | "trigger.schedule" | "trigger.vault" | "trigger.repo" | "trigger.calendar";
-export type StepType = "agent" | "vault.write" | "repo.command" | "filter";
-export type WfNodeType = TriggerType | StepType;
+/** OPERATOR node types. filter is legacy. */
+export type OperatorType = "filter";
+/** DO node types (stored type strings never change: agent = Ask an echo, vault.write = Write a doc, repo.command = Run in terminal). */
+export type DoType = "agent" | "vault.write" | "repo.command";
+export type WfNodeType = TriggerType | OperatorType | DoType;
 
 export interface WfNode {
   id: string;
