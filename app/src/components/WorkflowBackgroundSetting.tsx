@@ -13,7 +13,7 @@ export function WorkflowBackgroundSetting() {
   const tray = config.tray !== false; // false: a Linux desktop without a system tray
   return (
     <>
-      <h3>Workflow</h3>
+      <h3>Background</h3>
       <div className="setting-row" data-setting="backgroundWorkflows">
         <div className="setting-info">
           <div className="setting-title" id={titleId}>Run workflows in the background</div>
