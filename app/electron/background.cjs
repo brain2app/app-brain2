@@ -51,6 +51,22 @@ class RunTracker {
     return true;
   }
 
+  /**
+   * Starts from the runs going now (GET /api/workflows/pause -> running: [{run_id, workflow_id}]), e.g. when the
+   * event stream (re)connects in the middle of a run. Runs no longer listed are dropped; returns true on a change.
+   */
+  seed(running) {
+    if (!Array.isArray(running)) return false;
+    const next = new Map();
+    for (const r of running) {
+      if (!r || typeof r !== "object" || !r.run_id) continue;
+      next.set(r.run_id, this.runs.get(r.run_id) || { id: r.run_id, workflow_id: r.workflow_id, status: "running" });
+    }
+    const same = next.size === this.runs.size && [...next.keys()].every((k) => this.runs.has(k));
+    this.runs = next;
+    return !same;
+  }
+
   /** Workflows with at least one run in progress. */
   running() {
     return new Set([...this.runs.values()].map((r) => r.workflow_id)).size;
@@ -95,7 +111,7 @@ function eventsUrl(baseUrl, token) {
  * Subscribes to the backend's live events and reconnects (500 ms doubling up to 8 s) until stopped.
  * ``WebSocketImpl`` defaults to the global WebSocket (Node 22 / Electron main).
  */
-function createEventBridge({ baseUrl, token, onEvent, WebSocketImpl = globalThis.WebSocket, setTimer = setTimeout, clearTimer = clearTimeout }) {
+function createEventBridge({ baseUrl, token, onEvent, onOpen, WebSocketImpl = globalThis.WebSocket, setTimer = setTimeout, clearTimer = clearTimeout }) {
   let ws = null;
   let stopped = false;
   let retry = 500;
@@ -120,6 +136,13 @@ function createEventBridge({ baseUrl, token, onEvent, WebSocketImpl = globalThis
     ws.onopen = () => {
       retry = 500;
       bridge.connected = true;
+      if (onOpen) {
+        try {
+          Promise.resolve(onOpen()).catch(() => {});
+        } catch {
+          /* best effort */
+        }
+      }
     };
     ws.onmessage = (m) => {
       let ev;
@@ -179,6 +202,7 @@ function setupBackground(deps) {
   const statusListeners = new Set();
   const tracker = new RunTracker();
   let on = false;
+  let paused = false; // background workflows paused (tray "Pause background workflows"; kept by the backend)
   let config = null;
   let eventBridge = null;
 
@@ -190,8 +214,10 @@ function setupBackground(deps) {
     for (const w of alive()) w.webContents.setBackgroundThrottling(!on);
   }
 
+  const snapshot = () => ({ ...tracker.status(), label: tracker.label(), background: on, paused });
+
   function emitStatus() {
-    const s = { ...tracker.status(), label: tracker.label(), background: on };
+    const s = snapshot();
     for (const cb of statusListeners) {
       try {
         cb(s);
@@ -248,13 +274,53 @@ function setupBackground(deps) {
   async function readSetting() {
     if (!config) return;
     try {
-      const r = await fetch(`${config.baseUrl}/api/settings`, {
-        headers: config.token ? { Authorization: `Bearer ${config.token}` } : {},
-      });
+      const r = await fetch(`${config.baseUrl}/api/settings`, { headers: authHeaders() });
       if (r.ok) set(backgroundFromSettings(await r.json()));
     } catch (err) {
       console.error("[brain2] could not read the background setting:", err && err.message);
     }
+  }
+
+  const authHeaders = () => (config && config.token ? { Authorization: `Bearer ${config.token}` } : {});
+
+  /** Reads the pause state and the runs going now (startup, reconnect). */
+  async function readPause() {
+    if (!config) return;
+    try {
+      const r = await fetch(`${config.baseUrl}/api/workflows/pause`, { headers: authHeaders() });
+      if (!r.ok) return;
+      const body = await r.json();
+      const p = !!(body && body.paused === true);
+      let seeded = tracker.seed(body && body.running);
+      if (!tracker.last && body && body.last && typeof body.last === "object") {
+        tracker.last = body.last; // the last run before BRAIN2 (or the event stream) started
+        seeded = true;
+      }
+      if (p !== paused || seeded) {
+        paused = p;
+        emitStatus();
+      }
+    } catch (err) {
+      console.error("[brain2] could not read the pause state:", err && err.message);
+    }
+  }
+
+  /** Pauses or resumes background workflows (the backend publishes workflows.paused to every listener). */
+  async function setPaused(value) {
+    if (!config) return paused;
+    const r = await fetch(`${config.baseUrl}/api/workflows/pause`, {
+      method: "PUT",
+      headers: { ...authHeaders(), "Content-Type": "application/json" },
+      body: JSON.stringify({ paused: !!value }),
+    });
+    if (!r.ok) throw new Error(`Could not ${value ? "pause" : "resume"} background workflows (HTTP ${r.status})`);
+    const body = await r.json();
+    const p = !!(body && body.paused === true);
+    if (p !== paused) {
+      paused = p;
+      emitStatus();
+    }
+    return paused;
   }
 
   function notify(ev) {
@@ -273,6 +339,14 @@ function setupBackground(deps) {
       readSetting();
       return;
     }
+    if (ev.type === "workflows.paused") {
+      const p = ev.paused === true;
+      if (p !== paused) {
+        paused = p;
+        emitStatus();
+      }
+      return;
+    }
     if (tracker.update(ev)) {
       emitStatus();
       return;
@@ -284,9 +358,10 @@ function setupBackground(deps) {
   /** Starts after the backend is up: reads the setting and listens to the live events. */
   async function start(backendConfig) {
     config = backendConfig;
-    await readSetting();
+    await Promise.all([readSetting(), readPause()]);
     if (eventBridge) eventBridge.stop();
-    eventBridge = createEventBridge({ baseUrl: config.baseUrl, token: config.token, onEvent }).start();
+    // Every (re)connect re-reads the pause state and the runs going now: events missed meanwhile don't linger.
+    eventBridge = createEventBridge({ baseUrl: config.baseUrl, token: config.token, onEvent, onOpen: readPause }).start();
   }
 
   function stop() {
@@ -306,8 +381,10 @@ function setupBackground(deps) {
     stop,
     windows: alive,
     keepAlive: () => keepAliveWhenAllClosed({ platform, background: on }),
-    status: () => ({ ...tracker.status(), label: tracker.label(), background: on }),
-    /** Tray: called with { running, last, label, background } whenever it changes. Returns an unsubscribe. */
+    status: snapshot,
+    isPaused: () => paused,
+    setPaused,
+    /** Tray: called with { running, last, label, background, paused } whenever it changes. Returns an unsubscribe. */
     onStatus(cb) {
       statusListeners.add(cb);
       return () => statusListeners.delete(cb);

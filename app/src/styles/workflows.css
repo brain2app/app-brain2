@@ -230,3 +230,9 @@
 .wf-calevent-slot > .input[type="date"] { flex: 1 1 auto; min-width: 0; }
 .wf-calevent-slot > .input[type="time"] { flex: 0 0 120px; }
 .wf-calevent-dot { flex-shrink: 0; width: 8px; height: 8px; border-radius: 50%; margin: 0 4px; }
+
+/* Background workflows paused (menu bar / tray, Settings → Workflow): banner on the Workflow home */
+.wf-paused-banner { align-items: center; justify-content: flex-start; text-align: left; margin-bottom: 16px; }
+.wf-paused-banner > span:not(.icon) { flex: 1 1 auto; align-items: flex-start; }
+.wf-paused-banner > .icon { flex: none; }
+.wf-paused-banner > .btn { flex-shrink: 0; display: inline-flex; align-items: center; gap: 4px; }

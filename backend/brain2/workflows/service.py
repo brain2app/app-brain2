@@ -29,6 +29,9 @@ has arrived or died (skipped, other exit taken, never reached), then run once wi
 (``RunContext.inputs``). A run can be stopped (``request_stop``): the running step finishes, nothing else starts and
 the run ends as ``"stopped"``.
 
+Background workflows can be paused (menu bar / tray, ``set_paused``; kept in ``state.json``): while paused no automatic
+run starts (``WorkflowsPaused``), what falls due meanwhile is skipped rather than run late, and manual runs still work.
+
 Triggers fire only while BRAIN2 runs: a scheduler thread checks schedules and calendar events every
 20 s, and vault/repo triggers react to the app's own change events. An On Schedule trigger runs a CRON expression
 (``cron.py``; data ``{cron, clock_id, widget?}``; older ``{every, time, minutes, clock}`` data is converted when
@@ -192,6 +195,11 @@ class WorkflowError(Exception):
 
 class WorkflowNotFound(WorkflowError):
     status = 404
+
+
+class WorkflowsPaused(WorkflowError):
+    """An automatic run was refused: background workflows are paused (menu bar / tray, Settings → Workflow)."""
+    status = 409
 
 
 def now_iso() -> str:
@@ -576,6 +584,8 @@ class WorkflowService:
                 payload, trigger_data = got
         if origin not in (MANUAL, AUTOMATIC):
             origin = MANUAL if label == MANUAL_LABEL else AUTOMATIC
+        if origin == AUTOMATIC and self.is_paused():
+            raise WorkflowsPaused("Background workflows are paused")
         run = {"id": uuid.uuid4().hex[:10], "workflow_id": wid, "trigger": label, "origin": origin,
                "trigger_node": starts[0]["id"], "started_at": now_iso(), "finished_at": None, "status": "running",
                "steps": []}
@@ -974,6 +984,49 @@ class WorkflowService:
             return res.get("output") or ""
         raise WorkflowError(f"{kind} can't run as a step")
 
+    # ------------------------------------------------------------ pause (menu bar / tray)
+    def is_paused(self) -> bool:
+        """True while background workflows are paused: no automatic run starts (manual runs still do)."""
+        with self._state_lock:
+            return "paused" in self._load_state()
+
+    def pause_state(self) -> dict[str, Any]:
+        """``{paused, since, running: [{run_id, workflow_id}], last}``: the menu bar / tray status at startup."""
+        with self._state_lock:
+            p = self._load_state().get("paused")
+        with self._runs_lock:
+            running = [{"run_id": rid, "workflow_id": wid} for rid, wid in self._live.items()]
+        last = None  # the most recent finished run of any workflow (tray status line at startup)
+        for wf in self.list():
+            r = wf.get("last_run")
+            if isinstance(r, dict) and r.get("status") != "running" and (
+                    last is None or str(r.get("finished_at") or r.get("started_at") or "")
+                    > str(last.get("finished_at") or last.get("started_at") or "")):
+                last = r
+        return {"paused": p is not None, "since": p.get("since") if p else None, "running": running,
+                "last": {k: last.get(k) for k in ("id", "workflow_id", "status", "started_at", "finished_at")} if last else None}
+
+    def set_paused(self, paused: bool) -> dict[str, Any]:
+        """Pause or resume background workflows (kept in state.json, so it survives a restart). While paused,
+        every automatic start is skipped: schedules and calendar events due meanwhile are consumed, not run late;
+        File / Repo changed watches move their baseline; runs already going finish. Publishes ``workflows.paused``."""
+        changed = False
+        with self._state_lock:
+            state = self._load_state()
+            if paused and "paused" not in state:
+                state["paused"] = {"since": now_iso()}
+                changed = True
+            elif not paused and "paused" in state:
+                del state["paused"]
+                changed = True
+            if changed:
+                self._write_state()
+        out = self.pause_state()
+        if changed:
+            self.publish({"type": "workflows.paused", "paused": out["paused"], "since": out["since"]})
+            self._wake.set()  # resumed: due Always on loops start now
+        return out
+
     # ------------------------------------------------------------ automatic triggers
     def _enabled(self) -> list[dict[str, Any]]:
         return [w for w in self.list() if w.get("enabled")]
@@ -1057,9 +1110,12 @@ class WorkflowService:
             sched = raw.get("schedules") if isinstance(raw, dict) else None
             watches = raw.get("watches") if isinstance(raw, dict) else None
             cal = raw.get("calendar") if isinstance(raw, dict) else None
+            paused = raw.get("paused") if isinstance(raw, dict) else None
             self._state = {"version": 1, "schedules": sched if isinstance(sched, dict) else {},
                            "watches": watches if isinstance(watches, dict) else {},
                            "calendar": cal if isinstance(cal, dict) else {}}
+            if isinstance(paused, dict):
+                self._state["paused"] = {"since": str(paused.get("since") or "") or None}
         return self._state
 
     def _write_state(self) -> None:

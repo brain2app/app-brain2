@@ -244,6 +244,10 @@ class RepoValidateBody(BaseModel):
     register_repo: bool = False
 
 
+class PauseBody(BaseModel):
+    paused: bool
+
+
 class CronPreviewBody(BaseModel):
     cron: str = ""
     clock_id: str = "os"
@@ -960,6 +964,15 @@ def create_app(
     @app.get("/api/workflows/planned", dependencies=[api])
     def workflows_planned(start: str, end: str):
         return workflows.planned_range(start, end)
+
+    @app.get("/api/workflows/pause", dependencies=[api])
+    def workflows_pause_state():
+        """Background workflows paused? (menu bar / tray, Settings → Workflow) and the runs going now."""
+        return workflows.pause_state()
+
+    @app.put("/api/workflows/pause", dependencies=[api])
+    def workflows_set_paused(body: PauseBody):
+        return workflows.set_paused(body.paused)
 
     @app.get("/api/workflows/cron", dependencies=[api])
     def workflows_cron(expr: str, clock: str = "os", count: int = 5, start: str | None = None):

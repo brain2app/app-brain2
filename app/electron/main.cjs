@@ -1,12 +1,13 @@
 // BRAIN2 Electron main process.
 // Starts the Python backend (local mode), creates windows and the native menu.
-const { app, BrowserWindow, Menu, Notification, dialog, ipcMain, nativeImage, session, shell } = require("electron");
+const { app, BrowserWindow, Menu, Notification, Tray, dialog, ipcMain, nativeImage, session, shell } = require("electron");
 const { spawn } = require("node:child_process");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const net = require("node:net");
 const path = require("node:path");
 const { setupBackground } = require("./background.cjs");
+const { setupTray } = require("./tray.cjs");
 
 const isMac = process.platform === "darwin";
 const isWin = process.platform === "win32";
@@ -142,6 +143,40 @@ function createWindow(query = {}) {
 
 // Settings → Workflow → "Run workflows in the background": close-to-background and the main-process event bridge.
 const background = setupBackground({ app, BrowserWindow, Notification, shell, ipcMain, createWindow });
+
+/** Shows the window and sends it a menu action once its page is ready (a fresh window loads first). */
+function showAndSend(action, payload) {
+  const win = background.showWindow();
+  if (!win || win.isDestroyed()) return;
+  const send = () => !win.isDestroyed() && win.webContents.send("brain2:menu", action, payload);
+  if (win.webContents.isLoading()) win.webContents.once("did-finish-load", () => setTimeout(send, 300));
+  else send();
+}
+
+// Background mode's menu bar icon (macOS; created and removed with the setting).
+let tray = null;
+function startTray() {
+  tray = setupTray({
+    Tray,
+    Menu,
+    nativeImage,
+    background,
+    resourcesDir: RESOURCES,
+    actions: {
+      open: () => background.showWindow(),
+      monitor: () => showAndSend("workflows-monitor"),
+      quit: () => app.quit(),
+    },
+  });
+  // e2e hook: drive the menu bar icon without clicking the real menu bar.
+  if (process.env.BRAIN2_E2E) {
+    global.__brain2E2E = {
+      tray: () => ({ exists: !!tray.tray(), items: tray.items(), status: background.status() }),
+      clickTray: (id) => tray.click(id),
+      background,
+    };
+  }
+}
 
 function sendMenu(action, payload) {
   const win = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0];
@@ -347,6 +382,7 @@ if (!gotLock) {
     session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(ALLOWED.has(permission)));
     session.defaultSession.setPermissionCheckHandler((_wc, permission) => ALLOWED.has(permission));
     await background.start(backendConfig);
+    startTray();
     createWindow();
     app.on("activate", () => {
       // Dock click: re-create the window, or show the one hidden by background mode.
@@ -358,6 +394,7 @@ if (!gotLock) {
   app.on("before-quit", () => {
     app.isQuitting = true;
     background.stop();
+    if (tray) tray.destroy();
     stopBackend();
   });
   app.on("window-all-closed", () => {

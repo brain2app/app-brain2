@@ -32,6 +32,8 @@ import { type MenuItem, confirmDialog, promptDialog, reportError, useApp } from 
 import { CATEGORIES, type Names, type PaletteItem, exitLabel, exitsOf, isWhen, kindOf, nodeTitle, paletteSections, summary } from "./catalog";
 import { type FlowNode, fromFlow, fromFlowEdge, newFlowEdge, toFlow, toFlowEdge } from "./flow";
 import { WorkflowMonitor } from "./Monitor";
+import { PausedBanner } from "./PauseControls";
+import { useWorkflowTabEvent } from "./pause";
 import { AlwaysEditor } from "./AlwaysEditor";
 import { CalendarEventEditor } from "./CalendarEventEditor";
 import { FileWatchEditor } from "./FileWatchEditor";
@@ -133,6 +135,7 @@ export function WorkflowsHome() {
   const { workflows, loaded, live } = useWorkflows();
   const [tab, setTab] = useState<"workflows" | "monitor">(() => (localStorage.getItem("brain2.workflow.tab") === "monitor" ? "monitor" : "workflows"));
   const pick = (t: "workflows" | "monitor") => (setTab(t), localStorage.setItem("brain2.workflow.tab", t));
+  useWorkflowTabEvent(setTab); // menu bar / tray "Monitor"
   const navigate = useApp((s) => s.navigate);
   const showMenu = useApp((s) => s.showMenu);
   useEffect(() => {
@@ -172,6 +175,7 @@ export function WorkflowsHome() {
               <Icon name="add" size={18} /> Add new
             </button>
           </div>
+          <PausedBanner />
           {tab === "monitor" ? <WorkflowMonitor /> : <div className="card-grid">
             {workflows.map((wf) => {
               const run = live[wf.id] ?? wf.last_run;

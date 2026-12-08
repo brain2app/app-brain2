@@ -3,6 +3,7 @@ import { useId } from "react";
 import { NEVER_AT_LOGIN, backgroundDescription, closeBehaviour } from "../lib/backgroundText";
 import { config, isElectron } from "../lib/bridge";
 import { useApp } from "../store";
+import { PauseSettingRow } from "../workflows/PauseControls";
 
 export function WorkflowBackgroundSetting() {
   const on = useApp((s) => s.settings.backgroundWorkflows === true);
@@ -39,6 +40,7 @@ export function WorkflowBackgroundSetting() {
           </button>
         </div>
       </div>
+      <PauseSettingRow />
     </>
   );
 }
