@@ -143,7 +143,10 @@ export function useSources(infos: BoardInfo[], showSource: boolean) {
     const onChange = (e: Event) => {
       if (busy.current) return;
       const d = (e as CustomEvent<SourceChange>).detail;
-      for (const s of ref.current) if (s.info.kind !== "github" && markdownFile(s.info).matches(d)) reload(s.info.id);
+      for (const s of ref.current) {
+        // GitHub sources reload when asked by id (Settings → Boards → Sync); markdown ones follow their files.
+        if (s.info.kind === "github" ? d.board_id === s.info.id : markdownFile(s.info).matches(d)) reload(s.info.id);
+      }
     };
     window.addEventListener(SOURCE_CHANGED, onChange);
     const timer = window.setInterval(() => {

@@ -15,6 +15,7 @@ import { ClocksSection } from "./ClocksSection";
 import { WorkflowSettingsSection } from "./WorkflowSettingsSection";
 import { ReposSettingsSection } from "../repos/ReposSettingsSection";
 import { CalendarsSettingsSection } from "../calendars/CalendarsSettingsSection";
+import { BoardsSettingsSection } from "../boards/BoardsSettingsSection";
 import { ABOUT_SECTION, REPO_URL, SITE_URL, settingsLabel, settingsNav } from "./settingsSections";
 import { SCHEMES, type TerminalLook, imageToDataUrl, lookOf, panelBackground, xtermTheme } from "../terminal/look";
 
@@ -707,7 +708,7 @@ export function SettingsModal() {
           )}
           {section === "repos" && <ReposSettingsSection />}
           {section === "calendars" && <CalendarsSettingsSection />}
-          {section === "boards" && <Coming title="Boards" items={["List all boards, showing which ones are GitHub projects", "Sync or delete a board"]} />}
+          {section === "boards" && <BoardsSettingsSection />}
           {section === "echoes" && <Coming title="Echoes" items={["List all echoes with their type", "Go to an echo, or chat with it"]} />}
           {section === "workflow" && <WorkflowSettingsSection />}
           {section === "clocks" && <ClocksSection />}
