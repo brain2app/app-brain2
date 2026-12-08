@@ -282,3 +282,14 @@
 .wf-agg .switch-row:focus-visible, .wf-agg-preview:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .wf-agg code { font-family: var(--font-mono); font-size: 11.5px; }
 .wf-agg-preview { max-height: 200px; }
+
+/* SET VARIABLE inspector (SetVarEditor) */
+.wf-setvar { display: flex; flex-direction: column; gap: 8px; }
+.wf-setvar .segmented { margin-bottom: 0; }
+.wf-setvar .segmented button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.wf-setvar code { font-family: var(--font-mono); font-size: 11.5px; }
+.wf-setvar-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.wf-setvar-value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 5px 8px; border-radius: var(--radius-s, 6px); border: 1px solid var(--border); background: var(--bg-primary); color: var(--text-normal); }
+.wf-setvar-value.is-empty { color: var(--text-faint); font-style: italic; }
+.wf-setvar .is-invalid { border-color: var(--danger); }
+.wf-setvar .is-invalid:focus { box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 25%, transparent); }

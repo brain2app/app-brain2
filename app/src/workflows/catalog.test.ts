@@ -40,7 +40,7 @@ describe("node registry", () => {
   it("shows the implemented nodes in the palette", () => {
     expect(labels("when")).toEqual(["Run manually", "On Schedule", "Always on", "File changed", "Repo changed", "Calendar event", "Message"]);
     expect(labels("do")).toEqual(["Write a doc", "Ask an echo", "Run in terminal"]);
-    expect(labels("operator")).toEqual(["IF", "CASE", "AGGREGATE TEXT"]);
+    expect(labels("operator")).toEqual(["IF", "CASE", "AGGREGATE TEXT", "SET VARIABLE"]);
   });
 
   it("keeps Message as a disabled coming-soon placeholder", () => {

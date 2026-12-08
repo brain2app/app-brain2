@@ -18,6 +18,7 @@ import type {
 import type { BoardInfo, BoardTemplate, GhBoard, GhProjectRef, VaultKanban } from "./boardTypes";
 import type { EchoCliInfo, EchoInfo, EchoModelOptions, EchoRunResult } from "./echoTypes";
 import type { AggregatePreview, AlwaysStatus, Clock, ConditionPreview, FileWatchStatus, RepoValidation, RepoWatchStatus, CronPreview, MonitorSchedule, TimezoneInfo, WfEdge, WfNode, WfRun, Workflow, WfMonitorDay, WfPlanned } from "./workflowTypes";
+import type { GlobalVar } from "./workflowTypes";
 import type { Account, CalEvent, Calendar, CalendarSource, Connectors, DetectedProvider, EventInput, OAuthFlow, OAuthStatus, RemoteCalendar } from "./calTypes";
 
 export class ApiError extends Error {
@@ -237,6 +238,9 @@ export const workflowApi = {
   /** AGGREGATE TEXT: the combined text from the latest run's outputs (nothing is stored). */
   aggregatePreview: (id: string, body: { node_id: string; data: Record<string, unknown> }) =>
     request<AggregatePreview>("POST", `${w(id)}/aggregate/preview`, body),
+  /** Global variables set by SET VARIABLE nodes (exported into every later terminal). */
+  vars: () => request<{ vars: GlobalVar[] }>("GET", "/api/workflows/vars"),
+  clearVar: (name: string) => request<{ ok: true }>("DELETE", `/api/workflows/vars/${encodeURIComponent(name)}`),
   /** Stop a run: the running step finishes, nothing else starts; the run ends as "stopped". */
   stopRun: (id: string, runId: string) => request<WfRun>("POST", `${w(id)}/runs/${encodeURIComponent(runId)}/stop`),
   /** One local day (YYYY-MM-DD): runs that happened and runs planned. */

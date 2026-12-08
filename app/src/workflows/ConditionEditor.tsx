@@ -18,7 +18,7 @@ import { useWorkflows } from "./store";
 
 type Data = Record<string, unknown>;
 
-interface RefItem {
+export interface RefItem {
   label: string;
   value: string;
   icon: string;
@@ -44,7 +44,7 @@ function keyboardMenu(opener: HTMLElement | null) {
 }
 
 /** A template input with an "insert reference" button: the reference goes in at the caret. */
-function ValueInput({ value, onChange, refs, placeholder, label, mono }: {
+export function ValueInput({ value, onChange, refs, placeholder, label, mono }: {
   value: string;
   onChange: (v: string) => void;
   refs: { section: string; items: RefItem[] }[];
@@ -95,6 +95,34 @@ function ValueInput({ value, onChange, refs, placeholder, label, mono }: {
   );
 }
 
+/** The "insert reference" menu entries of a node: the run's values, earlier nodes (nearest first), the variables the
+ * workflow mentions and the date / time. */
+export function useReferences(nodeId: string, nodes: FlowNode[], edges: Edge[]): { section: string; items: RefItem[] }[] {
+  return useMemo(() => {
+    const up = upstreamOf(nodeId, nodes, edges);
+    const vars = variablesIn(nodes.map((n) => n.data.config));
+    return [
+      { section: "This run", items: [
+        { label: "Input (what reaches this node)", value: "{{input}}", icon: "input" },
+        { label: "Trigger payload", value: "{{trigger}}", icon: "bolt" },
+      ] },
+      { section: "Earlier nodes", items: up.flatMap((n) => {
+        const title = nodeTitle({ type: n.data.wtype, data: n.data.config });
+        const named = typeof n.data.config.title === "string" ? (n.data.config.title as string) : undefined;
+        const item = { label: title, value: nodeRef(n, named), icon: kindOf(n.data.wtype).icon };
+        // A CASE node also gives the label of the case that matched.
+        return n.data.wtype === "op.case" ? [item, { label: `${title}: matched case`, value: caseRef(n, named), icon: "label" }] : [item];
+      }) },
+      { section: "Variables", items: vars.map((v) => ({ label: v, value: `{{var.${v}}}`, icon: "variables" })) },
+      { section: "Other", items: [
+        { label: "Today's date", value: "{{date}}", icon: "calendar_today" },
+        { label: "Time now", value: "{{time}}", icon: "schedule" },
+        { label: "Workflow name", value: "{{workflow}}", icon: "conversion_path" },
+      ] },
+    ];
+  }, [nodeId, nodes, edges]);
+}
+
 export function ResultChip({ value }: { value: boolean | null | undefined }) {
   if (value === null || value === undefined) return <span className="wf-exit-label wf-exit-inline is-idle">?</span>;
   return <span className={`wf-exit-label wf-exit-inline is-taken wf-exit-${value ? "true" : "false"}`}>{value ? "TRUE" : "FALSE"}</span>;
@@ -120,30 +148,7 @@ export function ConditionEditor({ nodeId, workflowId, data, onChange, nodes, edg
   const set = (next: Condition[], m: MatchMode = match) => onChange({ conditions: next, match: m, left: undefined, op: undefined, right: undefined });
   const patch = (i: number, p: Partial<Condition>) => set(conds.map((c, j) => (j === i ? { ...c, ...p } : c)));
 
-  // References: the run's values, earlier nodes (nearest first) and the variables the workflow mentions.
-  const refs = useMemo(() => {
-    const up = upstreamOf(nodeId, nodes, edges);
-    const vars = variablesIn(nodes.map((n) => n.data.config));
-    return [
-      { section: "This run", items: [
-        { label: "Input (what reaches this node)", value: "{{input}}", icon: "input" },
-        { label: "Trigger payload", value: "{{trigger}}", icon: "bolt" },
-      ] },
-      { section: "Earlier nodes", items: up.flatMap((n) => {
-        const title = nodeTitle({ type: n.data.wtype, data: n.data.config });
-        const named = typeof n.data.config.title === "string" ? (n.data.config.title as string) : undefined;
-        const item = { label: title, value: nodeRef(n, named), icon: kindOf(n.data.wtype).icon };
-        // A CASE node also gives the label of the case that matched.
-        return n.data.wtype === "op.case" ? [item, { label: `${title}: matched case`, value: caseRef(n, named), icon: "label" }] : [item];
-      }) },
-      { section: "Variables", items: vars.map((v) => ({ label: v, value: `{{var.${v}}}`, icon: "variables" })) },
-      { section: "Other", items: [
-        { label: "Today's date", value: "{{date}}", icon: "calendar_today" },
-        { label: "Time now", value: "{{time}}", icon: "schedule" },
-        { label: "Workflow name", value: "{{workflow}}", icon: "conversion_path" },
-      ] },
-    ];
-  }, [nodeId, nodes, edges]);
+  const refs = useReferences(nodeId, nodes, edges);
 
   // Live preview against the latest run (re-checked when the conditions, the test input or the run change).
   const [testInput, setTestInput] = useState("");

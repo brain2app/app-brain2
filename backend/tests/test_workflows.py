@@ -14,8 +14,8 @@ class FakeEchoes:
     def __init__(self):
         self.calls = []
 
-    def run(self, echo_id, prompt, cwd=None, extra=None, wait=False, timeout=None):
-        self.calls.append({"echo": echo_id, "prompt": prompt, "cwd": cwd, "extra": extra})
+    def run(self, echo_id, prompt, cwd=None, extra=None, wait=False, timeout=None, env=None):
+        self.calls.append({"echo": echo_id, "prompt": prompt, "cwd": cwd, "extra": extra, "env": env})
         return {"kind": "api", "output": f"[{echo_id}] {prompt.splitlines()[0]}"}
 
 
@@ -413,27 +413,21 @@ def test_render_node_var_and_clock_refs():
     assert W.render("{{node.a1}}", {}) == "{{node.a1}}"  # no run context
 
 
-def test_node_and_var_refs_render_in_steps(env, monkeypatch):
+def test_node_and_var_refs_render_in_steps(env):
     vid = env.vault["id"]
-    real = W.WorkflowService._run_node
-
-    def run_node(self, wf, node, data, payload, ctx=None):
-        if node["type"] == "agent":  # stands in for SET VARIABLE until that node exists
-            ctx.vars["WHO"] = "team"
-        return real(self, wf, node, data, payload, ctx)
-
-    monkeypatch.setattr(W.WorkflowService, "_run_node", run_node)
     wf = env.post("/api/workflows", json={"name": "Refs", "nodes": [
         {"id": "t1", "type": "trigger.manual", "data": {"title": "Start"}},
+        {"id": "sv", "type": "op.set_var", "data": {"name": "WHO", "value": "team", "scope": "run"}},
         {"id": "a1", "type": "agent", "data": {"echo_id": "e1", "prompt": "Write {{input}}", "title": "Writer"}},
         {"id": "w1", "type": "vault.write", "data": {
             "vault_id": vid, "path": "Refs-{{var.WHO}}.md", "mode": "overwrite",
             "content": "trigger={{node.t1}} start={{node.\"Start\"}} writer={{node.\"Writer\"}} input={{input}} who={{var.WHO}}"}}],
-        "edges": [{"source": "t1", "target": "a1"}, {"source": "a1", "target": "w1"}]}).json()
+        "edges": [{"source": "t1", "target": "sv"}, {"source": "sv", "target": "a1"}, {"source": "a1", "target": "w1"}]}).json()
     run = env.wf.start(wf["id"], payload="notes", wait=True)
     assert run["status"] == "done"
     assert (env.root / "Refs-team.md").read_text() == \
         "trigger=notes start=notes writer=[e1] Write notes input=[e1] Write notes who=team"
+    assert env.wf.echoes.calls[-1]["env"] == {"WHO": "team"}
 
 
 @pytest.fixture

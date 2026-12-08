@@ -389,6 +389,7 @@ def create_app(
     boards = BoardService(db, config.home, bus.publish, gh)
     echoes = EchoService(config.home, terminals, keychain, bus.publish, http)
     workflows = WorkflowService(config.home, bus.publish, vaults=vaults, repos=repos, echoes=echoes, calendars=calendars)
+    terminals.env_provider = workflows.variables.values  # terminals opened from now on get the global variables
     bus.subscribe(workflows.on_event)
     clocks = ClockService(db, bus.publish, usage=workflows.clock_usage)
     workflows.clocks = clocks
@@ -958,6 +959,16 @@ def create_app(
     def workflow_node_types():
         return {"categories": list(WORKFLOW_CATEGORIES), "types": WORKFLOW_NODE_TYPES,
                 "exits": {t: workflow_exits(t) for t in WORKFLOW_NODE_TYPES}}
+
+    @app.get("/api/workflows/vars", dependencies=[api])
+    def workflow_vars():
+        """Global variables set by SET VARIABLE nodes (every later terminal gets them)."""
+        return workflows.variables_list()
+
+    @app.delete("/api/workflows/vars/{name}", dependencies=[api])
+    def delete_workflow_var(name: str):
+        workflows.variable_delete(name)
+        return {"ok": True}
 
     @app.get("/api/workflows/monitor", dependencies=[api])
     def workflows_monitor(day: str):

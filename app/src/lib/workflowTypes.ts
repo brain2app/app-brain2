@@ -4,7 +4,7 @@ export type NodeCategory = "when" | "operator" | "do";
 /** WHEN node types (they start a run; nothing connects into them). trigger.vault is legacy. */
 export type TriggerType = "trigger.manual" | "trigger.schedule" | "trigger.always" | "trigger.file" | "trigger.vault" | "trigger.repo" | "trigger.calendar";
 /** OPERATOR node types. filter is legacy (superseded by op.if = IF). */
-export type OperatorType = "op.if" | "op.case" | "op.aggregate" | "filter";
+export type OperatorType = "op.if" | "op.case" | "op.aggregate" | "op.set_var" | "filter";
 /** DO node types (stored type strings never change: agent = Ask an echo, vault.write = Write a doc, repo.command = Run in terminal). */
 export type DoType = "agent" | "vault.write" | "repo.command";
 export type WfNodeType = TriggerType | OperatorType | DoType;
@@ -313,4 +313,14 @@ export interface AggregatePreview {
   text: string;
   parts: { node_id: string; name: string; text: string; sample: boolean }[];
   error: string | null;
+}
+
+/** A global workflow variable (SET VARIABLE with the global scope), from GET /api/workflows/vars. */
+export interface GlobalVar {
+  name: string;
+  value: string;
+  set_at?: string;
+  workflow_id?: string;
+  workflow?: string;
+  node_id?: string;
 }

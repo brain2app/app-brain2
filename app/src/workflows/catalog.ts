@@ -8,6 +8,7 @@ import { CALENDAR_DEFAULTS, calendarSummary } from "./calevent";
 import { CASE_DEFAULTS, caseSummary } from "./cases";
 import { IF_DEFAULTS, ifSummary } from "./conditions";
 import { scheduleSummary } from "./cron";
+import { SETVAR_DEFAULTS, setVarSummary } from "./setvar";
 import { fileSummary } from "./filewatch";
 import { repoSummary } from "./repowatch";
 
@@ -64,6 +65,7 @@ export const CATALOG: NodeKind[] = [
   { type: "op.if", label: "IF", icon: "call_split", group: "operator", order: slot("operator", "IF"), hint: "Test a condition", defaults: IF_DEFAULTS },
   { type: "op.case", label: "CASE", icon: "alt_route", group: "operator", order: slot("operator", "CASE"), hint: "Test multiple conditions", defaults: CASE_DEFAULTS },
   { type: "op.aggregate", label: "AGGREGATE TEXT", icon: "merge", group: "operator", order: slot("operator", "AGGREGATE TEXT"), hint: "Aggregate multiple messages", defaults: AGGREGATE_DEFAULTS },
+  { type: "op.set_var", label: "SET VARIABLE", icon: "variables", group: "operator", order: slot("operator", "SET VARIABLE"), hint: "Set a sys variable", defaults: SETVAR_DEFAULTS },
   { type: "filter", label: "Only if…", icon: "filter_alt", group: "operator", order: 900, legacy: true, hint: "Continue only when the input contains a text", defaults: { contains: "", negate: false } },
   // DO
   { type: "vault.write", label: "Write a doc", icon: "edit_note", group: "do", order: slot("do", "Write a doc"), hint: "Append to or replace a note in a vault", defaults: { path: "Workflow output {{date}}.md", mode: "append", content: "{{input}}" } },
@@ -170,6 +172,8 @@ export function summary(n: WfNode, names: Names): string {
       return caseSummary(n.data as Record<string, unknown>);
     case "op.aggregate":
       return aggregateSummary(n.data as Record<string, unknown>);
+    case "op.set_var":
+      return setVarSummary(n.data as Record<string, unknown>);
     case "filter":
       return d.contains ? `${d.negate ? "Unless" : "If"} input contains “${d.contains}”` : "If the input isn't empty";
     default:

@@ -35,6 +35,7 @@ import httpx
 from ..gitcli import run as run_cmd
 from ..gitcli import which
 from ..terminals import TerminalManager, quote
+from ..workflows.setvar import context_text
 
 KINDS = ("api", "terminal")
 TEXTS = ("purpose", "personality", "guidelines")
@@ -423,13 +424,16 @@ class EchoService:
         return " ".join(parts)
 
     def run(self, echo_id: str, prompt: str, cwd: str | None = None, extra: str | None = None,
-            wait: bool = False, timeout: float | None = None) -> dict[str, Any]:
+            wait: bool = False, timeout: float | None = None, env: dict[str, str] | None = None) -> dict[str, Any]:
         """Ask the agent to do ``prompt``. API agents answer directly; terminal agents run in their own
-        visible terminal tab (``wait`` returns their output once they finish)."""
+        visible terminal tab (``wait`` returns their output once they finish). ``env``: variables (a workflow's
+        SET VARIABLE) exported before a terminal agent's command, or described in an API agent's extra context."""
         echo = self.get(echo_id)
         if not prompt.strip():
             raise EchoError("Tell the agent what to do")
         if echo["kind"] == "api":
+            if env:
+                extra = "\n\n".join(p for p in (extra, context_text(env)) if p)
             return {"kind": "api", "output": self._chat(echo, prompt, extra)}
         if not which(CLIS[echo["cli"]]["program"]):
             raise EchoError(f"{CLIS[echo['cli']]['name']} is not installed. Install it from {CLIS[echo['cli']]['install']}")
@@ -451,7 +455,7 @@ class EchoService:
         env_cli = "OPENCODE_CONFIG_CONTENT" if echo["cli"] == "opencode" else None
         if env_cli and term.flavor == "posix":
             cmd = f"{env_cli}='{{\"permission\":\"allow\"}}' {cmd}"
-        job = term.run(cmd, cwd=cwd)
+        job = term.run(cmd, cwd=cwd, env=env)
         self.publish({"type": "echo.run", "echo_id": echo_id, "terminal_id": term.id, "job_id": job.id})
         res: dict[str, Any] = {"kind": "terminal", "terminal_id": term.id, "job_id": job.id}
         if wait:

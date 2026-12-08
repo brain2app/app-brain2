@@ -77,8 +77,13 @@ time). Each fire has a dedupe key ``<workflow>:<node>:<event id>:<event start>``
 Every node type belongs to one category (``NODE_TYPES``), shown in the editor in this order:
 
 WHEN        trigger.manual · trigger.schedule · trigger.always · trigger.file · trigger.repo · trigger.calendar · (legacy) trigger.vault
-OPERATORS   op.if · op.case · op.aggregate · (legacy) filter
+OPERATORS   op.if · op.case · op.aggregate · op.set_var · (legacy) filter
 DO          agent · vault.write · repo.command
+
+SET VARIABLE (``op.set_var``, rules and the global store in ``setvar.py``) sets ``{{var.NAME}}`` for the rest of the
+run; with the ``global`` scope (default) it is also kept in ``internal-workflows/vars.json`` and seen by every later
+run and every BRAIN2 terminal opened afterwards. Terminal steps get the variables exported before their command
+(``_step_env``: global ones, then this run's), API echoes get them in their extra context.
 
 Stored type strings never change, so older workflow files keep loading. ``RESERVED_TYPES`` lists the ids
 that later node kinds will use; they are rejected until their node is implemented.
@@ -107,6 +112,7 @@ from . import conditions as condlib
 from . import cron as cronlib
 from . import filewatch as filelib
 from . import repowatch as repolib
+from . import setvar as varlib
 from .clocks import OS_ALIASES, os_timezone_name
 from .monitor import MonitorRegistry
 
@@ -125,6 +131,7 @@ NODE_TYPES: dict[str, str] = {
     "op.if": OPERATOR,  # IF: conditions (conditions.py), exits TRUE / FALSE, passes its input on unchanged
     "op.case": OPERATOR,  # CASE: labelled condition groups (cases.py), exits TRUE / FALSE, label in {{node.<id>.case}}
     "op.aggregate": OPERATOR,  # AGGREGATE TEXT: join node, combines every incoming message into one (aggregate.py)
+    "op.set_var": OPERATOR,  # SET VARIABLE: {{var.NAME}} + exported to later terminal steps (setvar.py)
     "filter": OPERATOR,  # legacy: "Only if…", superseded by op.if
     "agent": DO,  # Ask an echo
     "vault.write": DO,  # Write a doc
@@ -134,7 +141,6 @@ NODE_TYPES: dict[str, str] = {
 # Ids reserved for node kinds that are not implemented yet: still rejected by validation.
 RESERVED_TYPES: dict[str, str] = {
     "trigger.message": WHEN,
-    "op.set_var": OPERATOR,
     "doc.update": DO,
     "terminal.run": DO,
     "do.beep": DO,
@@ -226,6 +232,8 @@ class RunContext:
         self.inputs: list[str] = []
         self.input_sources: list[str] = []  # the node each of ``inputs`` came from (same order)
         self.clock = clock
+        # The global variables (SET VARIABLE, scope global), read when a {{var.NAME}} isn't one of this run's.
+        self.global_vars: Callable[[], dict[str, str]] | None = None
 
     def record(self, node: dict[str, Any], output: str, exit_: str = DEFAULT_EXIT,
                extra: dict[str, str] | None = None) -> None:
@@ -248,7 +256,9 @@ class RunContext:
             return None if n is None else n.get(m.group(3) or "output")
         m = VAR_REF_RE.fullmatch(expr)
         if m:
-            return self.vars.get(m.group(1))
+            if m.group(1) in self.vars:
+                return self.vars[m.group(1)]
+            return (self.global_vars() if self.global_vars else {}).get(m.group(1))
         m = CLOCK_REF_RE.fullmatch(expr)
         if m and self.clock:
             return self.clock(m.group(1), m.group(2))
@@ -320,6 +330,8 @@ class WorkflowService:
         self._wake = threading.Event()  # wakes the scheduler early (a run finished, a workflow changed)
         # The monitor's schedule registry (internal-monitor/monitor.json), rebuilt from the workflow files now.
         self.registry = MonitorRegistry(Path(home))
+        # Global variables set by SET VARIABLE (internal-workflows/vars.json, machine-local).
+        self.variables = varlib.VarStore(self.root, publish)
         self._files_sig: tuple | None = None
         self.refresh_registry(force=True)
 
@@ -460,6 +472,13 @@ class WorkflowService:
                     caselib.normalize(n["data"])
                 except condlib.ConditionError as e:
                     raise WorkflowError(f"{node_name(n) or 'CASE'}: {e}") from None
+            elif n["type"] == "op.set_var":
+                if not isinstance(n.get("data"), dict):
+                    n["data"] = {}
+                try:
+                    varlib.normalize(n["data"])
+                except varlib.VarError as e:
+                    raise WorkflowError(f"{node_name(n) or 'SET VARIABLE'}: {e}") from None
             elif n["type"] == "op.aggregate":
                 if not isinstance(n.get("data"), dict):
                     n["data"] = {}
@@ -751,6 +770,7 @@ class WorkflowService:
         with self._runs_lock:
             flag = self._stops.get(run["id"]) or threading.Event()
         ctx = RunContext(payload, self._clock_value, trigger_data)
+        ctx.global_vars = self.variables.values
         queue: deque[tuple[str, str, str]] = deque()  # (node, input, the node the input came from)
         # join node -> (source, input) that arrived, waiting for the other branches
         joins: dict[str, list[tuple[str, str]]] = {}
@@ -971,7 +991,9 @@ class WorkflowService:
         ``ctx`` is the run so far: earlier node outputs, variables and, for a join node, every input."""
         d = node.get("data") or {}
         vars = self._vars(wf, data, payload)
-        ctx = ctx or RunContext(payload, self._clock_value)
+        if ctx is None:
+            ctx = RunContext(payload, self._clock_value)
+            ctx.global_vars = self.variables.values
         kind = node["type"]
         if kind == "filter":
             needle = (d.get("contains") or "").strip()
@@ -993,6 +1015,8 @@ class WorkflowService:
             return data, ("true" if matched else "false"), {"case": caselib.label_of(matched)}
         if kind == "op.aggregate":
             return self._aggregate(wf, node, vars, ctx)
+        if kind == "op.set_var":
+            return self._set_var(wf, node, vars, ctx)
         if kind == "agent":
             if not self.echoes or not d.get("echo_id"):
                 raise WorkflowError("Pick the echo (agent) for this step")
@@ -1004,7 +1028,9 @@ class WorkflowService:
             extra = (f"You are running as a step of the BRAIN2 workflow “{wf['name']}”."
                      + (f" Work in this folder: {folder}" if folder else "")
                      + " Answer with the result only: it is passed to the next step.")
-            res = self.echoes.run(d["echo_id"], prompt, cwd=folder, extra=extra, wait=True, timeout=3600)
+            env = self._step_env(ctx)
+            more = {"env": env} if env else {}  # only when there are variables: echo services without env still work
+            res = self.echoes.run(d["echo_id"], prompt, cwd=folder, extra=extra, wait=True, timeout=3600, **more)
             if res.get("code") not in (None, 0):
                 raise WorkflowError(f"The agent stopped with exit code {res['code']}")
             return res.get("output") or ""
@@ -1027,11 +1053,44 @@ class WorkflowService:
         if kind == "repo.command":
             if not self.repos or not d.get("repo_id") or not (d.get("command") or "").strip():
                 raise WorkflowError("Pick the repo and the command to run")
-            res = self.repos.run_in_repo(d["repo_id"], render(d["command"], vars, ctx))
+            env = self._step_env(ctx)
+            more = {"env": env} if env else {}
+            res = self.repos.run_in_repo(d["repo_id"], render(d["command"], vars, ctx), **more)
             if res.get("code"):
                 raise WorkflowError(res.get("error") or f"The command stopped with exit code {res['code']}")
             return res.get("output") or ""
         raise WorkflowError(f"{kind} can't run as a step")
+
+    def _step_env(self, ctx: RunContext) -> dict[str, str]:
+        """The variables a terminal step gets: the global ones (any run), then this run's (which win)."""
+        try:
+            env = self.variables.values()
+        except Exception:  # noqa: BLE001 - an unreadable store never stops a step
+            env = {}
+        return {**env, **ctx.vars}
+
+    def _set_var(self, wf: dict, node: dict, vars: dict[str, str], ctx: RunContext) -> tuple[str, str, dict[str, str]]:
+        """SET VARIABLE: renders the value, keeps it in the run (and the global store for scope global); the
+        input goes on unchanged."""
+        label = node_name(node) or "SET VARIABLE"
+        try:
+            d = varlib.normalize(dict(node.get("data") or {}))
+            name = varlib.check_name(d["name"])
+            value = varlib.check_value(render(d["value"], vars, ctx))
+        except varlib.VarError as e:
+            raise WorkflowError(f"{label}: {e}") from None
+        ctx.vars[name] = value
+        if d["scope"] == "global":
+            self.variables.set(name, value, workflow_id=wf.get("id"), workflow=wf.get("name"), node_id=node["id"])
+        return vars["input"], DEFAULT_EXIT, {"variable": name, "value": value[:2000], "scope": d["scope"]}
+
+    def variables_list(self) -> dict[str, Any]:
+        """The global variables (GET /api/workflows/vars)."""
+        return {"vars": self.variables.list()}
+
+    def variable_delete(self, name: str) -> None:
+        if not self.variables.delete(name):
+            raise WorkflowNotFound(f"No global variable named {name}")
 
     @staticmethod
     def _incoming(wf: dict, node_id: str) -> list[str]:
