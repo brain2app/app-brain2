@@ -18,6 +18,8 @@ from pydantic import BaseModel
 from .. import __version__
 from ..config import Config, load_config
 from ..configsync import config_router
+from ..sync.backup import BackupService, backup_router
+from ..sync.configs_module import ConfigsModule
 from ..db import Database
 from ..accounts.providers import ProviderError
 from ..accounts.secrets import default_secrets
@@ -389,6 +391,9 @@ def create_app(
     bus.subscribe(workflows.on_event)
     clocks = ClockService(db, bus.publish, usage=workflows.clock_usage)
     workflows.clocks = clocks
+    # Sync & Backup: modules on brain2-<module>/main branches of one repository
+    backup = BackupService(config.home, db, terminals, bus.publish, signing, vaults)
+    backup.register(ConfigsModule(db, bus.publish))
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -419,6 +424,7 @@ def create_app(
     app.state.echoes = echoes
     app.state.workflows = workflows
     app.state.clocks = clocks
+    app.state.backup = backup
 
     app.add_middleware(
         CORSMiddleware,
@@ -520,6 +526,7 @@ def create_app(
 
     # one JSON with every user setting, never a secret (Settings > Sync & Backup)
     app.include_router(config_router(db, bus.publish, [api]))
+    app.include_router(backup_router(backup, [api]))
 
     # ---------------------------------------------------------------- vault registry
     @app.get("/api/vaults", dependencies=[api])

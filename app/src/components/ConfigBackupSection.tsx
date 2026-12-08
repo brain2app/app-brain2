@@ -5,6 +5,7 @@ import {
   type ImportMode, type ImportResult,
 } from "../lib/configSync";
 import { useApp } from "../store";
+import { BackupRepoSection } from "./BackupRepoSection";
 import { Icon } from "./Icon";
 import { Modal } from "./Modal";
 import "../styles/configsync.css";
@@ -186,6 +187,7 @@ export function ConfigBackupSection() {
   return (
     <>
       <h2>Sync & Backup</h2>
+      <BackupRepoSection />
       <div className="setting-row" data-testid="config-export-row">
         <div className="setting-info">
           <div className="setting-title">System configs</div>

@@ -5,6 +5,8 @@ import { Icon, UserIcon } from "./components/Icon";
 import { Modal } from "./components/Modal";
 import { VaultReposPicker } from "./views/VaultRepos";
 import { api } from "./lib/api";
+import { backupApi, conflictChoicesFor } from "./lib/backupSync";
+import { bridge } from "./lib/bridge";
 import type { Conflict, GitSigning, VaultGitStatus } from "./lib/repoTypes";
 import type { Vault } from "./lib/types";
 import { flushSaves } from "./lib/editorRegistry";
@@ -12,9 +14,17 @@ import { attachMessage, branchTakenBy, otherVaultBranches, repoAction, syncSumma
 import { confirmDialog, reportError, useApp, useWorkspace } from "./store";
 import { useTerminals } from "./terminal/store";
 
+export interface BackupConflictTarget {
+  module: string;
+  label: string;
+  workdir?: string | null;
+  onDone?: () => void;
+}
+
 interface SyncState {
   busy: Record<string, boolean>;
-  conflicts: { vaultId: string; items: Conflict[] } | null;
+  /** ``backup`` set: conflicts of a Sync & Backup module (its private clone), not of a vault. */
+  conflicts: { vaultId: string; items: Conflict[]; backup?: BackupConflictTarget } | null;
   set(p: Partial<SyncState>): void;
 }
 
@@ -128,23 +138,28 @@ export function SyncConflictDialog() {
   useEffect(() => {
     if (conflicts) {
       // Markdown merges cleanly line by line: default to keeping both sides.
-      setChoices(Object.fromEntries(conflicts.items.map((c) => [c.path, c.mine_deleted || c.theirs_deleted ? "theirs" : "both"])));
+      setChoices(Object.fromEntries(conflicts.items.map((c) => [c.path, c.mine_deleted || c.theirs_deleted || (conflicts.backup && !conflictChoicesFor(c.path).includes("both")) ? "theirs" : "both"])));
     }
   }, [conflicts]);
   if (!conflicts) return null;
+  const backup = conflicts.backup;
   const vault = useApp.getState().vaults.find((v) => v.id === conflicts.vaultId);
-  const close = () => useVaultSync.getState().set({ conflicts: null });
+  const name = backup ? backup.label : vault?.name;
+  const close = () => {
+    useVaultSync.getState().set({ conflicts: null });
+    backup?.onDone?.();
+  };
 
   const apply = async () => {
     setBusyLocal(true);
     try {
-      const r = await api.resolveVault(conflicts.vaultId, choices);
+      const r = backup ? await backupApi.resolve(backup.module, choices) : await api.resolveVault(conflicts.vaultId, choices);
       if (r.state === "conflicts") {
-        useVaultSync.getState().set({ conflicts: { vaultId: conflicts.vaultId, items: r.conflicts ?? [] } });
+        useVaultSync.getState().set({ conflicts: { ...conflicts, items: r.conflicts ?? [] } });
       } else {
         close();
-        useApp.getState().toast(`${vault?.name ?? "Vault"}: conflicts resolved and synced`);
-        useWorkspace.getState().refresh().catch(() => undefined);
+        useApp.getState().toast(`${name ?? "Vault"}: conflicts resolved and synced`);
+        if (!backup) useWorkspace.getState().refresh().catch(() => undefined);
       }
     } catch (e) {
       reportError(e);
@@ -155,10 +170,11 @@ export function SyncConflictDialog() {
   const abort = async () => {
     setBusyLocal(true);
     try {
-      await api.abortVaultSync(conflicts.vaultId);
+      if (backup) await backupApi.abort(backup.module);
+      else await api.abortVaultSync(conflicts.vaultId);
       close();
       useApp.getState().toast("Sync cancelled — your edits are untouched");
-      useWorkspace.getState().refresh().catch(() => undefined);
+      if (!backup) useWorkspace.getState().refresh().catch(() => undefined);
     } catch (e) {
       reportError(e);
     } finally {
@@ -166,13 +182,17 @@ export function SyncConflictDialog() {
     }
   };
   const open = (path: string) => {
+    if (backup) {
+      if (backup.workdir) bridge.openPath(`${backup.workdir}/${path}`).catch(() => undefined);
+      return;
+    }
     if (useWorkspace.getState().vaultId === conflicts.vaultId) useWorkspace.getState().openFile(path, { newTab: true });
     else useApp.getState().navigate({ module: "vault", vaultId: conflicts.vaultId });
   };
 
   return (
     <Modal
-      title={<><Icon name="warning" size={20} /> Sync conflicts — {vault?.name}</>}
+      title={<><Icon name="warning" size={20} /> Sync conflicts — {name}</>}
       onClose={close}
       className="modal-medium conflict-dialog"
       footer={
@@ -183,20 +203,22 @@ export function SyncConflictDialog() {
       }
     >
       <p className="muted small">
-        Someone else changed the same parts of {conflicts.items.length === 1 ? "this file" : "these files"} since your last sync.
-        Choose what to keep for each one. “Cancel sync” leaves your files exactly as they were.
+        {backup
+          ? <>Another computer changed the same {backup.module === "configs" ? "settings" : "items"} since your last sync. Choose what to keep for each file{backup.module === "configs" ? <>: “Keep mine” and “Keep theirs” only decide the settings both computers changed, every other setting is still merged</> : null}. “Cancel sync” leaves this computer exactly as it was.</>
+          : <>Someone else changed the same parts of {conflicts.items.length === 1 ? "this file" : "these files"} since your last sync.
+        Choose what to keep for each one. “Cancel sync” leaves your files exactly as they were.</>}
       </p>
       <div className="conflict-list">
         {conflicts.items.map((c) => (
           <div key={c.path} className="conflict-row">
-            <button className="conflict-path link-button" title="Open the file" onClick={() => open(c.path)}>
+            <button className="conflict-path link-button" title={backup ? "Open the file in its default app" : "Open the file"} onClick={() => open(c.path)}>
               <Icon name="description" size={18} /> {c.path}
               {c.mine_deleted && <span className="kind-badge">you deleted it</span>}
               {c.theirs_deleted && <span className="kind-badge">deleted remotely</span>}
             </button>
             <div className="segmented small">
-              {CHOICES.map((ch) => (
-                <button key={ch.id} title={ch.hint} className={choices[c.path] === ch.id ? "active" : ""} onClick={() => setChoices({ ...choices, [c.path]: ch.id })}>
+              {CHOICES.filter((ch) => !backup || conflictChoicesFor(c.path).includes(ch.id)).map((ch) => (
+                <button key={ch.id} title={ch.hint} aria-pressed={choices[c.path] === ch.id} className={choices[c.path] === ch.id ? "active" : ""} onClick={() => setChoices({ ...choices, [c.path]: ch.id })}>
                   <Icon name={ch.icon} size={15} /> {ch.label}
                 </button>
               ))}
