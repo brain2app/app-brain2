@@ -1,6 +1,6 @@
 // "Live preview" for CodeMirror 6: renders markdown inline and reveals the raw
 // syntax only on the lines the cursor is on — the way Obsidian's editor works.
-import { redo, undo } from "@codemirror/commands";
+import { isolateHistory, redo, undo } from "@codemirror/commands";
 import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import { type EditorState, type Range, StateEffect, StateField } from "@codemirror/state";
 import {
@@ -17,18 +17,30 @@ import { IMAGE_EXTS, type LinkResolver, displayName, extOf, parseLinkText } from
 import { CUSTOM_CALLOUT_RE, TAG_CHARS } from "../markdown/render";
 import {
   type Align,
+  CELLS_MIME,
+  type CellPos,
+  type CellRange,
   type TableModel,
   addColumn,
   addRow,
+  cellRange,
+  clampRange,
   cleanCell,
+  clearRange,
   deleteColumn,
   deleteRow,
   editableCell,
+  gridToHtml,
+  gridToTsv,
+  inRange,
   moveColumn,
   moveRow,
+  parseClipboardGrid,
   parseTable,
+  pasteGrid,
   serializeTable,
   setAlign,
+  sliceRange,
 } from "./table";
 
 export interface EditorMenuItem {
@@ -710,6 +722,10 @@ const revealedTable = StateField.define<number | null>({
 interface TableDomState {
   source: string;
   model: TableModel;
+  /** Multi-cell selection (Obsidian style): keyboard focus stays in the anchor cell. */
+  sel: { anchor: CellPos; focus: CellPos } | null;
+  /** Removes the document listener that drops the selection on a click outside the table. */
+  disarm?: () => void;
 }
 const tableStates = new WeakMap<HTMLElement, TableDomState>();
 
@@ -731,7 +747,7 @@ class TableWidget extends WidgetType {
   toDOM(view: EditorView) {
     const el = document.createElement("div");
     el.className = "cm-block-widget markdown-rendered cm-table-widget cm-table-editable";
-    tableStates.set(el, { source: this.source, model: parseTable(this.source) });
+    tableStates.set(el, { source: this.source, model: parseTable(this.source), sel: null });
     this.build(el, view);
     return el;
   }
@@ -746,6 +762,9 @@ class TableWidget extends WidgetType {
   }
   ignoreEvent() {
     return true;
+  }
+  destroy(dom: HTMLElement) {
+    tableStates.get(dom)?.disarm?.();
   }
 
   /** (Re)renders the table, keeping keyboard focus on the same cell. */
@@ -763,9 +782,13 @@ class TableWidget extends WidgetType {
     const wrap = document.createElement("div");
     wrap.className = "table-wrap";
     const table = document.createElement("table");
+    // Grid semantics so assistive tech announces the multi-cell selection (aria-selected).
+    table.setAttribute("role", "grid");
+    table.setAttribute("aria-multiselectable", "true");
     const cellAt = (r: number, c: number) => table.querySelector<HTMLElement>(`[data-r="${r}"][data-c="${c}"]`);
 
-    const commit = (next: TableModel, focusNext?: { r: number; c: number; caret?: "end" | "start" }) => {
+    /** Writes the model back to the document. `block` edits (paste, cut, clear) are their own undo step. */
+    const commit = (next: TableModel, focusNext?: { r: number; c: number; caret?: "end" | "start" }, block?: "input.paste" | "delete.cut" | "delete") => {
       const from = view.posAtDOM(el);
       const text = serializeTable(next);
       if (view.state.doc.sliceString(from, from + st.source.length) !== st.source) return;
@@ -773,7 +796,11 @@ class TableWidget extends WidgetType {
       st.source = text;
       st.model = next;
       if (focusNext) this.build(el, view, focusNext);
-      view.dispatch({ changes: { from, to: from + old.length, insert: text }, userEvent: "input.table" });
+      view.dispatch({
+        changes: { from, to: from + old.length, insert: text },
+        userEvent: block ?? "input.table",
+        annotations: block ? isolateHistory.of("full") : undefined,
+      });
     };
     const focusCell = (r: number, c: number, caret: "end" | "start" | "all" = "end") => {
       const cell = cellAt(r, c);
@@ -786,6 +813,134 @@ class TableWidget extends WidgetType {
       sel?.removeAllRanges();
       sel?.addRange(range);
     };
+    // ---- multi-cell selection
+    const lastRow = () => st.model.rows.length - 1;
+    const lastCol = () => st.model.header.length - 1;
+    /** The selected cell range, only when it spans more than one cell. */
+    const multiRange = (): CellRange | null => {
+      if (!st.sel) return null;
+      const rg = clampRange(st.model, cellRange(st.sel.anchor, st.sel.focus));
+      return rg.r0 === rg.r1 && rg.c0 === rg.c1 ? null : rg;
+    };
+    // One accent frame around the whole range (spreadsheet style) on top of the per-cell tint,
+    // so the selection stays readable even in skins whose accent is close to the stripe colour.
+    const rangeBox = document.createElement("div");
+    rangeBox.className = "table-range-box";
+    rangeBox.hidden = true;
+    const placeRangeBox = () => {
+      const rg = multiRange();
+      const a = rg && cellAt(rg.r0, rg.c0);
+      const b = rg && cellAt(rg.r1, rg.c1);
+      if (!a || !b || !wrap.isConnected) {
+        rangeBox.hidden = true;
+        return;
+      }
+      const box = wrap.getBoundingClientRect();
+      const ab = a.getBoundingClientRect();
+      const bb = b.getBoundingClientRect();
+      rangeBox.style.left = `${ab.left - box.left}px`;
+      rangeBox.style.top = `${ab.top - box.top}px`;
+      rangeBox.style.width = `${bb.right - ab.left}px`;
+      rangeBox.style.height = `${bb.bottom - ab.top}px`;
+      rangeBox.hidden = false;
+    };
+    const paintRange = () => {
+      const rg = multiRange();
+      el.classList.toggle("has-cell-range", !!rg);
+      for (const cell of table.querySelectorAll<HTMLElement>("[data-r]")) {
+        const on = !!rg && inRange(rg, Number(cell.dataset.r), Number(cell.dataset.c));
+        cell.classList.toggle("is-cell-selected", on);
+        if (rg) cell.setAttribute("aria-selected", String(on));
+        else cell.removeAttribute("aria-selected");
+      }
+      placeRangeBox();
+      // A click anywhere outside this table (another table, the note, the sidebar) drops the range.
+      // focusout alone is not enough: Chromium skips focus events while the window is unfocused.
+      st.disarm?.();
+      st.disarm = undefined;
+      if (rg) {
+        const outside = (e: MouseEvent) => {
+          const t = e.target as Element | null;
+          if (!t || el.contains(t) || t.closest?.(".menu")) return;
+          clearSel();
+        };
+        document.addEventListener("mousedown", outside, true);
+        st.disarm = () => document.removeEventListener("mousedown", outside, true);
+      }
+    };
+    const setRange = (anchor: CellPos, focusPos: CellPos) => {
+      st.sel = { anchor, focus: focusPos };
+      paintRange();
+      if (multiRange()) {
+        // Keep focus in the anchor cell (it receives keys, copy, cut and paste) without a text selection.
+        const anchorCell = cellAt(anchor.r, anchor.c);
+        if (anchorCell && document.activeElement !== anchorCell) focusCell(anchor.r, anchor.c);
+        collapseSel();
+      }
+    };
+    const collapseSel = () => {
+      const ds = window.getSelection();
+      if (ds?.rangeCount) ds.collapseToEnd();
+    };
+    const clearSel = () => {
+      if (!st.sel) return;
+      st.sel = null;
+      paintRange();
+    };
+    /** Selects `range` after a block edit and re-renders with focus on its first cell. */
+    const commitRange = (next: TableModel, range: CellRange, block: "input.paste" | "delete.cut" | "delete") => {
+      const rg = clampRange(next, range);
+      st.sel = { anchor: { r: rg.r0, c: rg.c0 }, focus: { r: rg.r1, c: rg.c1 } };
+      commit(next, { r: rg.r0, c: rg.c0 }, block);
+    };
+    const writeCells = (data: DataTransfer, rg: CellRange) => {
+      const grid = sliceRange(st.model, rg);
+      data.setData("text/plain", gridToTsv(grid));
+      data.setData("text/html", gridToHtml(grid));
+      data.setData(CELLS_MIME, JSON.stringify(grid));
+    };
+    const copyCellsToClipboard = (rg: CellRange) => {
+      const grid = sliceRange(st.model, rg);
+      const tsv = gridToTsv(grid);
+      const html = gridToHtml(grid);
+      const fallback = () => navigator.clipboard.writeText(tsv).catch(() => undefined);
+      try {
+        navigator.clipboard
+          .write([new ClipboardItem({ "text/plain": new Blob([tsv], { type: "text/plain" }), "text/html": new Blob([html], { type: "text/html" }) })])
+          .catch(fallback);
+      } catch {
+        fallback();
+      }
+    };
+    const pasteInto = (grid: string[][], at: CellPos, fill: CellRange | null) => {
+      const res = pasteGrid(st.model, at, grid, fill ?? undefined);
+      commitRange(res.model, res.range, "input.paste");
+    };
+    const cellPosOf = (node: Element | null): CellPos | null => {
+      const cell = node?.closest<HTMLElement>("[data-r]");
+      if (!cell || !table.contains(cell)) return null;
+      return { r: Number(cell.dataset.r), c: Number(cell.dataset.c) };
+    };
+    /** Mouse drag from a cell: once it crosses into another cell it becomes a cell range. */
+    const startDrag = (from: CellPos) => {
+      const move = (e: MouseEvent) => {
+        if (!(e.buttons & 1)) return up();
+        const pos = cellPosOf(document.elementFromPoint(e.clientX, e.clientY));
+        if (!pos) return;
+        if (st.sel || pos.r !== from.r || pos.c !== from.c) {
+          e.preventDefault();
+          if (!st.sel || st.sel.focus.r !== pos.r || st.sel.focus.c !== pos.c) setRange(from, pos);
+          else collapseSel();
+        }
+      };
+      const up = () => {
+        document.removeEventListener("mousemove", move);
+        document.removeEventListener("mouseup", up);
+      };
+      document.addEventListener("mousemove", move);
+      document.addEventListener("mouseup", up);
+    };
+
     const leave = (after: boolean) => {
       const from = view.posAtDOM(el);
       const to = from + st.source.length;
@@ -804,6 +959,17 @@ class TableWidget extends WidgetType {
       if (m.align[c]) cell.style.textAlign = m.align[c]!;
       cell.innerHTML = inlineHtml(opts, text);
       cell.addEventListener("mousedown", (e) => {
+        if (e.button !== 0) return;
+        const active = document.activeElement as HTMLElement | null;
+        if (e.shiftKey && active && table.contains(active) && active.dataset.r !== undefined) {
+          // Shift+click: extend the selection from the anchor (the cell being edited).
+          e.preventDefault();
+          const anchor = multiRange() && st.sel ? st.sel.anchor : { r: Number(active.dataset.r), c: Number(active.dataset.c) };
+          setRange(anchor, { r, c });
+          return;
+        }
+        clearSel();
+        startDrag({ r, c });
         if (document.activeElement === cell) return;
         const t = e.target as HTMLElement;
         const link = t.closest<HTMLElement>("a.internal-link");
@@ -842,6 +1008,42 @@ class TableWidget extends WidgetType {
         const cols = st.model.header.length;
         const last = st.model.rows.length - 1;
         const mod = e.metaKey || e.ctrlKey;
+        const rg = multiRange();
+        const domSel = window.getSelection();
+        const atStart = domSel?.anchorOffset === 0 && domSel.isCollapsed;
+        const atEnd = domSel?.isCollapsed && domSel.anchorOffset === (domSel.anchorNode?.textContent ?? "").length;
+        const arrow = /^Arrow(Up|Down|Left|Right)$/.test(e.key);
+        if (arrow && e.shiftKey && !mod && !e.altKey) {
+          // Shift+arrows grow the cell selection (left/right only once the caret is at the cell edge).
+          const vertical = e.key === "ArrowUp" || e.key === "ArrowDown";
+          if (rg || vertical || (e.key === "ArrowRight" && atEnd) || (e.key === "ArrowLeft" && atStart)) {
+            e.preventDefault();
+            const anchor = rg && st.sel ? st.sel.anchor : { r, c };
+            const f = rg && st.sel ? st.sel.focus : { r, c };
+            const dr = e.key === "ArrowUp" ? -1 : e.key === "ArrowDown" ? 1 : 0;
+            const dc = e.key === "ArrowLeft" ? -1 : e.key === "ArrowRight" ? 1 : 0;
+            setRange(anchor, { r: Math.max(-1, Math.min(last, f.r + dr)), c: Math.max(0, Math.min(cols - 1, f.c + dc)) });
+            return;
+          }
+        }
+        if (rg) {
+          if (e.key === "Escape") {
+            e.preventDefault();
+            return clearSel();
+          }
+          if ((e.key === "Delete" || e.key === "Backspace") && !mod) {
+            e.preventDefault();
+            return commitRange(clearRange(st.model, rg), rg, "delete");
+          }
+          if (mod && e.key.toLowerCase() === "a") {
+            e.preventDefault();
+            e.stopPropagation();
+            return setRange({ r: -1, c: 0 }, { r: last, c: cols - 1 });
+          }
+          // Copy / cut / paste / undo keep the selection (handled by the clipboard events below);
+          // any other key goes back to editing the anchor cell.
+          if (!(mod && /^[cxvzy]$/i.test(e.key)) && !/^(Shift|Control|Alt|Meta)$/.test(e.key)) clearSel();
+        }
         if (mod && e.key.toLowerCase() === "z") {
           e.preventDefault();
           (e.shiftKey ? redo : undo)(view);
@@ -863,9 +1065,13 @@ class TableWidget extends WidgetType {
           return focusCell(nr, nc, "all");
         }
         if (mod && e.key.toLowerCase() === "a") {
-          // Select the cell's text only (not the whole note).
+          // Select the cell's text only (not the whole note); a second Mod+A selects every cell.
           e.preventDefault();
           e.stopPropagation();
+          const txt = cell.textContent ?? "";
+          if (window.getSelection()?.toString() === txt && (txt !== "" || cols > 1 || last >= 0)) {
+            return setRange({ r: -1, c: 0 }, { r: last, c: cols - 1 });
+          }
           const range = document.createRange();
           range.selectNodeContents(cell);
           const sel = window.getSelection();
@@ -888,9 +1094,6 @@ class TableWidget extends WidgetType {
           e.preventDefault();
           return leave(true);
         }
-        const sel = window.getSelection();
-        const atStart = sel?.anchorOffset === 0 && sel.isCollapsed;
-        const atEnd = sel?.isCollapsed && sel.anchorOffset === (sel.anchorNode?.textContent ?? "").length;
         if (e.key === "ArrowDown") {
           e.preventDefault();
           return r >= last ? leave(true) : focusCell(r + 1, c);
@@ -907,6 +1110,34 @@ class TableWidget extends WidgetType {
           e.preventDefault();
           return focusCell(r, c - 1, "end");
         }
+      });
+      // Clipboard: with several cells selected, copy/cut/paste work on the whole range
+      // (TSV + HTML table for other apps, cell markdown for BRAIN2). Otherwise a tabular
+      // clipboard (spreadsheet, markdown table) is pasted as cells from this one.
+      cell.addEventListener("copy", (e) => {
+        const rg = multiRange();
+        if (!rg || !e.clipboardData) return;
+        e.preventDefault();
+        writeCells(e.clipboardData, rg);
+      });
+      cell.addEventListener("cut", (e) => {
+        const rg = multiRange();
+        if (!rg || !e.clipboardData) return;
+        e.preventDefault();
+        writeCells(e.clipboardData, rg);
+        commitRange(clearRange(st.model, rg), rg, "delete.cut");
+      });
+      cell.addEventListener("paste", (e) => {
+        const data = e.clipboardData;
+        if (!data) return;
+        const rg = multiRange();
+        const grid = parseClipboardGrid(
+          { cells: data.getData(CELLS_MIME), text: data.getData("text/plain"), html: data.getData("text/html") },
+          !!rg,
+        );
+        if (!grid) return; // plain text (or files): normal paste into this cell
+        e.preventDefault();
+        pasteInto(grid, rg ? { r: rg.r0, c: rg.c0 } : { r, c }, rg);
       });
       return cell;
     };
@@ -938,8 +1169,72 @@ class TableWidget extends WidgetType {
       e.preventDefault();
       commit(addColumn(st.model), { r: -1, c: st.model.header.length });
     });
-    wrap.append(table, addC, addR);
+    // Row / column handles (shown on hover): click selects the whole row or column, Shift extends.
+    const colHandle = document.createElement("button");
+    colHandle.className = "table-handle table-handle-col";
+    colHandle.title = "Select column (Shift+click to extend)";
+    colHandle.setAttribute("aria-label", "Select column");
+    colHandle.tabIndex = -1;
+    const rowHandle = document.createElement("button");
+    rowHandle.className = "table-handle table-handle-row";
+    rowHandle.title = "Select row (Shift+click to extend)";
+    rowHandle.setAttribute("aria-label", "Select row");
+    rowHandle.tabIndex = -1;
+    let hover: CellPos | null = null;
+    table.addEventListener("mouseover", (e) => {
+      const pos = cellPosOf(e.target as Element);
+      const cell = pos && cellAt(pos.r, pos.c);
+      if (!pos || !cell) return;
+      hover = pos;
+      if (st.sel) placeRangeBox(); // keep the frame aligned if the layout moved (resize, wrap)
+      const box = wrap.getBoundingClientRect();
+      const head = cellAt(-1, pos.c);
+      const rowFirst = cellAt(pos.r, 0);
+      if (head) {
+        const hb = head.getBoundingClientRect();
+        colHandle.style.left = `${hb.left - box.left + hb.width / 2}px`;
+        colHandle.style.top = `${hb.top - box.top}px`;
+        colHandle.dataset.c = String(pos.c);
+      }
+      if (rowFirst && pos.r >= 0) {
+        const rb = rowFirst.getBoundingClientRect();
+        rowHandle.style.left = `${rb.left - box.left}px`;
+        rowHandle.style.top = `${rb.top - box.top + rb.height / 2}px`;
+        rowHandle.dataset.r = String(pos.r);
+        rowHandle.hidden = false;
+      } else rowHandle.hidden = true;
+      el.classList.add("show-handles");
+    });
+    wrap.addEventListener("mouseleave", () => el.classList.remove("show-handles"));
+    const selectLine = (e: MouseEvent, kind: "row" | "col") => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.button !== 0) return;
+      const n = Number(kind === "row" ? rowHandle.dataset.r : colHandle.dataset.c);
+      if (!Number.isFinite(n) || !hover) return;
+      const prev = e.shiftKey && st.sel ? st.sel.anchor : null;
+      if (kind === "col") {
+        const a = { r: -1, c: prev ? prev.c : n };
+        focusCell(a.r, a.c);
+        setRange(a, { r: lastRow(), c: n });
+      } else {
+        const a = { r: prev ? prev.r : n, c: 0 };
+        focusCell(a.r, a.c);
+        setRange(a, { r: n, c: lastCol() });
+      }
+    };
+    colHandle.addEventListener("mousedown", (e) => selectLine(e, "col"));
+    rowHandle.addEventListener("mousedown", (e) => selectLine(e, "row"));
+    // Leaving the table (focus elsewhere in the app) drops the cell selection.
+    table.addEventListener("focusout", () => {
+      setTimeout(() => {
+        if (!el.contains(document.activeElement)) clearSel();
+      });
+    });
+
+    wrap.append(table, addC, addR, colHandle, rowHandle, rangeBox);
     el.append(wrap);
+    paintRange();
 
     // Right-click: row / column / table actions (Obsidian style).
     table.addEventListener("contextmenu", (e) => {
@@ -950,10 +1245,42 @@ class TableWidget extends WidgetType {
       const r = Number(t.dataset.r);
       const c = Number(t.dataset.c);
       const cur = st.model;
+      const rg = multiRange();
+      const selRange = rg && inRange(rg, r, c) ? rg : null;
+      if (!selRange) clearSel();
+      const rangeItems: EditorMenuItem[] = selRange
+        ? [
+            { label: "Copy cells", icon: "content_copy", action: () => copyCellsToClipboard(selRange) },
+            {
+              label: "Cut cells",
+              icon: "content_cut",
+              action: () => {
+                copyCellsToClipboard(selRange);
+                commitRange(clearRange(st.model, selRange), selRange, "delete.cut");
+              },
+            },
+            {
+              label: "Paste cells",
+              icon: "content_paste",
+              action: () => {
+                navigator.clipboard
+                  .readText()
+                  .then((text) => {
+                    const grid = parseClipboardGrid({ text }, true);
+                    if (grid) pasteInto(grid, { r: selRange.r0, c: selRange.c0 }, selRange);
+                  })
+                  .catch(() => undefined);
+              },
+            },
+            { label: "Clear cells", icon: "backspace", action: () => commitRange(clearRange(st.model, selRange), selRange, "delete") },
+            { separator: true },
+          ]
+        : [];
       const cols = cur.header.length;
       const header = r < 0;
       const align = (a: Align) => () => commit(setAlign(st.model, c, a), { r, c });
       opts.menu(e, [
+        ...rangeItems,
         { label: "Insert row above", icon: "add_row_above", disabled: header, action: () => commit(addRow(st.model, r), { r, c }) },
         { label: "Insert row below", icon: "add_row_below", action: () => commit(addRow(st.model, r + 1), { r: r + 1, c }) },
         { label: "Move row up", icon: "arrow_upward", disabled: header || r === 0, action: () => commit(moveRow(st.model, r, r - 1), { r: r - 1, c }) },
