@@ -190,7 +190,7 @@ export function exportToPdf(path?: string) {
   const tab = ws.activeTab();
   const p = path ?? (tab?.type === "file" ? tab.path : undefined);
   if (!ws.vaultId || !p || !/\.(md|markdown)$/i.test(p)) {
-    useApp.getState().toast("Open a markdown note to export it");
+    useApp.getState().toast("Open a Markdown note to export it");
     return;
   }
   usePdfExport.getState().open(ws.vaultId, p);

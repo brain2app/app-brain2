@@ -137,7 +137,7 @@ export function commands(): Command[] {
     },
     { id: "toggle-terminal", name: "Toggle terminal panel", icon: "terminal", hotkey: "Ctrl+`", run: () => useTerminals.getState().toggle() },
     { id: "new-terminal", name: "Open terminal here", icon: "terminal", hotkey: "Ctrl+⇧+`", run: () => openTerminalHere() },
-    { id: "vault-sync", name: "Sync vault with git", icon: "sync", when: () => inVault() && !!vaultGitUrl(), run: () => startVaultSync(ws().vaultId!) },
+    { id: "vault-sync", name: "Sync vault with Git", icon: "sync", when: () => inVault() && !!vaultGitUrl(), run: () => startVaultSync(ws().vaultId!) },
     { id: "repos", name: "Open repos", icon: "account_tree", run: () => useApp.getState().navigate({ module: "repos" }) },
     { id: "settings", name: "Open settings", icon: "settings", hotkey: `${modKey}+,`, run: () => useApp.getState().openSettings("general") },
     ...[...SETTINGS_SECTIONS, ABOUT_SECTION].map((sec): Command => ({

@@ -613,7 +613,7 @@ export function SettingsModal() {
           {section === "editor" && (
             <>
               <h2>Editor</h2>
-              <Row title="Default view for new tabs" description="Live preview hides markdown syntax except where you are editing.">
+              <Row title="Default view for new tabs" description="Live preview hides Markdown syntax except where you are editing.">
                 <select className="select" value={settings.defaultViewMode} onChange={(e) => set("defaultViewMode", e.target.value as Settings["defaultViewMode"])}>
                   <option value="live">Live preview</option>
                   <option value="source">Source mode</option>

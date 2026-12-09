@@ -71,7 +71,7 @@ export const SKIN_DEFS: SkinDef[] = [
   },
   {
     id: "former",
-    name: "The former",
+    name: "The Former",
     description: "Everything comes from somewhere... This is the primal.",
     source: "https://github.com/primary-theme/obsidian",
     vars: {
@@ -157,7 +157,7 @@ export const SKIN_DEFS: SkinDef[] = [
   },
   {
     id: "typer",
-    name: "The typer",
+    name: "The Typer",
     description: "For the ones who like the click!",
     source: "https://github.com/crashmoney/obsidian-typewriter",
     vars: {
@@ -186,7 +186,7 @@ export const SKIN_DEFS: SkinDef[] = [
   },
   {
     id: "catppuccin",
-    name: "The catpuccin",
+    name: "The Catppuccin",
     description: "Really loved",
     source: "https://github.com/anubisnekhet/AnuPpuccin",
     vars: {

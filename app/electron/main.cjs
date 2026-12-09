@@ -160,7 +160,7 @@ function buildMenu() {
       { label: "Terminal…", click: () => sendMenu("settings", "terminal") },
       { label: "Editor…", click: () => sendMenu("settings", "editor") },
       { type: "separator" },
-      { label: "About Brain2", click: () => sendMenu("settings", "about") },
+      { label: "About BRAIN2", click: () => sendMenu("settings", "about") },
     ],
   };
   const template = [

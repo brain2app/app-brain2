@@ -206,7 +206,7 @@ export function WorkflowsHome() {
           <Icon name="conversion_path" size={56} />
           <h2>Create your first workflow</h2>
           <p className="muted">
-            Connect what happens (a schedule, a changed note, a repo checkout, a calendar event) to what your echoes should do, and where
+            Connect what happens (a schedule, a changed file, a new commit, a calendar event) to what your echoes should do, and where
             the result goes.
           </p>
           <button className="btn btn-primary btn-large" onClick={newWorkflow}>

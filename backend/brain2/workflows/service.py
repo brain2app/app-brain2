@@ -398,7 +398,7 @@ class WorkflowService:
                     raise WorkflowError(f"This kind of node isn't available yet: {n.get('type')}")
                 raise WorkflowError(f"Unknown step type: {n.get('type')}")
             if not n.get("id") or n["id"] in ids:
-                raise WorkflowError("Every step needs a unique id")
+                raise WorkflowError("Every step needs a unique ID")
             ids.add(n["id"])
             n.setdefault("data", {})
             if n["type"] == "trigger.schedule":
@@ -477,7 +477,7 @@ class WorkflowService:
         if start is None or (isinstance(start, str) and not start.strip()):
             d.pop("start", None)
         elif not isinstance(start, str) or cronlib.start_of(d) is None:
-            raise WorkflowError(f"{node_name(n) or 'On Schedule'}: the start date must be a day like 2026-01-31")
+            raise WorkflowError(f"{node_name(n) or 'On schedule'}: the start date must be a day like 2026-01-31")
         else:
             d["start"] = cronlib.start_of(d).isoformat()  # type: ignore[union-attr]
         if "widget" in d and not isinstance(d["widget"], dict):
@@ -492,7 +492,7 @@ class WorkflowService:
         try:
             cronlib.validate(raw)
         except cronlib.CronError as e:
-            raise WorkflowError(f"{node_name(n) or 'On Schedule'}: {e}") from None
+            raise WorkflowError(f"{node_name(n) or 'On schedule'}: {e}") from None
         d["cron"] = " ".join(raw.split())
 
     def create(self, data: dict[str, Any]) -> dict[str, Any]:

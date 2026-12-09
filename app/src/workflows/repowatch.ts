@@ -152,6 +152,6 @@ export function repoIssueTitle(error: string, source: RepoSource): string {
   if (/could not resolve host|connection refused|network is unreachable|failed to connect|unable to access/.test(e)) return "Can't reach the host";
   if (/permission denied|authentication|could not read username|terminal prompts disabled|access denied/.test(e)) return "Git couldn't sign in to this repo";
   if (/^the folder .* doesn't exist/.test(e)) return "The repo's folder is gone";
-  if (/git repository|repository not found|not found/.test(e)) return source === "local" ? "This folder isn't a git repo" : "No git repo at this address";
+  if (/git repository|repository not found|not found/.test(e)) return source === "local" ? "This folder isn't a Git repo" : "No Git repo at this address";
   return source === "local" ? "Can't read this repo" : "Can't read this remote repo";
 }

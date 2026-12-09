@@ -268,7 +268,7 @@ export function RepoView({ repoId, page, arg }: { repoId: string; page: RepoPage
       </header>
       <div className="repo-view-body">
         {!repo.is_git ? (
-          <div className="empty">This folder is not a git repository any more ({repo.path}).</div>
+          <div className="empty">This folder is not a Git repository any more ({repo.path}).</div>
         ) : page === "files" ? (
           <FilesPage repo={repo} initialPath={arg} />
         ) : page === "commits" ? (
@@ -524,7 +524,7 @@ function CommitsPage({ repo, fixedRef, fixedPath, initialSha }: { repo: Repo; fi
         <thead>
           <tr>
             {graph && <th className="graph-col">Graph</th>}
-            <th>Commit</th><th>Id</th><th>Author</th><th>Authored</th>
+            <th>Commit</th><th>ID</th><th>Author</th><th>Authored</th>
           </tr>
         </thead>
         <tbody>
@@ -705,8 +705,8 @@ function BranchesPage({ repo }: { repo: Repo }) {
   };
 
   const menu = (b: Branch): MenuItem[] => [
-    ...(!b.remote && !b.current ? [{ label: "Checkout", icon: "login", action: () => runRepoAction(repo, "checkout", { branch: b.name }) }] : []),
-    ...(b.remote ? [{ label: "Checkout as local branch", icon: "login", action: () => runRepoAction(repo, "checkout-remote", { branch: b.name }) }] : []),
+    ...(!b.remote && !b.current ? [{ label: "Check out", icon: "login", action: () => runRepoAction(repo, "checkout", { branch: b.name }) }] : []),
+    ...(b.remote ? [{ label: "Check out as local branch", icon: "login", action: () => runRepoAction(repo, "checkout-remote", { branch: b.name }) }] : []),
     { label: "New branch from here…", icon: "add", action: () => newBranch(b.name) },
     { label: "View commits", icon: "commit", action: () => navigate({ module: "repo", repoId: repo.id, page: "commits" }) },
     ...(!b.remote && !b.upstream && repo.remote ? [{ label: "Publish branch", icon: "cloud_upload", action: () => runRepoAction(repo, "push-branch", { name: b.name }) }] : []),
@@ -871,7 +871,7 @@ function PullsPage({ repo }: { repo: Repo }) {
                 e.preventDefault();
                 showMenu(e, [
                   { label: "Open in browser", icon: "open_in_new", action: () => bridge.openExternal(p.url) },
-                  { label: "Checkout this pull request", icon: "login", action: () => runRepoAction(repo, "pr-checkout", { number: p.number }) },
+                  { label: "Check out this pull request", icon: "login", action: () => runRepoAction(repo, "pr-checkout", { number: p.number }) },
                 ]);
               }}
             >
@@ -891,7 +891,7 @@ function PullsPage({ repo }: { repo: Repo }) {
               </div>
               <button
                 className="icon-button"
-                title="Checkout"
+                title="Check out"
                 onClick={(e) => {
                   e.stopPropagation();
                   runRepoAction(repo, "pr-checkout", { number: p.number });

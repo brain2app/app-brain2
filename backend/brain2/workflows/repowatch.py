@@ -157,7 +157,7 @@ def check_local_path(path: str | Path) -> Path:
         raise RepoWatchError(f"The folder {p} doesn't exist")
     code, out, _ = _git(["rev-parse", "--show-toplevel"], cwd=p)
     if code != 0 or not out.strip():
-        raise RepoWatchError(f"{p} isn't a git repository")
+        raise RepoWatchError(f"{p} isn't a Git repository")
     return p
 
 

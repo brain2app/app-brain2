@@ -36,7 +36,7 @@ def main(argv: list[str] | None = None) -> None:
     askpass = sub.add_parser("askpass", help="(internal) SSH_ASKPASS helper: prints the stored SSH key passphrase")
     askpass.add_argument("prompt", nargs="*", help="the prompt ssh-keygen shows (ignored)")
     reindex = sub.add_parser("reindex", help="Rebuild a vault index")
-    reindex.add_argument("vault", help="Vault id or name")
+    reindex.add_argument("vault", help="Vault ID or name")
 
     args = parser.parse_args(argv)
     if args.home:

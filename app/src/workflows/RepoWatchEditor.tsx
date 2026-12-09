@@ -110,7 +110,7 @@ export function RepoWatchEditor({ nodeId, workflowId, enabled, data, onChange }:
     try {
       const v = await workflowApi.validateRepo({ source: "local", path: p, register_repo: true });
       if (!v.ok || !v.repo) {
-        setAddError(v.error || "This folder isn't a git repository");
+        setAddError(v.error || "This folder isn't a Git repository");
         return;
       }
       await loadRepos().catch(() => undefined);
@@ -167,7 +167,7 @@ export function RepoWatchEditor({ nodeId, workflowId, enabled, data, onChange }:
               aria-invalid={repoBad || !!urlError} placeholder="https://github.com/me/app.git"
               onChange={(e) => setUrlText(e.target.value)} onBlur={(e) => commitUrl(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && commitUrl((e.target as HTMLInputElement).value)} />
-            <span className="muted tiny">Read with git ls-remote and your own git credentials; BRAIN2 never asks for a password.</span>
+            <span className="muted tiny">Read with git ls-remote and your own Git credentials; BRAIN2 never asks for a password.</span>
             {urlError && <span className="wf-field-error small" role="alert"><Icon name="error" size={14} /> {urlError}</span>}
           </>
         )}

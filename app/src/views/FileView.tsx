@@ -530,7 +530,7 @@ function TextDocumentView({ tab, file, active }: { tab: Tab; file: FileEntry; ac
         tab={tab}
         actions={
           board ? (
-            <button className="icon-button" onClick={() => setMode("source")} title="Edit as markdown">
+            <button className="icon-button" onClick={() => setMode("source")} title="Edit as Markdown">
               <Icon name="code" size={18} />
             </button>
           ) : kanbanSource ? (
@@ -715,7 +715,7 @@ function DrawingView({ tab, file }: { tab: Tab; file: FileEntry }) {
       <ViewHeader
         tab={tab}
         actions={
-          <button className="icon-button" onClick={() => setMode("source")} title={/\.md$/i.test(file.path) ? "Edit as markdown" : "Edit as JSON"}>
+          <button className="icon-button" onClick={() => setMode("source")} title={/\.md$/i.test(file.path) ? "Edit as Markdown" : "Edit as JSON"}>
             <Icon name="code" size={18} />
           </button>
         }

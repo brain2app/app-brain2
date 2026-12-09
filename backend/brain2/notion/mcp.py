@@ -63,7 +63,7 @@ def register_client(redirect_uri: str, http: httpx.Client) -> dict[str, Any]:
         raise NotionError(f"Notion refused the app registration ({r.status_code}): {r.text[:200]}")
     data = r.json()
     if not data.get("client_id"):
-        raise NotionError("Notion did not return a client id")
+        raise NotionError("Notion did not return a client ID")
     return {k: data[k] for k in ("client_id", "client_secret") if data.get(k)}
 
 

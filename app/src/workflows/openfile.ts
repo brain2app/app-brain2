@@ -11,7 +11,7 @@ export type OpenIn = "brain2" | "os_default";
 export const TARGETS: { id: OpenTarget; label: string; icon: string; hint: string }[] = [
   { id: "vault_file", label: "Vault file", icon: "description", hint: "A note or file from one of your vaults" },
   { id: "path", label: "File path", icon: "folder_open", hint: "Any file on this computer, by its full path" },
-  { id: "url", label: "Link", icon: "link", hint: "A web page (http or https), opened in your browser" },
+  { id: "url", label: "Link", icon: "link", hint: "A web page (HTTP or HTTPS), opened in your browser" },
 ];
 
 export const OPEN_INS: { id: OpenIn; label: string; icon: string; hint: string }[] = [

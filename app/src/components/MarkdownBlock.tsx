@@ -29,7 +29,7 @@ export function MarkdownBlock({ value, docKey, onChange, placeholder: hint, minH
       listKeymap,
       markdownKeymap,
       wrapOnType,
-      placeholder(hint ?? "Write in markdown…"),
+      placeholder(hint ?? "Write in Markdown…"),
       livePreview({
         resolver: () => NO_LINKS,
         path: () => "",

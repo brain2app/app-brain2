@@ -26,7 +26,7 @@ describe("settings navigation", () => {
       ]],
       ["Visuals", ["general|Appearance|palette", "terminal|Terminal|terminal", "editor|Editor|edit_note"]],
     ]);
-    expect(ABOUT_SECTION).toEqual({ id: "about", label: "About Brain2", icon: "info" });
+    expect(ABOUT_SECTION).toEqual({ id: "about", label: "About BRAIN2", icon: "info" });
   });
 
   it("group order is explicit, not derived from section order", () => {
@@ -45,7 +45,7 @@ describe("settings navigation", () => {
     expect(resolveSettingsSection("agent\x2dprompts")).toBe("general");
     expect(resolveSettingsSection(null)).toBe("general");
     expect(settingsLabel("sync")).toBe("Sync & Backup");
-    expect(settingsLabel("about")).toBe("About Brain2");
+    expect(settingsLabel("about")).toBe("About BRAIN2");
   });
 
   it("About links to the repo and the site", () => {
@@ -68,7 +68,7 @@ describe("old settings labels are gone", () => {
 
   it("native Options menu uses the new names", () => {
     const main = SOURCES.find(([p]) => p.endsWith("electron/main.cjs"))![1];
-    for (const label of ["Files & Links…", "Sync & Backup…", "Account connectors…", "Vaults…", "About Brain2"]) {
+    for (const label of ["Files & Links…", "Sync & Backup…", "Account connectors…", "Vaults…", "About BRAIN2"]) {
       expect(main).toContain(`label: "${label}"`);
     }
   });

@@ -42,7 +42,7 @@ export const CATEGORIES: { id: NodeCategory; label: string; nodeLabel: string }[
 
 /** The palette order of each section, as the spec lists it. Each node takes its slot when it is implemented. */
 export const SPEC_ORDER: Record<NodeCategory, string[]> = {
-  when: ["Run manually", "On Schedule", "Always on", "File changed", "Repo changed", "Calendar event", "Message"],
+  when: ["Run manually", "On schedule", "Always on", "File changed", "Repo changed", "Calendar event", "Message"],
   operator: ["IF", "CASE", "AGGREGATE TEXT", "SET VARIABLE"],
   do: ["Write a doc", "Update a doc", "Ask an echo", "Run in terminal", "Beep a sound", "Open a file"],
 };
@@ -52,15 +52,15 @@ const slot = (group: NodeCategory, label: string) => (SPEC_ORDER[group].indexOf(
 
 export const CATALOG: NodeKind[] = [
   // WHEN
-  { type: "trigger.manual", label: "Run manually", icon: "play_circle", group: "when", order: slot("when", "Run manually"), hint: "You press to run it", defaults: {} },
-  { type: "trigger.schedule", label: "On Schedule", icon: "schedule", group: "when", order: slot("when", "On Schedule"), hint: "Runs every N moments", defaults: { cron: "0 9 * * *", clock_id: "os" } },
-  { type: "trigger.always", label: "Always on", icon: "all_inclusive", group: "when", order: slot("when", "Always on"), hint: "Keep this workflow always working", defaults: { pause_seconds: 60, clock_id: "os" } },
+  { type: "trigger.manual", label: "Run manually", icon: "play_circle", group: "when", order: slot("when", "Run manually"), hint: "Runs when you press Run", defaults: {} },
+  { type: "trigger.schedule", label: "On schedule", icon: "schedule", group: "when", order: slot("when", "On schedule"), hint: "Runs on a schedule", defaults: { cron: "0 9 * * *", clock_id: "os" } },
+  { type: "trigger.always", label: "Always on", icon: "all_inclusive", group: "when", order: slot("when", "Always on"), hint: "Keeps this workflow running", defaults: { pause_seconds: 60, clock_id: "os" } },
   { type: "trigger.file", label: "File changed", icon: "edit_document", group: "when", order: slot("when", "File changed"), hint: "Watch for a file change", defaults: { vault_id: "", path: "", watch_seconds: 60 } },
-  { type: "trigger.repo", label: "Repo changed", icon: "account_tree", group: "when", order: slot("when", "Repo changed"), hint: "Look if a repo has changed", defaults: { source: "local", repo_id: "", branch: "", watch_seconds: 60 } },
-  { type: "trigger.calendar", label: "Calendar event", icon: "event", group: "when", order: slot("when", "Calendar event"), hint: "React to calendar", defaults: { ...CALENDAR_DEFAULTS } },
+  { type: "trigger.repo", label: "Repo changed", icon: "account_tree", group: "when", order: slot("when", "Repo changed"), hint: "Watch a repo for new commits", defaults: { source: "local", repo_id: "", branch: "", watch_seconds: 60 } },
+  { type: "trigger.calendar", label: "Calendar event", icon: "event", group: "when", order: slot("when", "Calendar event"), hint: "React to a calendar event", defaults: { ...CALENDAR_DEFAULTS } },
   { type: "trigger.vault", label: "Note changed", icon: "inventory_2", group: "when", order: 900, legacy: true, hint: "When notes change in a vault folder", defaults: { folder: "", pattern: "*.md" } },
   // OPERATORS
-  { type: "filter", label: "Only if…", icon: "filter_alt", group: "operator", order: 900, legacy: true, hint: "Continue only when the input contains a text", defaults: { contains: "", negate: false } },
+  { type: "filter", label: "Only if…", icon: "filter_alt", group: "operator", order: 900, legacy: true, hint: "Continue only when the input contains some text", defaults: { contains: "", negate: false } },
   // DO
   { type: "vault.write", label: "Write a doc", icon: "edit_note", group: "do", order: slot("do", "Write a doc"), hint: "Append to or replace a note in a vault", defaults: { path: "Workflow output {{date}}.md", mode: "append", content: "{{input}}" } },
   { type: "agent", label: "Ask an echo", icon: "graphic_eq", group: "do", order: slot("do", "Ask an echo"), hint: "An echo does a task with your prompt", defaults: { prompt: "{{input}}" } },

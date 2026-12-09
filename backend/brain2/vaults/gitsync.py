@@ -68,7 +68,7 @@ class VaultGitSync:
         """Check the URL in the vault's terminal (so credentials prompts are visible). Needs a `main` branch."""
         url = url.strip()
         if not re.match(r"^(https?://\S+|git@[^\s:]+:\S+|ssh://\S+|file://\S+)$", url):
-            raise SyncError("Enter a git repository URL (https://… or git@…)")
+            raise SyncError("Enter a Git repository URL (https://… or git@…)")
         term = self._terminal(vault_id)
         try:
             res = term.run_wait(["git", "ls-remote", "--heads", url], timeout=90)
@@ -159,7 +159,7 @@ class VaultGitSync:
     def _sync(self, vault_id: str) -> dict[str, Any]:
         url = self.remote_url(vault_id)
         if not url:
-            raise SyncError("Attach a git repository to this vault first (Settings → Vault settings)")
+            raise SyncError("Connect a Git repository to this vault first (Settings → Vaults)")
         root = self.vaults.root(vault_id)
         term = self._terminal(vault_id)
         self._step(term, ["cd", str(root)])

@@ -164,7 +164,7 @@ def test_validate_local(env):
     plain = env.tmp / "plain"
     plain.mkdir()
     v = env.post("/api/workflows/validate/repo", json={"source": "local", "path": str(plain)}).json()
-    assert not v["ok"] and "isn't a git repository" in v["error"]
+    assert not v["ok"] and "isn't a Git repository" in v["error"]
 
 
 def test_validate_local_path_registers(env):

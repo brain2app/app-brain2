@@ -277,7 +277,7 @@ class RepoService:
         p = Path(path).expanduser().resolve()
         top = toplevel(p)
         if not top:
-            raise RepoError(f"{p} is not a git repository")
+            raise RepoError(f"{p} is not a Git repository")
         p = Path(top).resolve()
         existing = self.db.one("SELECT id FROM repos WHERE path = ?", (str(p),))
         if existing:
@@ -331,7 +331,7 @@ class RepoService:
             return {"ok": False, "error": "Folder does not exist"}
         top = toplevel(p)
         if not top:
-            return {"ok": False, "error": "This folder is not a git repository"}
+            return {"ok": False, "error": "This folder is not a Git repository"}
         st = self.status(top)
         known = self.db.one("SELECT id, name FROM repos WHERE path = ?", (str(Path(top).resolve()),))
         return {"ok": True, "path": top, "name": Path(top).name, "remote": st["remote"], "branch": st["branch"],
@@ -379,7 +379,7 @@ class RepoService:
             raise RepoError("Enter a valid folder name for the new repository")
         dest = parent_p / folder
         if (dest / ".git").exists():
-            raise RepoError(f"'{dest}' is already a git repository — use “Add a local cloned repo”")
+            raise RepoError(f"'{dest}' is already a Git repository — use “Add a local cloned repo”")
         term = self.terms.get(terminal_id) if terminal_id else self.terms.ensure(
             f"create:{folder}", f"New · {folder}", str(parent_p))
         if term.cwd != str(parent_p):
@@ -596,7 +596,7 @@ class RepoService:
     def commit(self, repo_id: str, sha: str) -> dict[str, Any]:
         p = self.path(repo_id)
         if not re.fullmatch(r"[0-9a-fA-F]{4,64}", sha):
-            raise RepoError("Invalid commit id")
+            raise RepoError("Invalid commit ID")
         fmt = SEP.join(["%H", "%P", "%an", "%ae", "%aI", "%cn", "%cI", "%B"])
         head = git(p, "show", "-s", f"--format={fmt}", sha)
         f = (head.split(SEP) + [""] * 8)[:8]

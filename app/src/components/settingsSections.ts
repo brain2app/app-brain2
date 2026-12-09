@@ -35,7 +35,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
 ];
 
 /** Pinned at the bottom of the navigation, apart from the groups. */
-export const ABOUT_SECTION: Omit<SettingsSection, "group"> = { id: "about", label: "About Brain2", icon: "info" };
+export const ABOUT_SECTION: Omit<SettingsSection, "group"> = { id: "about", label: "About BRAIN2", icon: "info" };
 
 export const REPO_URL = "https://github.com/brain2app/app-brain2";
 export const SITE_URL = "https://brain2app.github.io";

@@ -191,7 +191,7 @@ function OAuthConnect({
     <>
       {waiting ? (
         <div className="connector-waiting">
-          <Icon name="open_in_browser" size={18} className="pulse" /> Finish signing in in your browser…
+          <Icon name="open_in_browser" size={18} className="pulse" /> Finish signing in with your browser…
           <button className="btn btn-small" onClick={() => (window.clearInterval(timer.current), setWaiting(null))}>Cancel</button>
         </div>
       ) : (

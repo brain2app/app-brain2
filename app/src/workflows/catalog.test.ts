@@ -3,7 +3,7 @@ import { CATALOG, CATEGORIES, COMING_SOON, SPEC_ORDER, categoryOf, isWhen, kindO
 
 // The order the spec gives for each section of the palette (docs/specs/wave4-workflow.md, section 3).
 const SPEC = {
-  when: ["Run manually", "On Schedule", "Always on", "File changed", "Repo changed", "Calendar event", "Message"],
+  when: ["Run manually", "On schedule", "Always on", "File changed", "Repo changed", "Calendar event", "Message"],
   operator: ["IF", "CASE", "AGGREGATE TEXT", "SET VARIABLE"],
   do: ["Write a doc", "Update a doc", "Ask an echo", "Run in terminal", "Beep a sound", "Open a file"],
 };
@@ -38,7 +38,7 @@ describe("node registry", () => {
   });
 
   it("shows the implemented nodes in the palette", () => {
-    expect(labels("when")).toEqual(["Run manually", "On Schedule", "Always on", "File changed", "Repo changed", "Calendar event", "Message"]);
+    expect(labels("when")).toEqual(["Run manually", "On schedule", "Always on", "File changed", "Repo changed", "Calendar event", "Message"]);
     expect(labels("do")).toEqual(["Write a doc", "Ask an echo", "Run in terminal", "Beep a sound", "Open a file"]);
   });
 

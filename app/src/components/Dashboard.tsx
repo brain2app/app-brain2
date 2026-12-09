@@ -39,7 +39,7 @@ export function Dashboard() {
               <Icon name={m.icon} size={26} />
               <strong>{m.label}</strong>
               <span className="muted small">
-                {m.id === "vaults" ? `${vaults.length} local vaults` : m.id === "repos" ? `${repoCount} local repos` : m.id === "calendars" ? `${calendarCount} calendars` : m.id in BUILT ? m.label : "Coming in a next wave"}
+                {m.id === "vaults" ? `${vaults.length} local vaults` : m.id === "repos" ? `${repoCount} local repos` : m.id === "calendars" ? `${calendarCount} calendars` : m.id in BUILT ? m.label : "Coming in a later wave"}
               </span>
             </button>
           ))}
@@ -67,7 +67,7 @@ export function VaultsHome() {
           <Icon name="inventory_2" size={56} />
           <h2>Create your first vault</h2>
           <p className="muted">
-            A vault is a folder of notes — markdown, PDFs, text, JSON and YAML. Create a new one, or open any existing folder
+            A vault is a folder of notes — Markdown, PDFs, text, JSON and YAML. Create a new one, or open any existing folder
             (an Obsidian vault works too).
           </p>
           <button className="btn btn-primary btn-large" onClick={create}>
@@ -108,7 +108,7 @@ export function VaultsHome() {
                 <span
                   role="button"
                   className="btn btn-small card-sync"
-                  title={v.connections?.notion?.length ? "Sync with Notion" : "Sync with git"}
+                  title={v.connections?.notion?.length ? "Sync with Notion" : "Sync with Git"}
                   onClick={(e) => {
                     e.stopPropagation();
                     startVaultSync(v.id);
@@ -154,7 +154,7 @@ export function ComingSoon({ name }: { name: string }) {
       <div className="hero">
         <Icon name={m?.icon ?? "construction"} size={56} />
         <h2>{m?.label ?? name}</h2>
-        <p className="muted">This module arrives in a next wave.</p>
+        <p className="muted">This module arrives in a later wave.</p>
       </div>
     </div>
   );

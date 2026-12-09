@@ -139,7 +139,7 @@ function VaultList() {
               <span
                 role="button"
                 className="icon-button vault-item-sync"
-                title={v.connections?.notion?.length ? "Sync with Notion" : "Sync with git"}
+                title={v.connections?.notion?.length ? "Sync with Notion" : "Sync with Git"}
                 onClick={(e) => {
                   e.stopPropagation();
                   startVaultSync(v.id);

@@ -368,7 +368,7 @@ async function pickPromptFile(current?: string): Promise<string | null> {
   if (bridge.pickFile && window.brain2?.pickFile) {
     return bridge.pickFile({
       defaultPath: current,
-      filters: [{ name: "Text and markdown", extensions: ["md", "markdown", "txt", "mdx", "json", "yaml", "yml", "toml"] }, { name: "All files", extensions: ["*"] }],
+      filters: [{ name: "Text and Markdown", extensions: ["md", "markdown", "txt", "mdx", "json", "yaml", "yml", "toml"] }, { name: "All files", extensions: ["*"] }],
     });
   }
   return promptDialog("File path", { value: current ?? "", okLabel: "Use file" });

@@ -93,8 +93,8 @@ describe("Repo changed helpers", () => {
   });
 
   it("gives a plain headline for each kind of repo problem", () => {
-    expect(repoIssueTitle("'/x/nowhere.git' does not appear to be a git repository", "remote")).toBe("No git repo at this address");
-    expect(repoIssueTitle("/x isn't a git repository", "local")).toBe("This folder isn't a git repo");
+    expect(repoIssueTitle("'/x/nowhere.git' does not appear to be a git repository", "remote")).toBe("No Git repo at this address");
+    expect(repoIssueTitle("/x isn't a git repository", "local")).toBe("This folder isn't a Git repo");
     expect(repoIssueTitle("The folder /x doesn't exist", "local")).toBe("The repo's folder is gone");
     expect(repoIssueTitle("The branch “dev” doesn't exist in this repo", "local")).toBe("This branch doesn't exist");
     expect(repoIssueTitle("“a..b” isn't a valid branch name", "remote")).toBe("That isn't a valid branch name");

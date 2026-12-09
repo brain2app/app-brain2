@@ -156,7 +156,7 @@ export function SyncConflictDialog() {
     try {
       await api.abortVaultSync(conflicts.vaultId);
       close();
-      useApp.getState().toast("Sync cancelled — your edits are untouched");
+      useApp.getState().toast("Sync canceled — your edits are untouched");
       useWorkspace.getState().refresh().catch(() => undefined);
     } catch (e) {
       reportError(e);
@@ -270,7 +270,7 @@ function VaultGitRow({ vault }: { vault: Vault }) {
           <Icon name={value.trim() ? "link" : "link_off"} size={16} /> {checking ? "Checking…" : value.trim() ? "Connect" : "Disconnect"}
         </button>
       </div>
-      <label className="check" title="Show the vault's terminal while it syncs. Off: git runs in the background.">
+      <label className="check" title="Show the vault's terminal while it syncs. Off: Git runs in the background.">
         <input type="checkbox" checked={visible} onChange={(e) => setVisibleSync(vault.id, e.target.checked)} />
         Visible sync
       </label>
@@ -380,10 +380,10 @@ export function VaultSettingsSection() {
     <>
       <h2>Vaults</h2>
       <p className="muted small">
-        Connect a vault to a git repository (GitHub, GitLab, Azure DevOps, any https or SSH remote with a <code>main</code> branch) to
+        Connect a vault to a Git repository (GitHub, GitLab, Azure DevOps, any HTTPS or SSH remote with a <code>main</code> branch) to
         sync it between machines and people. Each sync commits your changes on a branch named after you and the date, merges
         everybody else's work from <code>main</code>, squash-merges into <code>main</code>, pushes, and deletes the branch. Everything runs
-        in the vault's terminal tab with your own git credentials. BRAIN2's local index (<code>.brain2/</code>) is not synced.
+        in the vault's terminal tab with your own Git credentials. BRAIN2's local index (<code>.brain2/</code>) is not synced.
         Tick the repos each vault should list at the bottom of its tree view; they are never part of the vault's sync.
       </p>
       <SigningRow />

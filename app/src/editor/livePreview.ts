@@ -654,7 +654,7 @@ class BlockWidget extends WidgetType {
 // ------------------------------------------------------------------ editable tables
 // Tables stay rendered while you edit them: every cell is editable in place and edits are
 // written back to the markdown. Rows and columns are added, moved, aligned and deleted from the
-// right-click menu, which also offers "Edit as markdown" (the only way to see the raw table).
+// right-click menu, which also offers "Edit as Markdown" (the only way to see the raw table).
 
 /** Line range of the table block containing `pos` (contiguous non-blank lines with a pipe). */
 function tableBounds(state: EditorState, pos: number): { from: number; to: number } {
@@ -952,7 +952,7 @@ class TableWidget extends WidgetType {
         { label: "Align right", icon: "format_align_right", action: align("right") },
         { separator: true },
         {
-          label: "Edit as markdown",
+          label: "Edit as Markdown",
           icon: "code",
           action: () => {
             const from = view.posAtDOM(el);
@@ -961,7 +961,7 @@ class TableWidget extends WidgetType {
             view.dispatch({ effects: revealTable.of(from), selection: { anchor: from } });
           },
         },
-        { label: "Copy as markdown", icon: "content_copy", action: () => navigator.clipboard.writeText(st.source).catch(() => undefined) },
+        { label: "Copy as Markdown", icon: "content_copy", action: () => navigator.clipboard.writeText(st.source).catch(() => undefined) },
         {
           label: "Delete table",
           icon: "delete_forever",
