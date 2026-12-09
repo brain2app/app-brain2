@@ -6,6 +6,7 @@ import { type EditorState, Prec, StateEffect, StateField, type Extension } from 
 import { EditorView, keymap, showTooltip, type Tooltip, type TooltipView, type ViewUpdate } from "@codemirror/view";
 import emojiData from "markdown-it-emoji/lib/data/full.mjs";
 import { MATERIAL_ICONS } from "../lib/icons";
+import { listKeysYield } from "./lists";
 
 const EMOJI = Object.entries(emojiData as Record<string, string>);
 const COLS = 8;
@@ -276,9 +277,16 @@ function withPicker(key: string) {
   };
 }
 
+/** Is the emoji / icon picker open in this state? */
+export function emojiPickerOpen(state: EditorState): boolean {
+  return !!state.field(field, false)?.trigger;
+}
+
 export function emojiPicker(): Extension {
   return [
     field,
+    // The list keymap (Enter/Tab on list lines) steps aside while the picker is open.
+    listKeysYield.of(emojiPickerOpen),
     Prec.highest(
       keymap.of(["ArrowRight", "ArrowLeft", "ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].map((key) => ({ key, run: withPicker(key) }))),
     ),

@@ -28,6 +28,10 @@ class ProviderError(Exception):
     status = 400
 
 
+class TransientProviderError(ProviderError):
+    """The provider is briefly unavailable (HTTP 5xx / 429): try again later, the sign-in is fine."""
+
+
 # --------------------------------------------------------------------------- registry
 PROVIDERS: list[dict[str, Any]] = [
     {
@@ -146,7 +150,10 @@ def _token_request(provider: str, config: dict[str, str], data: dict[str, str], 
             # Google: apps left in "Testing" mode get sign-ins that end after 7 days; a password
             # change or removing BRAIN2's access in the Google account also ends them.
             raise ProviderError("The sign-in expired or was revoked — reconnect this account")
-        raise ProviderError(body.get("error_description") or body.get("error") or f"Token request failed ({r.status_code})")
+        msg = body.get("error_description") or body.get("error") or f"Token request failed ({r.status_code})"
+        if r.status_code >= 500 or r.status_code == 429:
+            raise TransientProviderError(msg)
+        raise ProviderError(msg)
     tokens = {
         "access_token": body["access_token"],
         "refresh_token": body.get("refresh_token") or data.get("refresh_token"),

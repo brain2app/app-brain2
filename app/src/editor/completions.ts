@@ -4,12 +4,13 @@ import type { FileEntry } from "../lib/types";
 
 export interface CompletionSources {
   files: () => FileEntry[];
-  tags: () => string[];
+  /** Known tags; may be a promise the first time (the vault's tags are still loading). */
+  tags: () => string[] | Promise<string[]>;
 }
 
 
 export function markdownCompletions(src: CompletionSources) {
-  return (ctx: CompletionContext): CompletionResult | null => {
+  return (ctx: CompletionContext): CompletionResult | null | Promise<CompletionResult | null> => {
     // [[wikilinks]] and ![[embeds]]
     const link = ctx.matchBefore(/\[\[[^\[\]\n|#]*$/);
     if (link) {
@@ -56,11 +57,13 @@ export function markdownCompletions(src: CompletionSources) {
       const line = ctx.state.doc.lineAt(ctx.pos);
       if (/^#+\s/.test(line.text) && tag.from + hash === line.from) return null;
       if (ctx.pos === from && !ctx.explicit) return null;
-      return {
+      const result = (tags: string[]): CompletionResult => ({
         from,
-        options: src.tags().map((t) => ({ label: t, type: "keyword" })),
+        options: tags.map((t) => ({ label: t, type: "keyword" })),
         validFor: /^[^\s#]*$/,
-      };
+      });
+      const tags = src.tags();
+      return Array.isArray(tags) ? result(tags) : tags.then(result, () => null);
     }
 
     return null;

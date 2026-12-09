@@ -68,8 +68,15 @@ function AccountRow({ account, provider, onChanged }: { account: Account; provid
           <span className="muted tiny connector-account-kind">{provider?.name ?? account.provider}</span>
         </strong>
         {account.email && account.email !== account.nickname && <span className="muted small">{account.email}</span>}
-        {account.error && <span className="danger-text tiny">{account.error}</span>}
+        {account.reconnect ? (
+          <span className="danger-text tiny" title={account.error ?? undefined}>Sign-in expired — reconnect</span>
+        ) : (
+          account.error && <span className="danger-text tiny">{account.error}</span>
+        )}
       </div>
+      {account.reconnect && provider?.connect === "oauth" && (
+        <OAuthConnect provider={provider} onDone={onChanged} email={account.email ?? undefined} label="Reconnect" />
+      )}
       <Icon name={account.status === "error" ? "error" : "check_circle"} size={18} className="connector-account-status" />
       <button
         className="icon-button"
@@ -147,12 +154,15 @@ function OAuthConnect({
   onDone,
   email,
   autoStart = false,
+  label,
 }: {
   provider: ProviderInfo;
   onDone: () => void;
   /** Open the provider's sign-in straight on this account. */
   email?: string;
   autoStart?: boolean;
+  /** Button text (default: "Connect … account" / "Sign in as …"). */
+  label?: string;
 }) {
   const [waiting, setWaiting] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -196,7 +206,7 @@ function OAuthConnect({
         </div>
       ) : (
         <button className="btn btn-primary btn-small" disabled={!provider.configured} onClick={start}>
-          <Icon name="login" size={16} /> {email ? `Sign in as ${email}` : `Connect ${provider.name} account`}
+          <Icon name="login" size={16} /> {label ?? (email ? `Sign in as ${email}` : `Connect ${provider.name} account`)}
         </button>
       )}
       {error && <div className="danger-text small">{error}</div>}
