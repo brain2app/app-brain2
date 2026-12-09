@@ -30,7 +30,7 @@ import type { WfNodeType, WfRun, WfRunSummary, WfStep, Workflow } from "../lib/w
 import { useRepos } from "../repos/store";
 import { type MenuItem, confirmDialog, promptDialog, reportError, useApp } from "../store";
 import { CATEGORIES, type Names, type PaletteItem, exitLabel, exitsOf, isWhen, kindOf, nodeTitle, paletteSections, summary } from "./catalog";
-import { type FlowNode, fromFlow, fromFlowEdge, newFlowEdge, toFlow, toFlowEdge, viewportShowsAll } from "./flow";
+import { type FlowNode, freeSpot, fromFlow, fromFlowEdge, newFlowEdge, toFlow, toFlowEdge, viewportShowsAll } from "./flow";
 import { WorkflowMonitor } from "./Monitor";
 import { PausedBanner } from "./PauseControls";
 import { useWorkflowTabEvent } from "./pause";
@@ -461,6 +461,8 @@ function Editor({ initial, openRun, openSummary }: { initial: Workflow; openRun?
       const r = wrap.current!.getBoundingClientRect();
       position = flow.screenToFlowPosition({ x: r.left + r.width / 2 - 120, y: r.top + r.height / 2 - 40 });
     }
+    // Added by click: never on top of an existing node (a drop keeps the spot the user chose).
+    if (!at) position = freeSpot(position, latest.current.nodes);
     if (snapRef.current) position = toGrid(position);
     const node: FlowNode = { id: newId(), type: "wf", position, data: { wtype: type, config: structuredClone(kind.defaults) }, selected: true };
     setNodes((ns) => [...ns.map((n) => ({ ...n, selected: false })), node]);

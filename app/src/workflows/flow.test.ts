@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { WfEdge, WfNode } from "../lib/workflowTypes";
 import { DEFAULT_EXIT, exitLabel, exitsOf } from "./catalog";
-import { fromFlow, fromFlowEdge, newFlowEdge, toFlow, toFlowEdge, viewportShowsAll } from "./flow";
+import { NODE_SIZE, freeSpot, fromFlow, fromFlowEdge, newFlowEdge, toFlow, toFlowEdge, viewportShowsAll } from "./flow";
 
 describe("exits", () => {
   it("gives every node the default exit unless its type declares others", () => {
@@ -73,5 +73,28 @@ describe("viewportShowsAll", () => {
   it("has nothing to judge before the nodes or the canvas are measured", () => {
     expect(viewportShowsAll({ x: -5000, y: 0, zoom: 1 }, { x: 0, y: 0, width: 0, height: 0 }, size)).toBe(true);
     expect(viewportShowsAll({ x: -5000, y: 0, zoom: 1 }, wide, { width: 0, height: 0 })).toBe(true);
+  });
+});
+
+describe("freeSpot (#57)", () => {
+  const at = (x: number, y: number, measured?: { width: number; height: number }) => ({ position: { x, y }, measured });
+
+  it("keeps the wanted spot when it is free", () => {
+    expect(freeSpot({ x: 0, y: 0 }, [])).toEqual({ x: 0, y: 0 });
+    expect(freeSpot({ x: 0, y: 0 }, [at(600, 0)])).toEqual({ x: 0, y: 0 });
+  });
+
+  it("moves a node that would cover an existing one below it", () => {
+    const p = freeSpot({ x: 100, y: 100 }, [at(100, 100)]);
+    expect(p.x).toBe(100);
+    expect(p.y).toBeGreaterThanOrEqual(100 + NODE_SIZE.height);
+  });
+
+  it("skips past a column of nodes and uses measured sizes", () => {
+    const nodes = [at(0, 0), at(0, 104), at(0, 208, { width: 240, height: 200 })];
+    const p = freeSpot({ x: 10, y: 10 }, nodes);
+    expect(p.y).toBeGreaterThanOrEqual(408);
+    const q = freeSpot(p, nodes);
+    expect(q).toEqual(p);
   });
 });
