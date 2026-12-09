@@ -68,6 +68,12 @@
 
 .wf-runs { display: flex; flex-direction: column; gap: 6px; }
 .wf-run { border: 1px solid var(--border); border-radius: 8px; background: var(--bg-primary); }
+.wf-run.focused { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.wf-old-run { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
+.wf-run-head.static { cursor: default; }
+.wf-old-run-error { margin: 0 10px 8px; white-space: pre-wrap; }
+.wf-old-run-note { display: flex; align-items: flex-start; gap: 6px; margin: 0; }
+.wf-old-run-note .icon { flex-shrink: 0; margin-top: 2px; }
 .wf-run-head { width: 100%; display: flex; align-items: center; gap: 8px; padding: 8px 10px; background: none; border: none; color: var(--text-normal); cursor: pointer; text-align: left; }
 .wf-run-head > span { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; text-align: left; }
 .wf-run-head > .icon { flex-shrink: 0; }
@@ -84,13 +90,16 @@
 /* ---------------------------------------------------------------- monitor */
 .page-head:has(.wf-home-tabs) { gap: 16px; }
 .wf-home-tabs button { display: inline-flex; align-items: center; gap: 6px; }
-.wf-monitor { display: flex; flex-direction: column; gap: 14px; margin-top: 18px; max-width: 900px; }
+/* Running has its own colour in the Monitor: the accent is planned, and in some skins (Minimal's slate) it is too
+   close to the grey of stopped runs. */
+.wf-monitor { --wf-running: var(--warning, #f5a524); display: flex; flex-direction: column; gap: 14px; margin-top: 18px; max-width: 900px; }
+.wf-monitor.view-day, .wf-monitor.view-week, .wf-monitor.view-month { max-width: 1240px; }
 .wf-mon-nav { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .wf-mon-title { margin-left: 8px; font-size: 15px; }
 .wf-mon-rel { color: var(--accent); }
 .wf-mon-date { width: auto; padding: 3px 6px; font-size: 12px; margin-left: 6px; }
 .wf-mon-counts .st-error { color: var(--danger); }
-.wf-mon-counts .st-running { color: var(--accent); }
+.wf-mon-counts .st-running { color: var(--wf-running); }
 .wf-mon-loading { padding: 40px 0; }
 .wf-mon-empty { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 48px 0; border: 1px dashed var(--border); border-radius: var(--radius-m, 8px); }
 .wf-mon-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; border-left: 2px solid var(--border); margin-left: 52px; }
@@ -101,7 +110,7 @@
 .wf-mon-row.st-done .wf-mon-icon { color: var(--success); }
 .wf-mon-row.st-error .wf-mon-icon { color: var(--danger); }
 .wf-mon-row.st-stopped .wf-mon-icon { color: var(--text-muted); }
-.wf-mon-row.st-running .wf-mon-icon { color: var(--accent); animation: spin 1.2s linear infinite; }
+.wf-mon-row.st-running .wf-mon-icon { color: var(--wf-running); animation: spin 1.2s linear infinite; }
 .wf-mon-row.planned { opacity: 0.75; }
 .wf-mon-row.planned .wf-mon-icon { color: var(--text-muted); }
 .wf-mon-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
@@ -113,6 +122,47 @@
 .wf-mon-listen:hover { background: var(--bg-hover); }
 .wf-mon-listen .icon { color: var(--accent); }
 .wf-mon-note { margin: 4px 0 0; }
+
+/* Monitor day / week / month views: the Calendars grid (calendar.css), coloured by run status. */
+.wf-mon-views { margin: 0 0 0 4px; }
+.wf-mon-loading.tall { min-height: 360px; }
+.wf-mon-day { display: grid; grid-template-columns: minmax(0, 1fr) minmax(240px, 340px); gap: 18px; align-items: start; }
+@media (max-width: 980px) { .wf-mon-day { grid-template-columns: minmax(0, 1fr); } }
+.wf-mon-cal { display: flex; flex-direction: column; min-height: 0; overflow: hidden; border: 1px solid var(--border); border-radius: var(--radius-m, 8px); background: var(--bg-primary); }
+.wf-mon-cal-day { height: 560px; position: sticky; top: 8px; }
+.wf-mon-cal-week { height: 640px; }
+.wf-mon-cal-month { height: 660px; }
+.wf-mon-cal .cal-tg-scroll { padding-top: 8px; }
+.wf-mon-cal .cal-tg-col.past { background-color: color-mix(in srgb, var(--bg-secondary) 40%, transparent); }
+.wf-mon-cal .cal-now { background: var(--danger); }
+.wf-mon-cal .cal-now span { background: var(--danger); }
+.wf-mon-cal .cal-month-cell:nth-last-child(-n + 7) { border-bottom: 0; }
+.wf-cal-ev, .wf-cal-chip, .wf-cal-key { --ev: var(--accent); }
+.run-done.wf-cal-ev, .run-done.wf-cal-chip, .run-done.wf-cal-key { --ev: var(--success); }
+.run-error.wf-cal-ev, .run-error.wf-cal-chip, .run-error.wf-cal-key { --ev: var(--danger); }
+.run-running.wf-cal-ev, .run-running.wf-cal-chip, .run-running.wf-cal-key { --ev: var(--wf-running); }
+.run-stopped.wf-cal-ev, .run-stopped.wf-cal-chip, .run-stopped.wf-cal-key { --ev: var(--text-muted); }
+.wf-cal-ev .cal-tg-title { display: flex; align-items: center; gap: 3px; min-width: 0; }
+.wf-cal-ev .cal-tg-title .icon { color: var(--ev); flex-shrink: 0; }
+.wf-cal-ev.run-running .cal-tg-title .icon { animation: spin 1.2s linear infinite; }
+.wf-cal-ev.run-running { background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--ev) 26%, var(--bg-primary)) 0 8px, color-mix(in srgb, var(--ev) 16%, var(--bg-primary)) 8px 16px); }
+.wf-cal-ev.planned { background: color-mix(in srgb, var(--ev) 6%, var(--bg-primary)); border: 1px dashed color-mix(in srgb, var(--ev) 65%, transparent); border-left: 3px dashed var(--ev); box-shadow: none; }
+.wf-cal-ev.planned:hover { background: color-mix(in srgb, var(--ev) 14%, var(--bg-primary)); }
+.wf-cal-ev.planned .cal-tg-title { font-weight: 500; color: var(--text-muted); }
+.wf-cal-ev.planned.band { background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--ev) 10%, var(--bg-primary)) 0 6px, var(--bg-primary) 6px 12px); }
+.wf-cal-chip.planned { color: var(--text-muted); }
+.wf-cal-count { flex-shrink: 0; margin-left: auto; padding: 0 5px; border-radius: 8px; font-size: 10.5px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text-muted); background: color-mix(in srgb, var(--ev) 16%, transparent); }
+/* An item drawn over a band of planned runs: above it, with a gap so the band shows around it. */
+.wf-cal-ev.over-band { z-index: 1; box-shadow: 0 0 0 2px var(--bg-primary); }
+.wf-cal-ev.short .cal-tg-title { flex: 0 1 auto; min-width: 2.5em; }
+.wf-cal-ev.short .cal-tg-time { flex: 0 100 auto; min-width: 0; }
+.wf-cal-chip.planned .cal-chip-dot { background: transparent; border: 1.5px dashed var(--ev); }
+.wf-cal-chip.run-error:not(.group) .cal-chip-title { color: var(--danger); }
+.wf-cal-chip.run-running .cal-chip-dot { box-shadow: 0 0 0 3px color-mix(in srgb, var(--ev) 25%, transparent); }
+.wf-mon-legend { display: flex; flex-wrap: wrap; gap: 14px; margin-top: -6px; }
+.wf-cal-key { display: inline-flex; align-items: center; gap: 6px; }
+.wf-cal-key i { width: 14px; height: 10px; border-radius: 3px; background: color-mix(in srgb, var(--ev) 22%, var(--bg-primary)); border-left: 3px solid var(--ev); }
+.wf-cal-key.planned i { background: transparent; border: 1px dashed var(--ev); border-left: 3px dashed var(--ev); }
 
 /* Exits: a node with several exits stacks them down its right edge, each labelled (TRUE / FALSE…). */
 .wf-node.has-exits { padding-right: 56px; min-height: 72px; }

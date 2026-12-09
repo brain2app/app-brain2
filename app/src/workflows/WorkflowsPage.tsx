@@ -25,12 +25,13 @@ import { Icon } from "../components/Icon";
 import { Spinner } from "../components/Spinner";
 import { useEchoes } from "../echoes/store";
 import { workflowApi } from "../lib/api";
-import type { WfNodeType, WfRun, WfStep, Workflow } from "../lib/workflowTypes";
+import type { WfNodeType, WfRun, WfRunSummary, WfStep, Workflow } from "../lib/workflowTypes";
 import { useRepos } from "../repos/store";
 import { type MenuItem, confirmDialog, promptDialog, reportError, useApp } from "../store";
 import { CATEGORIES, type Names, type PaletteItem, exitLabel, exitsOf, isWhen, kindOf, nodeTitle, paletteSections, summary } from "./catalog";
 import { type FlowNode, fromFlow, fromFlowEdge, newFlowEdge, toFlow, toFlowEdge } from "./flow";
 import { WorkflowMonitor } from "./Monitor";
+import { tookLabel } from "./monitorLayout";
 import { AggregateEditor } from "./AggregateEditor";
 import { AlwaysEditor } from "./AlwaysEditor";
 import { AskEchoEditor } from "./AskEchoEditor";
@@ -230,7 +231,7 @@ export function WorkflowsHome() {
 }
 
 // ---------------------------------------------------------------------------- editor
-export function WorkflowPage({ workflowId }: { workflowId: string }) {
+export function WorkflowPage({ workflowId, runId, runSummary }: { workflowId: string; runId?: string; runSummary?: WfRunSummary }) {
   const [wf, setWf] = useState<Workflow | null>(null);
   const [missing, setMissing] = useState(false);
   useSources();
@@ -257,7 +258,7 @@ export function WorkflowPage({ workflowId }: { workflowId: string }) {
   if (!wf) return <div className="page center"><Spinner /></div>;
   return (
     <ReactFlowProvider>
-      <Editor key={wf.id} initial={wf} />
+      <Editor key={wf.id} initial={wf} openRun={runId} openSummary={runSummary} />
     </ReactFlowProvider>
   );
 }
@@ -331,7 +332,7 @@ function WfNodeView({ id, data, selected }: NodeProps<FlowNode>) {
 
 const NODE_TYPES = { wf: WfNodeView };
 
-function Editor({ initial }: { initial: Workflow }) {
+function Editor({ initial, openRun, openSummary }: { initial: Workflow; openRun?: string; openSummary?: WfRunSummary }) {
   const navigate = useApp((s) => s.navigate);
   const names = useNames();
   const flow = useReactFlow();
@@ -342,7 +343,7 @@ function Editor({ initial }: { initial: Workflow }) {
   const [selected, setSelected] = useState<string | null>(null);
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
-  const [panel, setPanel] = useState<"node" | "runs">("node");
+  const [panel, setPanel] = useState<"node" | "runs">(openRun ? "runs" : "node");
   const [grid, setGrid] = useState(() => pref("grid"));
   const [snap, setSnap] = useState(() => pref("snap"));
   const snapRef = useRef(snap);
@@ -588,7 +589,7 @@ function Editor({ initial }: { initial: Workflow }) {
         </div>
         <aside className="wf-side">
           {panel === "runs" ? (
-            <RunsPanel workflowId={initial.id} nodes={nodes} />
+            <RunsPanel workflowId={initial.id} nodes={nodes} openRun={openRun} openSummary={openSummary} />
           ) : sel ? (
             <Inspector key={sel.id} node={sel} step={steps[sel.id]} onChange={(p) => updateConfig(sel.id, p)} onRemove={() => removeNode(sel.id)}
               onRun={isWhen(sel.data.wtype) ? () => run(sel.id) : undefined} workflowId={initial.id} enabled={enabled}
@@ -771,10 +772,54 @@ function Inspector({ node, step, onChange, onRemove, onRun, workflowId, enabled,
 }
 
 // ---------------------------------------------------------------------------- runs
-function RunsPanel({ workflowId, nodes }: { workflowId: string; nodes: FlowNode[] }) {
+const RUN_ICON: Record<WfRun["status"], string> = { running: "progress_activity", done: "check_circle", error: "error", stopped: "block" };
+
+/** A run opened from the Monitor that is older than the runs the workflow keeps: its summary from the history,
+ * and why its steps can't be shown. */
+function OldRun({ summary }: { summary?: WfRunSummary }) {
+  const took = summary?.finished_at ? (new Date(summary.finished_at).getTime() - new Date(summary.started_at).getTime()) / 1000 : null;
+  return (
+    <div className="wf-old-run">
+      <span className="field-label">Run from the Monitor</span>
+      {summary && (
+        <div className={`wf-run st-${summary.status} focused`} data-run-id={summary.id}>
+          <div className="wf-run-head static">
+            <Icon name={RUN_ICON[summary.status]} size={16} />
+            <span>
+              <strong>{summary.trigger_node_name || summary.trigger}</strong>
+              <span className="muted tiny">
+                {RUN_LABEL[summary.status]} ·{" "}
+                {new Date(summary.started_at).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}
+                {took !== null && ` · took ${tookLabel(took)}`}
+                {` · ${summary.steps} ${summary.steps === 1 ? "step" : "steps"}`}
+              </span>
+            </span>
+          </div>
+          {summary.error && <pre className="danger-text small wf-old-run-error">{summary.error}</pre>}
+        </div>
+      )}
+      <p className="muted small wf-old-run-note">
+        <Icon name="history" size={14} />
+        <span>
+          {summary ? "Its steps and outputs are no longer kept" : "This run is no longer kept"}: a workflow keeps its latest 50 runs. The Monitor keeps a
+          one-line summary of every run.
+        </span>
+      </p>
+    </div>
+  );
+}
+
+function RunsPanel({ workflowId, nodes, openRun, openSummary }: { workflowId: string; nodes: FlowNode[]; openRun?: string; openSummary?: WfRunSummary }) {
   const live = useWorkflows((s) => s.live[workflowId]);
   const [runs, setRuns] = useState<WfRun[] | null>(null);
-  const [open, setOpen] = useState<string | null>(null);
+  // Opened from the Monitor: that run starts expanded and scrolled into view.
+  const [open, setOpen] = useState<string | null>(openRun ?? null);
+  const scrolled = useRef(false);
+  useEffect(() => {
+    if (!openRun || !runs || scrolled.current) return;
+    scrolled.current = true;
+    document.querySelector(`[data-run-id="${CSS.escape(openRun)}"]`)?.scrollIntoView({ block: "nearest" });
+  }, [openRun, runs]);
   useEffect(() => {
     workflowApi.runs(workflowId).then(setRuns).catch(reportError);
   }, [workflowId, live?.status, live?.steps.length]);
@@ -783,12 +828,17 @@ function RunsPanel({ workflowId, nodes }: { workflowId: string; nodes: FlowNode[
     return n ? nodeTitle({ type: n.data.wtype, data: n.data.config }) : "Removed node";
   };
   if (!runs) return <Spinner />;
-  if (!runs.length) return <div className="wf-side-empty muted small"><Icon name="history" size={28} />No runs yet. Press Run to try the workflow.</div>;
+  // A run from the Monitor's history that the workflow no longer keeps (it keeps its latest runs only).
+  const gone = openRun && !runs.some((r) => r.id === openRun) ? openRun : null;
+  const old = gone ? <OldRun summary={openSummary?.id === gone ? openSummary : undefined} /> : null;
+  if (!runs.length && !old) return <div className="wf-side-empty muted small"><Icon name="history" size={28} />No runs yet. Press Run to try the workflow.</div>;
   return (
     <div className="wf-runs">
+      {old}
       <span className="field-label">Runs</span>
+      {!runs.length && <span className="muted small">No runs kept for this workflow.</span>}
       {runs.map((r) => (
-        <div key={r.id} className={`wf-run st-${r.status}`}>
+        <div key={r.id} className={`wf-run st-${r.status}${openRun === r.id ? " focused" : ""}`} data-run-id={r.id}>
           <button className="wf-run-head" onClick={() => setOpen(open === r.id ? null : r.id)}>
             <Icon name={r.status === "running" ? "progress_activity" : r.status === "done" ? "check_circle" : r.status === "error" ? "error" : "block"} size={16} />
             <span>

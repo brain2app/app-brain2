@@ -269,7 +269,7 @@ export function App() {
         {route.module === "echoes" && <EchoesHome />}
         {route.module === "echo" && <EchoPage echoId={route.echoId} />}
         {route.module === "workflows" && <WorkflowsHome />}
-        {route.module === "workflow" && <WorkflowPage workflowId={route.workflowId} />}
+        {route.module === "workflow" && <WorkflowPage key={`${route.workflowId}:${route.runId ?? ""}`} workflowId={route.workflowId} runId={route.runId} runSummary={route.runSummary} />}
         {route.module === "board" && <BoardPage key={route.boardId} boardId={route.boardId} />}
         {route.module === "calendar" && <CalendarPage key={route.calendarId} calendarId={route.calendarId} />}
         {route.module === "repo" && <RepoView repoId={route.repoId} page={route.page ?? "files"} arg={route.arg} />}
