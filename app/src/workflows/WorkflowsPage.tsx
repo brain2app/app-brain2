@@ -48,6 +48,7 @@ import { CaseEditor } from "./CaseEditor";
 import { ConditionEditor } from "./ConditionEditor";
 import { convertFilter } from "./conditions";
 import { RepoWatchEditor } from "./RepoWatchEditor";
+import { RunSteps } from "./RunSteps";
 import { RunTerminalEditor } from "./RunTerminalEditor";
 import { runTermStepLabel } from "./runterm";
 import { repoIssue, repoIssueTitle, sourceOf, validationKey } from "./repowatch";
@@ -847,31 +848,7 @@ function RunsPanel({ workflowId, nodes, openRun, openSummary }: { workflowId: st
             </span>
             <Icon name={open === r.id ? "expand_less" : "expand_more"} size={18} />
           </button>
-          {open === r.id && (
-            <ol className="wf-run-steps">
-              {r.warnings?.map((w, i) => (
-                <li key={`w${i}`} className="wf-run-warning">
-                  <Icon name="warning" size={14} /> <span className="small">{w}</span>
-                </li>
-              ))}
-              {r.steps.map((s, i) => (
-                <li key={i} className={`st-${s.status}`}>
-                  <strong>{label(s.node_id)}</strong> <span className="muted tiny">{s.status}</span>
-                  {s.exit && exitLabel(s.exit) && (
-                    <>
-                      {" "}
-                      <span className={`wf-exit-label wf-exit-inline wf-exit-${s.exit.replace(/[^\w-]/g, "")}`} title={`Left by the ${exitLabel(s.exit)} exit`}>
-                        {exitLabel(s.exit)}
-                      </span>
-                    </>
-                  )}
-                  {s.case ? <span className="muted tiny"> · case “{s.case}”</span> : null}
-                  {s.error && <pre className="danger-text small">{s.error}</pre>}
-                  {s.output && <pre className="wf-pre">{s.output}</pre>}
-                </li>
-              ))}
-            </ol>
-          )}
+          {open === r.id && <RunSteps run={r} label={label} />}
         </div>
       ))}
     </div>

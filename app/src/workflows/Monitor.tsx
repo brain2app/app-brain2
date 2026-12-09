@@ -30,6 +30,7 @@ import {
   viewTitle,
 } from "./monitorLayout";
 import { repoStatusText } from "./repowatch";
+import { RunLog } from "./RunLog";
 import { useWorkflows } from "./store";
 
 const clock = (iso: string | number) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -212,6 +213,8 @@ export function WorkflowMonitor() {
         </div>
       )}
       {shown && view !== "day" && <Legend />}
+
+      <RunLog range={range} view={view} />
 
       {shown && shown.listening.length > 0 && (
         <div className="wf-mon-listening">

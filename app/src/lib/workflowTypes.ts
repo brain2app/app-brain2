@@ -122,6 +122,29 @@ export interface WfRunSummary {
   duration_seconds?: number | null;
 }
 
+/** GET /api/workflows/history: one page of the Monitor's execution log (newest first). */
+export interface WfHistoryPage {
+  start: string;
+  end: string;
+  /** Runs matching every filter. */
+  total: number;
+  offset: number;
+  limit: number;
+  runs: WfRunSummary[];
+  /** Runs per origin for the workflow and status filters (the origin filter left out). */
+  counts: { all: number; manual: number; automatic: number };
+}
+
+export interface WfHistoryQuery {
+  start: string;
+  end: string;
+  workflow_id?: string;
+  origin?: WfRunOrigin;
+  status?: WfRun["status"];
+  offset?: number;
+  limit?: number;
+}
+
 export interface WfPlanned {
   workflow_id: string;
   workflow: string;

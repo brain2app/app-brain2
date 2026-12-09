@@ -977,6 +977,13 @@ def create_app(
         Declared before ``/api/workflows/{wid}`` so "monitor" isn't read as a workflow id."""
         return workflows.monitor(day=day, start=start, end=end)
 
+    @app.get("/api/workflows/history", dependencies=[api])
+    def workflows_history(start: str, end: str | None = None, workflow_id: str | None = None, origin: str | None = None,
+                          status: str | None = None, offset: int = 0, limit: int = 50):
+        """The execution log: runs of the local days start .. end, newest first, filtered and paginated.
+        Declared before ``/api/workflows/{wid}`` so "history" isn't read as a workflow id."""
+        return workflows.history(start, end, workflow_id=workflow_id, origin=origin, status=status, offset=offset, limit=limit)
+
     @app.get("/api/workflows/planned", dependencies=[api])
     def workflows_planned(start: str, end: str):
         return workflows.planned_range(start, end)

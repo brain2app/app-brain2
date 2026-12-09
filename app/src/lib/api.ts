@@ -17,7 +17,7 @@ import type {
 } from "./repoTypes";
 import type { BoardInfo, BoardTemplate, GhBoard, GhProjectRef, VaultKanban } from "./boardTypes";
 import type { EchoCliInfo, EchoInfo, EchoModelOptions, EchoRunResult } from "./echoTypes";
-import type { AggregatePreview, AlwaysStatus, Clock, ConditionPreview, FileWatchStatus, RepoValidation, RepoWatchStatus, CronPreview, MonitorSchedule, TimezoneInfo, WfEdge, WfNode, WfRun, Workflow, WfMonitorDay, WfMonitorRange, WfPlanned } from "./workflowTypes";
+import type { AggregatePreview, AlwaysStatus, Clock, ConditionPreview, FileWatchStatus, RepoValidation, RepoWatchStatus, CronPreview, MonitorSchedule, TimezoneInfo, WfEdge, WfNode, WfRun, Workflow, WfMonitorDay, WfMonitorRange, WfPlanned, WfHistoryPage, WfHistoryQuery } from "./workflowTypes";
 import type { GlobalVar } from "./workflowTypes";
 import type { Account, CalEvent, Calendar, CalendarSource, Connectors, DetectedProvider, EventInput, OAuthFlow, OAuthStatus, RemoteCalendar } from "./calTypes";
 
@@ -248,6 +248,8 @@ export const workflowApi = {
   /** A range of local days (YYYY-MM-DD, both included, at most 42) for the week and month views. */
   monitorRange: (start: string, end: string) =>
     request<WfMonitorRange>("GET", `/api/workflows/monitor?start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`),
+  /** The execution log: runs of the local days start .. end (both included), newest first, filtered and paginated. */
+  history: (q: WfHistoryQuery) => request<WfHistoryPage>("GET", "/api/workflows/history", undefined, { ...q }),
   /** Every scheduled run of the enabled workflows in [start, end) (ISO; at most 62 days). */
   planned: (start: string, end: string) =>
     request<WfPlanned[]>("GET", `/api/workflows/planned?start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`),

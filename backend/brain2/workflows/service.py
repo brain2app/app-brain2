@@ -218,6 +218,10 @@ SCHEDULE_GRACE = timedelta(minutes=5)  # a scheduled minute later than this is s
 PLANNED_LIMIT = 5000  # most planned runs listed per schedule node and range
 MONITOR_MAX_DAYS = 42  # the monitor's longest range (a month view of six weeks)
 DENSE_PER_DAY = 24  # in the week / month monitor, a node with more runs than this in a day is one "repeat" entry
+HISTORY_MAX_DAYS = 366  # the execution log's longest range
+HISTORY_PAGE = 50  # the execution log's default page size
+HISTORY_MAX_PAGE = 200
+RUN_STATUSES = ("running", "done", "error", "stopped")
 
 
 class WorkflowError(Exception):
@@ -963,6 +967,84 @@ class WorkflowService:
         d0 = datetime.combine(first_day, datetime.min.time(), tzinfo=z)
         d1 = datetime.combine(last_day + timedelta(days=1), datetime.min.time(), tzinfo=z)
         wfs = self.list()
+        runs = self._range_runs(first_day, last_day, wfs, z)
+        planned: list[dict[str, Any]] = []
+        listening: list[dict[str, Any]] = []
+        ongoing: list[dict[str, Any]] = []
+        if d1 > now:
+            listening, ongoing = self._monitor_waiting(wfs)
+            items = self.planned(max(d0, now), d1, workflows=wfs, limit=PLANNED_LIMIT if legacy else None)
+            for p in items:
+                p["day"] = datetime.fromisoformat(p["at"]).astimezone(z).date().isoformat()
+            planned = self._compress(items) if legacy else self._collapse_dense(items)
+        planned.sort(key=lambda p: p["at"])
+        out = {"start": first_day.isoformat(), "end": last_day.isoformat(), "today": now.astimezone(z).strftime("%Y-%m-%d"),
+               "runs": sorted(runs.values(), key=lambda r: r["started_at"], reverse=True),
+               "planned": planned, "listening": listening, "always": ongoing}
+        if legacy:
+            out["today"] = now.strftime("%Y-%m-%d")
+            out["day"] = day
+            out["ongoing"] = ongoing
+        return out
+
+    def history(self, start: str, end: str | None = None, workflow_id: str | None = None, origin: str | None = None,
+                status: str | None = None, offset: int = 0, limit: int = HISTORY_PAGE) -> dict[str, Any]:
+        """The execution log: every run that started on the local days ``start`` .. ``end`` (``YYYY-MM-DD``, both
+        included, at most ``HISTORY_MAX_DAYS``), newest first, optionally of one workflow, one origin ("manual" /
+        "automatic") and one status, ``limit`` runs from ``offset``.
+
+        Returns ``{start, end, total, offset, limit, runs, counts}``. ``total`` is the number of runs that match
+        every filter; ``counts`` gives ``all``, ``manual`` and ``automatic`` for the workflow and status filters
+        (so the origin switch can show how many runs each choice has). Lines written before origins existed
+        are given an inferred origin."""
+        try:
+            first_day = datetime.strptime(start, "%Y-%m-%d").date()
+            last_day = datetime.strptime(end or start, "%Y-%m-%d").date()
+        except (TypeError, ValueError) as e:
+            raise WorkflowError("Days must be YYYY-MM-DD") from e
+        if last_day < first_day:
+            raise WorkflowError("The end day must be the start day or later")
+        if (last_day - first_day).days + 1 > HISTORY_MAX_DAYS:
+            raise WorkflowError(f"Ask for at most {HISTORY_MAX_DAYS} days at a time")
+        origin = origin or None
+        status = status or None
+        workflow_id = workflow_id or None
+        if origin not in (None, MANUAL, AUTOMATIC):
+            raise WorkflowError('The origin must be "manual" or "automatic"')
+        if status not in (None, *RUN_STATUSES):
+            raise WorkflowError(f"The status must be one of: {', '.join(RUN_STATUSES)}")
+        try:
+            offset, limit = int(offset), int(limit)
+        except (TypeError, ValueError) as e:
+            raise WorkflowError("offset and limit must be numbers") from e
+        if offset < 0:
+            raise WorkflowError("offset can't be negative")
+        if not 1 <= limit <= HISTORY_MAX_PAGE:
+            raise WorkflowError(f"limit must be between 1 and {HISTORY_MAX_PAGE}")
+        z = self._os_zone(self.clock())
+        runs = list(self._range_runs(first_day, last_day, self.list(), z).values())
+        runs = [r for r in runs if (workflow_id is None or r.get("workflow_id") == workflow_id)
+                and (status is None or r.get("status") == status)]
+        counts = {"all": len(runs), MANUAL: sum(r["origin"] == MANUAL for r in runs),
+                  AUTOMATIC: sum(r["origin"] == AUTOMATIC for r in runs)}
+        if origin:
+            runs = [r for r in runs if r["origin"] == origin]
+
+        def started(r: dict[str, Any]) -> float:
+            try:
+                return datetime.fromisoformat(r["started_at"]).timestamp()
+            except (KeyError, TypeError, ValueError):
+                return 0.0
+        runs.sort(key=lambda r: (started(r), str(r.get("id"))), reverse=True)
+        return {"start": first_day.isoformat(), "end": last_day.isoformat(), "total": len(runs), "offset": offset,
+                "limit": limit, "runs": runs[offset:offset + limit], "counts": counts}
+
+    def _range_runs(self, first_day: Any, last_day: Any, wfs: list[dict[str, Any]], z: Any) -> dict[str, dict[str, Any]]:
+        """The runs that started on the local days ``first_day`` .. ``last_day`` (both included), by id: the
+        history lines, plus runs still going (or from before the history existed) from the per-workflow run
+        lists. Each carries its origin (inferred for older lines), trigger node name and duration."""
+        d0 = datetime.combine(first_day, datetime.min.time(), tzinfo=z)
+        d1 = datetime.combine(last_day + timedelta(days=1), datetime.min.time(), tzinfo=z)
         by_id = {w["id"]: w for w in wfs}
         runs: dict[str, dict[str, Any]] = {}
         for i in range((last_day - first_day).days + 1):
@@ -973,6 +1055,8 @@ class WorkflowService:
             for ln in lines:
                 try:
                     r = json.loads(ln)
+                    if not isinstance(r, dict) or not isinstance(r.get("id"), str) or not isinstance(r.get("started_at"), str):
+                        continue  # not a run line (a damaged or hand-edited file)
                     r["origin"] = origin_of(r)  # lines written before origins existed
                     r.setdefault("trigger_node", None)
                     runs[r["id"]] = r
@@ -993,24 +1077,7 @@ class WorkflowService:
             node = next((n for n in (w or {}).get("nodes") or [] if n.get("id") == r.get("trigger_node")), None)
             r["trigger_node_name"] = (node_name(node) or None) if node else None
             r["duration_seconds"] = self._duration(r)
-        planned: list[dict[str, Any]] = []
-        listening: list[dict[str, Any]] = []
-        ongoing: list[dict[str, Any]] = []
-        if d1 > now:
-            listening, ongoing = self._monitor_waiting(wfs)
-            items = self.planned(max(d0, now), d1, workflows=wfs, limit=PLANNED_LIMIT if legacy else None)
-            for p in items:
-                p["day"] = datetime.fromisoformat(p["at"]).astimezone(z).date().isoformat()
-            planned = self._compress(items) if legacy else self._collapse_dense(items)
-        planned.sort(key=lambda p: p["at"])
-        out = {"start": first_day.isoformat(), "end": last_day.isoformat(), "today": now.astimezone(z).strftime("%Y-%m-%d"),
-               "runs": sorted(runs.values(), key=lambda r: r["started_at"], reverse=True),
-               "planned": planned, "listening": listening, "always": ongoing}
-        if legacy:
-            out["today"] = now.strftime("%Y-%m-%d")
-            out["day"] = day
-            out["ongoing"] = ongoing
-        return out
+        return runs
 
     @staticmethod
     def _duration(run: dict[str, Any]) -> float | None:
