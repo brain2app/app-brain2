@@ -18,6 +18,8 @@ interface Bridge {
   systemBeep?(repeat?: number): Promise<void>;
   /** A native notification (silent). */
   showNotification?(title: string, body: string): Promise<boolean>;
+  /** Brings this window to the front: shows it (tray), restores it (minimized) and focuses it. */
+  focusWindow?(): Promise<void>;
   onMenu(cb: (action: string, payload?: string) => void): () => void;
 }
 

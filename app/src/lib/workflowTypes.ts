@@ -6,7 +6,7 @@ export type TriggerType = "trigger.manual" | "trigger.schedule" | "trigger.alway
 /** OPERATOR node types. filter is legacy. */
 export type OperatorType = "filter";
 /** DO node types (stored type strings never change: agent = Ask an echo, vault.write = Write a doc, repo.command = Run in terminal). */
-export type DoType = "agent" | "vault.write" | "repo.command" | "do.beep";
+export type DoType = "agent" | "vault.write" | "repo.command" | "do.beep" | "do.open_file";
 export type WfNodeType = TriggerType | OperatorType | DoType;
 
 export interface WfNode {

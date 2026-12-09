@@ -34,6 +34,7 @@ import { type FlowNode, fromFlow, fromFlowEdge, newFlowEdge, toFlow, toFlowEdge 
 import { WorkflowMonitor } from "./Monitor";
 import { AlwaysEditor } from "./AlwaysEditor";
 import { BeepEditor } from "./BeepEditor";
+import { OpenFileEditor } from "./OpenFileEditor";
 import { CalendarEventEditor } from "./CalendarEventEditor";
 import { FileWatchEditor } from "./FileWatchEditor";
 import { RepoWatchEditor } from "./RepoWatchEditor";
@@ -706,6 +707,7 @@ function Inspector({ node, step, onChange, onRemove, onRun, workflowId, enabled 
       {node.data.wtype === "trigger.repo" && <RepoWatchEditor nodeId={node.id} workflowId={workflowId} enabled={enabled} data={d} onChange={onChange} />}
       {node.data.wtype === "trigger.calendar" && <CalendarEventEditor key={node.id} nodeId={node.id} data={d} onChange={onChange} />}
       {node.data.wtype === "do.beep" && <BeepEditor key={node.id} nodeId={node.id} data={d} onChange={onChange} />}
+      {node.data.wtype === "do.open_file" && <OpenFileEditor key={node.id} nodeId={node.id} data={d} onChange={onChange} />}
       {node.data.wtype === "agent" && (
         <>
           <Field label="Echo">

@@ -6,6 +6,7 @@
 // When no window is open (e.g. macOS with every window closed, or background mode), main listens to the
 // backend's event stream itself and plays the OS beep + shows the message.
 const { BrowserWindow, Notification, ipcMain, shell } = require("electron");
+const { openInMain, registerOpenIpc } = require("./openfile.cjs");
 
 const MAX_REPEAT = 5;
 const BEEP_GAP_MS = 450;
@@ -48,9 +49,11 @@ function showNotification(title, body) {
   return true;
 }
 
-/** Plays a notify event from main (no window can): system beep + the message, if any. */
-function playInMain(ev) {
+/** Plays a notify event from main (no window can): system beep + the message, if any; or opens the file of an
+ * "Open a file" event (`opts.createWindow` shows BRAIN2 targets in a new window). */
+function playInMain(ev, opts = {}) {
   if (!ev || ev.type !== "workflow.notify" || !claim(ev.id)) return false;
+  if (ev.kind === "open") return openInMain(ev, opts) !== null;
   systemBeep(ev.repeat);
   if (ev.message) showNotification(ev.workflow_name || "BRAIN2", ev.message);
   return true;
@@ -59,7 +62,7 @@ function playInMain(ev) {
 const openWindows = () => BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed());
 
 /** Listens to the backend's events while the app runs; acts only when no window is open. */
-function startNotifyBridge(getConfig) {
+function startNotifyBridge(getConfig, opts = {}) {
   let ws = null;
   let retry = 1000;
   let stopped = false;
@@ -82,7 +85,7 @@ function startNotifyBridge(getConfig) {
       } catch {
         return;
       }
-      if (ev && ev.type === "workflow.notify" && openWindows().length === 0) playInMain(ev);
+      if (ev && ev.type === "workflow.notify" && openWindows().length === 0) playInMain(ev, opts);
     };
     ws.onclose = () => {
       if (!stopped) setTimeout(connect, (retry = Math.min(retry * 2, 15000)));
@@ -105,6 +108,7 @@ function registerNotifyIpc() {
   ipcMain.handle("brain2:notify-claim", (_e, id) => claim(id));
   ipcMain.handle("brain2:system-beep", (_e, repeat) => systemBeep(repeat));
   ipcMain.handle("brain2:show-notification", (_e, title, body) => showNotification(title, body));
+  registerOpenIpc();
 }
 
 module.exports = { claim, playInMain, registerNotifyIpc, showNotification, startNotifyBridge, systemBeep };

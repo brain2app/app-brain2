@@ -7,6 +7,7 @@ import { beepSummary } from "./beep";
 import { CALENDAR_DEFAULTS, calendarSummary } from "./calevent";
 import { scheduleSummary } from "./cron";
 import { fileSummary } from "./filewatch";
+import { openSummary } from "./openfile";
 import { repoSummary } from "./repowatch";
 
 export interface NodeKind {
@@ -65,6 +66,7 @@ export const CATALOG: NodeKind[] = [
   { type: "agent", label: "Ask an echo", icon: "graphic_eq", group: "do", order: slot("do", "Ask an echo"), hint: "An echo does a task with your prompt", defaults: { prompt: "{{input}}" } },
   { type: "repo.command", label: "Run in terminal", icon: "terminal", group: "do", order: slot("do", "Run in terminal"), hint: "A command in a repo's terminal", defaults: { command: "git status" } },
   { type: "do.beep", label: "Beep a sound", icon: "volume_up", group: "do", order: slot("do", "Beep a sound"), hint: "Play a sound, with an optional message", defaults: { sound: "chime", repeat: 1, message: "" } },
+  { type: "do.open_file", label: "Open a file", icon: "file_open", group: "do", order: slot("do", "Open a file"), hint: "Open a note, a file or a link", defaults: { target: "vault_file", open_in: "brain2", vault_id: "", path: "" } },
 ];
 
 export const COMING_SOON: ComingSoon[] = [
@@ -162,6 +164,8 @@ export function summary(n: WfNode, names: Names): string {
       return names.repo(d.repo_id as string) ? `${names.repo(d.repo_id as string)}: ${d.command || ""}` : "Pick a repo";
     case "do.beep":
       return beepSummary(n.data as Record<string, unknown>);
+    case "do.open_file":
+      return openSummary(n.data as Record<string, unknown>, names.vault);
     case "filter":
       return d.contains ? `${d.negate ? "Unless" : "If"} input contains “${d.contains}”` : "If the input isn't empty";
     default:

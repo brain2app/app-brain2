@@ -39,7 +39,7 @@ describe("node registry", () => {
 
   it("shows the implemented nodes in the palette", () => {
     expect(labels("when")).toEqual(["Run manually", "On Schedule", "Always on", "File changed", "Repo changed", "Calendar event", "Message"]);
-    expect(labels("do")).toEqual(["Write a doc", "Ask an echo", "Run in terminal", "Beep a sound"]);
+    expect(labels("do")).toEqual(["Write a doc", "Ask an echo", "Run in terminal", "Beep a sound", "Open a file"]);
   });
 
   it("keeps Message as a disabled coming-soon placeholder", () => {
@@ -101,6 +101,11 @@ describe("node registry", () => {
     expect(summary({ id: "b", type: "do.beep", x: 0, y: 0, data: {} }, names)).toBe("Chime");
     expect(summary({ id: "b", type: "do.beep", x: 0, y: 0, data: { sound: "alert", repeat: 3, message: "Build done" } }, names)).toBe("Alert ×3 · “Build done”");
     expect(summary({ id: "b", type: "do.beep", x: 0, y: 0, data: { sound: "custom" } }, names)).toBe("Pick a sound file");
+    // Open a file: the file (and its vault) and where it opens, or the link's host and path.
+    expect(summary({ id: "o", type: "do.open_file", x: 0, y: 0, data: {} }, names)).toBe("Pick a file");
+    expect(summary({ id: "o", type: "do.open_file", x: 0, y: 0, data: { vault_id: "v1", path: "Daily/Today.md" } }, names))
+      .toBe("Today.md in BRAIN2");
+    expect(summary({ id: "o", type: "do.open_file", x: 0, y: 0, data: { target: "url", url: "https://example.com/docs/" } }, names)).toBe("example.com/docs");
   });
 
   it("gives every palette entry a label, an icon and a small description, and unique types", () => {

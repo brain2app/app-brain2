@@ -241,3 +241,10 @@
 .wf-beep .segmented button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .wf-beep-play { flex-shrink: 0; }
 .wf-beep-perm { align-self: flex-start; }
+
+/* Open a file (do.open_file) inspector */
+.wf-openfile .segmented { margin: 0; border: 1px solid var(--border); background: var(--bg-primary); }
+.wf-openfile .segmented button { flex: 1 1 0; min-width: 0; white-space: nowrap; }
+.wf-openfile .segmented button.active { background: color-mix(in srgb, var(--accent) 16%, var(--bg-primary)); color: var(--text-normal); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent); }
+.wf-openfile .segmented button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.wf-openfile-input { flex: 1; min-width: 0; font-family: var(--font-mono); font-size: 12px; }

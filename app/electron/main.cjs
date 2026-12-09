@@ -345,8 +345,8 @@ if (!gotLock) {
       return;
     }
     buildMenu();
-    // Beeps of workflows that run while no window is open are played by main.
-    startNotifyBridge(() => backendConfig);
+    // Workflow notifications while no window is open: main beeps, or opens the file (a window for BRAIN2 targets).
+    startNotifyBridge(() => backendConfig, { createWindow });
     // Only grant what the UI needs: installed-font listing (settings), clipboard, fullscreen.
     const ALLOWED = new Set(["local-fonts", "clipboard-sanitized-write", "clipboard-read", "fullscreen"]);
     session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(ALLOWED.has(permission)));

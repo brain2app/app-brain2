@@ -77,7 +77,7 @@ Every node type belongs to one category (``NODE_TYPES``), shown in the editor in
 
 WHEN        trigger.manual · trigger.schedule · trigger.always · trigger.file · trigger.repo · trigger.calendar · (legacy) trigger.vault
 OPERATORS   (legacy) filter
-DO          agent · vault.write · repo.command
+DO          agent · vault.write · repo.command · do.beep · do.open_file
 
 Stored type strings never change, so older workflow files keep loading. ``RESERVED_TYPES`` lists the ids
 that later node kinds will use; they are rejected until their node is implemented.
@@ -103,6 +103,7 @@ from . import beep as beeplib
 from . import calevent as calevlib
 from . import cron as cronlib
 from . import filewatch as filelib
+from . import openfile as openlib
 from . import repowatch as repolib
 from .clocks import OS_ALIASES, os_timezone_name
 from .monitor import MonitorRegistry
@@ -124,6 +125,7 @@ NODE_TYPES: dict[str, str] = {
     "vault.write": DO,  # Write a doc
     "repo.command": DO,  # Run in terminal (legacy storage, superseded by terminal.run)
     "do.beep": DO,  # Beep a sound: publishes workflow.notify, the app plays it (beep.py)
+    "do.open_file": DO,  # Open a file: checks the file, publishes workflow.notify, the app opens it (openfile.py)
 }
 
 # Ids reserved for node kinds that are not implemented yet: still rejected by validation.
@@ -135,7 +137,6 @@ RESERVED_TYPES: dict[str, str] = {
     "op.set_var": OPERATOR,
     "doc.update": DO,
     "terminal.run": DO,
-    "do.open_file": DO,
 }
 
 
@@ -437,6 +438,13 @@ class WorkflowService:
                     beeplib.normalize(n["data"])
                 except beeplib.BeepError as e:
                     raise WorkflowError(f"{node_name(n) or 'Beep a sound'}: {e}") from None
+            elif n["type"] == "do.open_file":
+                if not isinstance(n.get("data"), dict):
+                    n["data"] = {}
+                try:
+                    openlib.normalize(n["data"])
+                except openlib.OpenFileError as e:
+                    raise WorkflowError(f"{node_name(n) or 'Open a file'}: {e}") from None
         types = {n["id"]: n["type"] for n in nodes}
         edges = []
         seen: set[tuple[str, str, str]] = set()
@@ -991,6 +999,16 @@ class WorkflowService:
                 raise WorkflowError(str(e)) from None
             self.publish(ev)
             return beeplib.output(ev)
+        if kind == "do.open_file":
+            # Check the file (or link) now, publish, finish at once: the app (or the desktop main process) opens it.
+            values = {k: render(d[k], vars, ctx) for k in ("path", "file_path", "url") if isinstance(d.get(k), str)}
+            try:
+                ev = openlib.event(openlib.resolve(d, values, self.vaults), workflow=wf, node_id=node["id"],
+                                   run_id=ctx.run_id)
+            except openlib.OpenFileError as e:
+                raise WorkflowError(str(e)) from None
+            self.publish(ev)
+            return openlib.output(ev)
         raise WorkflowError(f"{kind} can't run as a step")
 
     # ------------------------------------------------------------ automatic triggers
