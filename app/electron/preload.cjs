@@ -19,6 +19,7 @@ contextBridge.exposeInMainWorld("brain2", {
   systemBeep: (repeat) => ipcRenderer.invoke("brain2:system-beep", repeat),
   showNotification: (title, body) => ipcRenderer.invoke("brain2:show-notification", title, body),
   focusWindow: () => ipcRenderer.invoke("brain2:focus-window"),
+  saveTextFile: (text, defaultName, filters) => ipcRenderer.invoke("brain2:save-text", text, defaultName, filters),
   onMenu: (callback) => {
     const listener = (_event, action, payload) => callback(action, payload);
     ipcRenderer.on("brain2:menu", listener);

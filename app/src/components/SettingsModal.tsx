@@ -10,6 +10,7 @@ import { useApp } from "../store";
 import { Icon } from "./Icon";
 import { Modal } from "./Modal";
 import { VaultSettingsSection } from "../vaultSync";
+import { ConfigBackupSection } from "./ConfigBackupSection";
 import { ConnectorsSection } from "../connectors/ConnectorsSection";
 import { ClocksSection } from "./ClocksSection";
 import { ABOUT_SECTION, REPO_URL, SITE_URL, settingsLabel, settingsNav } from "./settingsSections";
@@ -692,9 +693,7 @@ export function SettingsModal() {
           {section === "vaults" && <VaultSettingsSection />}
           {section === "about" && <AboutSection />}
           {section === "connectors" && <ConnectorsSection />}
-          {section === "sync" && (
-            <Coming title="Sync & Backup" items={["Back up your options and preferences to a private GitHub repository", "Export / import all data as an archive"]} />
-          )}
+          {section === "sync" && <ConfigBackupSection />}
           {section === "queues" && (
             <div className="coming settings-empty" data-testid="queues-empty">
               <Icon name="queue" size={32} />

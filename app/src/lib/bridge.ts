@@ -20,6 +20,7 @@ interface Bridge {
   showNotification?(title: string, body: string): Promise<boolean>;
   /** Brings this window to the front: shows it (tray), restores it (minimized) and focuses it. */
   focusWindow?(): Promise<void>;
+  saveTextFile?(text: string, defaultName: string, filters?: { name: string; extensions: string[] }[]): Promise<string | null>;
   onMenu(cb: (action: string, payload?: string) => void): () => void;
 }
 

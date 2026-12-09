@@ -210,6 +210,24 @@ class ClockService:
             self._save(stored)
         return self.get(cid)
 
+    def ensure(self, clock_id: Any, name: Any, tz: Any) -> bool:
+        """Add a user clock with this exact id (one that came from another computer) unless a clock with that
+        id is already here; an existing clock is never changed. True when it was added. ClockError when the
+        id, name or timezone can't be used."""
+        cid = str(clock_id or "")
+        if cid in OS_ALIASES or not ID_RE.fullmatch(cid):
+            raise ClockError(f"Unusable clock id: {clock_id!r}")
+        tz = str(tz or "").strip()
+        zone(tz)
+        clean = self._clean_name(name or tz)
+        with self._lock:
+            stored = self._stored()
+            if any(isinstance(c, dict) and c.get("id") == cid for c in stored):
+                return False
+            stored.append({"id": cid, "name": clean, "tz": tz})
+            self._save(stored)
+        return True
+
     def update(self, clock_id: str, name: Any = None, tz: Any = None) -> dict[str, Any]:
         if (clock_id or "") in OS_ALIASES:
             raise ClockError("The OS clock follows the computer's timezone and can't be changed")

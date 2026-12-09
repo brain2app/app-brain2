@@ -5,15 +5,26 @@ import { Icon, UserIcon } from "./components/Icon";
 import { Modal } from "./components/Modal";
 import { VaultReposPicker } from "./views/VaultRepos";
 import { api } from "./lib/api";
+import { backupApi, conflictChoicesFor } from "./lib/backupSync";
+import { bridge } from "./lib/bridge";
 import type { Conflict, GitSigning, VaultGitStatus } from "./lib/repoTypes";
 import type { Vault } from "./lib/types";
 import { flushSaves } from "./lib/editorRegistry";
-import { reportError, useApp, useWorkspace } from "./store";
+import { attachMessage, branchTakenBy, otherVaultBranches, repoAction, syncSummary } from "./lib/vaultBranches";
+import { confirmDialog, reportError, useApp, useWorkspace } from "./store";
 import { useTerminals } from "./terminal/store";
+
+export interface BackupConflictTarget {
+  module: string;
+  label: string;
+  workdir?: string | null;
+  onDone?: () => void;
+}
 
 interface SyncState {
   busy: Record<string, boolean>;
-  conflicts: { vaultId: string; items: Conflict[] } | null;
+  /** ``backup`` set: conflicts of a Sync & Backup module (its private clone), not of a vault. */
+  conflicts: { vaultId: string; items: Conflict[]; backup?: BackupConflictTarget } | null;
   set(p: Partial<SyncState>): void;
 }
 
@@ -127,23 +138,28 @@ export function SyncConflictDialog() {
   useEffect(() => {
     if (conflicts) {
       // Markdown merges cleanly line by line: default to keeping both sides.
-      setChoices(Object.fromEntries(conflicts.items.map((c) => [c.path, c.mine_deleted || c.theirs_deleted ? "theirs" : "both"])));
+      setChoices(Object.fromEntries(conflicts.items.map((c) => [c.path, c.mine_deleted || c.theirs_deleted || (conflicts.backup && !conflictChoicesFor(c.path).includes("both")) ? "theirs" : "both"])));
     }
   }, [conflicts]);
   if (!conflicts) return null;
+  const backup = conflicts.backup;
   const vault = useApp.getState().vaults.find((v) => v.id === conflicts.vaultId);
-  const close = () => useVaultSync.getState().set({ conflicts: null });
+  const name = backup ? backup.label : vault?.name;
+  const close = () => {
+    useVaultSync.getState().set({ conflicts: null });
+    backup?.onDone?.();
+  };
 
   const apply = async () => {
     setBusyLocal(true);
     try {
-      const r = await api.resolveVault(conflicts.vaultId, choices);
+      const r = backup ? await backupApi.resolve(backup.module, choices) : await api.resolveVault(conflicts.vaultId, choices);
       if (r.state === "conflicts") {
-        useVaultSync.getState().set({ conflicts: { vaultId: conflicts.vaultId, items: r.conflicts ?? [] } });
+        useVaultSync.getState().set({ conflicts: { ...conflicts, items: r.conflicts ?? [] } });
       } else {
         close();
-        useApp.getState().toast(`${vault?.name ?? "Vault"}: conflicts resolved and synced`);
-        useWorkspace.getState().refresh().catch(() => undefined);
+        useApp.getState().toast(`${name ?? "Vault"}: conflicts resolved and synced`);
+        if (!backup) useWorkspace.getState().refresh().catch(() => undefined);
       }
     } catch (e) {
       reportError(e);
@@ -154,10 +170,11 @@ export function SyncConflictDialog() {
   const abort = async () => {
     setBusyLocal(true);
     try {
-      await api.abortVaultSync(conflicts.vaultId);
+      if (backup) await backupApi.abort(backup.module);
+      else await api.abortVaultSync(conflicts.vaultId);
       close();
       useApp.getState().toast("Sync canceled — your edits are untouched");
-      useWorkspace.getState().refresh().catch(() => undefined);
+      if (!backup) useWorkspace.getState().refresh().catch(() => undefined);
     } catch (e) {
       reportError(e);
     } finally {
@@ -165,13 +182,17 @@ export function SyncConflictDialog() {
     }
   };
   const open = (path: string) => {
+    if (backup) {
+      if (backup.workdir) bridge.openPath(`${backup.workdir}/${path}`).catch(() => undefined);
+      return;
+    }
     if (useWorkspace.getState().vaultId === conflicts.vaultId) useWorkspace.getState().openFile(path, { newTab: true });
     else useApp.getState().navigate({ module: "vault", vaultId: conflicts.vaultId });
   };
 
   return (
     <Modal
-      title={<><Icon name="warning" size={20} /> Sync conflicts — {vault?.name}</>}
+      title={<><Icon name="warning" size={20} /> Sync conflicts — {name}</>}
       onClose={close}
       className="modal-medium conflict-dialog"
       footer={
@@ -182,20 +203,22 @@ export function SyncConflictDialog() {
       }
     >
       <p className="muted small">
-        Someone else changed the same parts of {conflicts.items.length === 1 ? "this file" : "these files"} since your last sync.
-        Choose what to keep for each one. “Cancel sync” leaves your files exactly as they were.
+        {backup
+          ? <>Another computer changed the same {backup.module === "configs" ? "settings" : "items"} since your last sync. Choose what to keep for each file{backup.module === "configs" ? <>: “Keep mine” and “Keep theirs” only decide the settings both computers changed, every other setting is still merged</> : null}. “Cancel sync” leaves this computer exactly as it was.</>
+          : <>Someone else changed the same parts of {conflicts.items.length === 1 ? "this file" : "these files"} since your last sync.
+        Choose what to keep for each one. “Cancel sync” leaves your files exactly as they were.</>}
       </p>
       <div className="conflict-list">
         {conflicts.items.map((c) => (
           <div key={c.path} className="conflict-row">
-            <button className="conflict-path link-button" title="Open the file" onClick={() => open(c.path)}>
+            <button className="conflict-path link-button" title={backup ? "Open the file in its default app" : "Open the file"} onClick={() => open(c.path)}>
               <Icon name="description" size={18} /> {c.path}
               {c.mine_deleted && <span className="kind-badge">you deleted it</span>}
               {c.theirs_deleted && <span className="kind-badge">deleted remotely</span>}
             </button>
             <div className="segmented small">
-              {CHOICES.map((ch) => (
-                <button key={ch.id} title={ch.hint} className={choices[c.path] === ch.id ? "active" : ""} onClick={() => setChoices({ ...choices, [c.path]: ch.id })}>
+              {CHOICES.filter((ch) => !backup || conflictChoicesFor(c.path).includes(ch.id)).map((ch) => (
+                <button key={ch.id} title={ch.hint} aria-pressed={choices[c.path] === ch.id} className={choices[c.path] === ch.id ? "active" : ""} onClick={() => setChoices({ ...choices, [c.path]: ch.id })}>
                   <Icon name={ch.icon} size={15} /> {ch.label}
                 </button>
               ))}
@@ -213,35 +236,65 @@ function VaultGitRow({ vault }: { vault: Vault }) {
   const [value, setValue] = useState(url);
   const [status, setStatus] = useState<VaultGitStatus | null>(null);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [others, setOthers] = useState<string[]>([]);
   const [checking, setChecking] = useState(false);
   const busy = useVaultSync((s) => !!s.busy[vault.id]);
   const visible = useApp((s) => (s.settings.visibleSyncVaults ?? []).includes(vault.id));
+  const action = repoAction(url, value);
+  const branch = status?.sync_branch ?? vault.connections?.git_branch?.[0];
 
   useEffect(() => setValue(url), [url]);
+  // Once a sync starts, the connect message and the branch picker are stale.
+  useEffect(() => {
+    if (busy) {
+      setOthers([]);
+      setMsg(null);
+    }
+  }, [busy]);
   useEffect(() => {
     api.vaultGit(vault.id).then(setStatus).catch(() => setStatus(null));
-  }, [vault.id, url, busy]);
+  }, [vault.id, url, busy, vault.connections?.git_branch?.[0]]);
 
-  const connect = async () => {
+  const attach = async (next: string | null, pick?: string) => {
     setMsg(null);
     setChecking(true);
     try {
-      if (isVisibleSync(vault.id)) await showSyncTerminal(vault);
-      const r = await api.attachVaultGit(vault.id, value.trim() || null);
+      if (next && isVisibleSync(vault.id)) await showSyncTerminal(vault);
+      const r = await api.attachVaultGit(vault.id, next, pick);
       await useApp.getState().loadVaults();
-      setMsg({
-        ok: true,
-        text: value.trim()
-          ? r.empty
-            ? "Connected. The repository is empty — the first sync creates its main branch."
-            : "Connected. The repository has a main branch."
-          : "Disconnected.",
-      });
+      setOthers(next && !r.branch_exists ? otherVaultBranches(r.branches, r.branch, r.used_branches) : []);
+      setMsg({ ok: true, text: attachMessage(r) });
     } catch (e) {
       setMsg({ ok: false, text: e instanceof Error ? e.message : String(e) });
     } finally {
       setChecking(false);
     }
+  };
+
+  const apply = async () => {
+    if (action === "none") return;
+    if (action === "detach") return detach();
+    if (action === "change") {
+      const owner = branchTakenBy(useApp.getState().vaults, vault.id, value.trim(), branch);
+      const ok = await confirmDialog(
+        `Change ${vault.name}'s repository?`,
+        owner
+          ? `The vault "${owner.name}" on this computer already syncs ${branch} to ${value.trim()}, so ${vault.name} moves to a new branch of its own there. Nothing is deleted from the old repository.`
+          : `The next sync pushes ${branch ?? "the vault's branch"} to ${value.trim()}. Nothing is deleted from the old repository.`,
+        { okLabel: "Change repository" },
+      );
+      if (!ok) return;
+    }
+    await attach(value.trim());
+  };
+
+  const detach = async () => {
+    const ok = await confirmDialog(
+      `Detach ${vault.name} from Git sync?`,
+      "The vault stops syncing. Its files and Git history stay on this computer, and the repository is not changed.",
+      { okLabel: "Detach", danger: true },
+    );
+    if (ok) await attach(null);
   };
 
   return (
@@ -254,8 +307,30 @@ function VaultGitRow({ vault }: { vault: Vault }) {
         </div>
         {url && (
           <button className="btn btn-small" disabled={busy} onClick={() => startVaultSync(vault.id)}>
-            <Icon name="sync" size={16} className={busy ? "spin" : ""} /> {busy ? "Syncing…" : "Sync"}
+            <Icon name="sync" size={16} className={busy ? "spin" : ""} /> {busy ? "Syncing…" : "Sync now"}
           </button>
+        )}
+      </div>
+      <div className="kv vault-git-info">
+        <span>Repository</span>
+        {url ? <code>{url}</code> : <em className="muted">Not synced</em>}
+        <span>Branch</span>
+        {branch ? (
+          <code title="Each vault syncs to its own branch, so several vaults can share one repository">{branch}</code>
+        ) : (
+          <em className="muted">{url ? "Set on the next sync" : "Chosen when you connect a repository"}</em>
+        )}
+        {url && status && (
+          <>
+            <span>Last sync</span>
+            {status.state === "conflicts" ? (
+              <button className="link-button danger-text" onClick={() => useVaultSync.getState().set({ conflicts: { vaultId: vault.id, items: status.conflicts } })}>
+                {syncSummary(status)} — resolve
+              </button>
+            ) : (
+              <span className={`vault-git-status${status.migration_pending || status.interrupted ? " warn-text" : ""}`}>{syncSummary(status)}</span>
+            )}
+          </>
         )}
       </div>
       <div className="row">
@@ -264,31 +339,36 @@ function VaultGitRow({ vault }: { vault: Vault }) {
           placeholder="https://github.com/you/notes.git"
           value={value}
           onChange={(e) => setValue(e.target.value)}
-          onKeyDown={(e) => e.key === "Enter" && connect()}
+          aria-label={`Git repository URL for ${vault.name}`}
+          spellCheck={false}
+          onKeyDown={(e) => e.key === "Enter" && apply()}
         />
-        <button className="btn" disabled={checking || value.trim() === url} onClick={connect}>
-          <Icon name={value.trim() ? "link" : "link_off"} size={16} /> {checking ? "Checking…" : value.trim() ? "Connect" : "Disconnect"}
+        <button className="btn" disabled={checking || action === "none" || action === "detach"} onClick={apply}
+          title="Checks the repository with git ls-remote">
+          <Icon name={action === "change" ? "swap_horiz" : "link"} size={16} /> {checking ? "Checking…" : action === "change" ? "Change" : "Connect"}
         </button>
+        {url && (
+          <button className="btn" disabled={checking} onClick={detach} title="Stop syncing; keep the files and history">
+            <Icon name="link_off" size={16} /> Detach
+          </button>
+        )}
       </div>
-      <label className="check" title="Show the vault's terminal while it syncs. Off: Git runs in the background.">
-        <input type="checkbox" checked={visible} onChange={(e) => setVisibleSync(vault.id, e.target.checked)} />
-        Visible sync
-      </label>
-      {msg && <div className={`muted small ${msg.ok ? "ok-text" : "danger-text"}`}>{msg.text}</div>}
-      <VaultReposPicker vaultId={vault.id} />
-      {status && url && (
-        <div className="muted tiny vault-git-status">
-          {status.state === "conflicts" ? (
-            <button className="link-button danger-text" onClick={() => useVaultSync.getState().set({ conflicts: { vaultId: vault.id, items: status.conflicts } })}>
-              {status.conflicts.length} conflict(s) waiting — resolve
-            </button>
-          ) : status.last_sync ? (
-            <>Last synced state {new Date(status.last_sync).toLocaleString()} · {status.changes} local change(s)</>
-          ) : (
-            <>Never synced</>
-          )}
+      {others.length > 0 && (
+        <div className="row vault-git-pick">
+          <span className="muted small">This repository already has other vault branches. Use one of them instead?</span>
+          <select className="select" value="" aria-label="Vault branch to sync with" disabled={checking} onChange={(e) => e.target.value && attach(url || value.trim(), e.target.value)}>
+            <option value="">Keep {branch ?? "this vault's branch"}</option>
+            {others.map((b) => <option key={b} value={b}>{b}</option>)}
+          </select>
         </div>
       )}
+      <button className="switch-row" role="switch" aria-checked={visible} onClick={() => setVisibleSync(vault.id, !visible)}
+        title="Show the vault's terminal while it syncs. Off: Git runs in the background.">
+        <span className={`toggle small${visible ? " on" : ""}`}><span /></span>
+        Visible sync
+      </button>
+      {msg && <div className={`muted small ${msg.ok ? "ok-text" : "danger-text"}`}>{msg.text}</div>}
+      <VaultReposPicker vaultId={vault.id} />
     </div>
   );
 }
@@ -380,11 +460,15 @@ export function VaultSettingsSection() {
     <>
       <h2>Vaults</h2>
       <p className="muted small">
-        Connect a vault to a Git repository (GitHub, GitLab, Azure DevOps, any HTTPS or SSH remote with a <code>main</code> branch) to
-        sync it between machines and people. Each sync commits your changes on a branch named after you and the date, merges
-        everybody else's work from <code>main</code>, squash-merges into <code>main</code>, pushes, and deletes the branch. Everything runs
-        in the vault's terminal tab with your own Git credentials. BRAIN2's local index (<code>.brain2/</code>) is not synced.
-        Tick the repos each vault should list at the bottom of its tree view; they are never part of the vault's sync.
+        Connect a vault to a Git repository (GitHub, GitLab, Azure DevOps, any HTTPS or SSH remote) to sync it between machines
+        and people. Each vault syncs to its own branch, <code>brain2-vaults/&lt;vault&gt;/main</code>, so several vaults can share one
+        repository, or each can use a different one. Other branches, <code>main</code> included, are never touched.
+      </p>
+      <p className="muted small">
+        A sync commits your changes on a short-lived work branch, merges everybody else's work from the vault branch, squash-merges
+        into it and pushes. It runs in the vault's terminal tab with your own Git credentials; BRAIN2's local index
+        (<code>.brain2/</code>) is not synced. Tick the repos each vault should list at the bottom of its tree view; they are never
+        part of the vault's sync.
       </p>
       <SigningRow />
       {vaults.map((v) => <VaultGitRow key={v.id} vault={v} />)}

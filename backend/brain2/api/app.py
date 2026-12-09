@@ -17,6 +17,14 @@ from pydantic import BaseModel
 
 from .. import __version__
 from ..config import Config, load_config
+from ..configsync import config_router
+from ..sync.backup import BackupService, backup_router
+from ..sync.boards_module import BoardsModule
+from ..sync.calendars_module import CalendarsModule
+from ..sync.configs_module import ConfigsModule
+from ..sync.echoes_module import EchoesModule
+from ..sync.workflows_module import WorkflowsModule
+from ..sync.monitor_module import MonitorModule
 from ..db import Database
 from ..accounts.providers import ProviderError
 from ..accounts.secrets import default_secrets
@@ -160,6 +168,7 @@ class RepoCommand(BaseModel):
 
 class VaultGitAttach(BaseModel):
     url: str | None = None
+    branch: str | None = None  # optional: sync to this branch (default brain2-vaults/<vault>/main)
 
 
 class VaultResolve(BaseModel):
@@ -376,6 +385,7 @@ def create_app(
     keychain = secret_store or default_secrets(config.config_dir)
     signing = SigningKeys(keychain, config.config_dir)
     gitsync = VaultGitSync(vaults, terminals, bus.publish, signing)
+    gitsync.migrate()  # vaults attached before wave 4 get their brain2-vaults/<vault>/main branch
     accounts = AccountService(db, keychain, bus.publish, http)
     notion = NotionVaultSync(vaults, accounts, bus.publish)
     vault_repos = VaultRepos(vaults, repos, bus.publish)
@@ -386,6 +396,14 @@ def create_app(
     bus.subscribe(workflows.on_event)
     clocks = ClockService(db, bus.publish, usage=workflows.clock_usage)
     workflows.clocks = clocks
+    # Sync & Backup: modules on brain2-<module>/main branches of one repository
+    backup = BackupService(config.home, db, terminals, bus.publish, signing, vaults)
+    backup.register(ConfigsModule(db, bus.publish))
+    backup.register(CalendarsModule(calendars, Path(config.home) / "internal-sync" / "calendars.items.json"))
+    backup.register(BoardsModule(boards, Path(config.home) / "internal-sync" / "boards.items.json"))
+    backup.register(EchoesModule(echoes, Path(config.home) / "internal-sync" / "echoes.items.json"))
+    backup.register(WorkflowsModule(workflows, Path(config.home) / "internal-sync" / "workflows.items.json"))
+    backup.register(MonitorModule(workflows, clocks, Path(config.home) / "internal-sync" / "monitor.items.json"))
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -417,6 +435,7 @@ def create_app(
     app.state.echoes = echoes
     app.state.workflows = workflows
     app.state.clocks = clocks
+    app.state.backup = backup
 
     app.add_middleware(
         CORSMiddleware,
@@ -515,6 +534,10 @@ def create_app(
         result = db.update_settings(values)
         bus.publish({"type": "settings.changed"})
         return result
+
+    # one JSON with every user setting, never a secret (Settings > Sync & Backup)
+    app.include_router(config_router(db, bus.publish, [api]))
+    app.include_router(backup_router(backup, [api]))
 
     # ---------------------------------------------------------------- vault registry
     @app.get("/api/vaults", dependencies=[api])
@@ -636,7 +659,7 @@ def create_app(
 
     @app.put("/api/vaults/{vault_id}/git", dependencies=[api])
     def vault_git_attach(vault_id: str, body: VaultGitAttach):
-        return gitsync.attach(vault_id, body.url)
+        return gitsync.attach(vault_id, body.url, body.branch)
 
     # Passphrase of the SSH key git signs commits with, kept in the system keychain.
     @app.get("/api/git/signing", dependencies=[api])

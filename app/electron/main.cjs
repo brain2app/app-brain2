@@ -273,6 +273,20 @@ ipcMain.handle("brain2:pdf-save", async (event, bytes, defaultName) => {
   return res.filePath;
 });
 
+// Save a text file the renderer produced (config export) where the user picks.
+ipcMain.handle("brain2:save-text", async (event, text, defaultName, filters) => {
+  if (typeof text !== "string") return null;
+  const owner = BrowserWindow.fromWebContents(event.sender);
+  const safe = String(defaultName || "brain2.json").replace(/[\\/:*?"<>|]/g, "-");
+  const res = await dialog.showSaveDialog(owner, {
+    defaultPath: path.join(app.getPath("documents"), safe),
+    ...(Array.isArray(filters) ? { filters } : {}),
+  });
+  if (res.canceled || !res.filePath) return null;
+  fs.writeFileSync(res.filePath, text, "utf-8");
+  return res.filePath;
+});
+
 // The renderer repaints the icon in the theme's accent color (Dock on macOS, taskbar elsewhere).
 ipcMain.on("brain2:set-icon", (_e, dataUrl) => {
   if (typeof dataUrl !== "string" || !dataUrl.startsWith("data:image/png;base64,") || dataUrl.length > 4_000_000) return;

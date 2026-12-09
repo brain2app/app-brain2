@@ -1,0 +1,27 @@
+/* Settings > Sync & Backup: backup repository and per-module sync */
+.backup-repo { display: flex; flex-direction: column; gap: 8px; padding-bottom: 14px; border-bottom: 1px solid var(--border); margin-bottom: 4px; }
+.backup-repo .backup-repo-row { border-bottom: none; padding-bottom: 0; }
+.backup-repo-input { display: flex; gap: 8px; align-items: center; }
+.backup-repo-input .input { flex: 1; min-width: 0; }
+.backup-repo-input .btn { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.backup-repo-suggest, .backup-repo-msg { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; overflow-wrap: anywhere; }
+.backup-repo-msg .icon { flex-shrink: 0; }
+.backup-modules-head { display: flex; align-items: center; justify-content: space-between; margin-top: 6px; }
+.backup-modules-head .backup-modules-hint { flex: 1; margin-left: 10px; }
+.backup-modules-head .btn { display: inline-flex; align-items: center; gap: 6px; }
+.backup-modules { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: var(--radius-m); background: var(--bg-secondary); }
+.backup-module { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-top: 1px solid var(--border); }
+.backup-module:first-child { border-top: none; }
+.backup-module.unavailable .backup-module-title strong { color: var(--text-muted); }
+.backup-module.unavailable { padding-top: 6px; padding-bottom: 6px; }
+.backup-module > .switch-row { padding: 0; }
+.backup-module > .switch-row:disabled { cursor: default; opacity: 0.5; }
+.backup-module > .switch-row:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 11px; }
+.backup-module-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.backup-module-title { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; color: var(--text-normal); }
+.backup-module-branch { font-size: 11.5px; color: var(--text-muted); }
+.backup-module-status { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.backup-module-status > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.backup-module-status.warn-text { color: var(--warning, var(--text-muted)); }
+.backup-module-actions { display: flex; gap: 6px; flex-shrink: 0; }
+.backup-module-actions .btn { display: inline-flex; align-items: center; gap: 4px; }
