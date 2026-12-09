@@ -82,7 +82,7 @@ describe("Settings → Boards list", () => {
 
   it("explains delete the way BoardService.delete works", () => {
     const m = L.deleteMessage(local, all);
-    expect(m).toMatch(/markdown file and all its cards are removed/);
+    expect(m).toMatch(/Markdown file and all its cards are removed/);
     expect(m).toMatch(/taken out of the merged board “All”/);
     expect(L.deleteMessage(vault, all)).toMatch(/kanban file stays in the vault \(Boards\/Plan.md\)/);
     expect(L.deleteMessage(gh, all)).toMatch(/project on GitHub \(acme #7\) is not affected/);

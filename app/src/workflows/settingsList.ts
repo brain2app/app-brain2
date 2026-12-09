@@ -3,7 +3,7 @@ import type { MonitorSchedule, MonitorScheduleKind, WfRun, Workflow } from "../l
 
 /** The WHEN node each kind of monitor schedule comes from. */
 export const SCHEDULE_KIND_LABEL: Record<MonitorScheduleKind, string> = {
-  schedule: "On Schedule",
+  schedule: "On schedule",
   always: "Always on",
   file: "File changed",
   repo: "Repo changed",
@@ -44,7 +44,7 @@ export function lastRunText(run: WfRun | null | undefined, now: Date = new Date(
   return `${RUN_STATUS[run.status]} ${when}${origin ? ` · ${origin}` : ""}`.trim();
 }
 
-/** Per workflow: the names of its monitor schedules ("Every morning (On Schedule)"), for the count's tooltip. */
+/** Per workflow: the names of its monitor schedules ("Every morning (On schedule)"), for the count's tooltip. */
 export function scheduleNames(schedules: MonitorSchedule[]): Record<string, string[]> {
   const out: Record<string, string[]> = {};
   for (const s of schedules) {

@@ -46,7 +46,7 @@ export function ReposSettingsSection() {
     <>
       <h2>Repos</h2>
       <p className="muted small">
-        The git repositories BRAIN2 knows about. Sync fetches, fast-forwards and pushes every tracking branch that can be
+        The Git repositories BRAIN2 knows about. Sync fetches, fast-forwards and pushes every tracking branch that can be
         synced safely; the commands run in the repo's terminal. Removing a repo only makes BRAIN2 forget it unless you
         also choose to delete its folder.
       </p>

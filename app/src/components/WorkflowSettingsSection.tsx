@@ -47,7 +47,7 @@ export function WorkflowSettingsSection() {
     <>
       <h2>Workflow</h2>
       <p className="muted small">
-        Your workflows and the monitor that runs them. Each WHEN node that runs on time (On Schedule, Always on, File
+        Your workflows and the monitor that runs them. Each WHEN node that runs on time (On schedule, Always on, File
         changed, Repo changed, Calendar event) is one schedule of the monitor.
       </p>
       <WorkflowBackgroundSetting />

@@ -17,7 +17,7 @@ export function sortRepos(repos: Repo[]): Repo[] {
 /** The checked-out branch, or why there is none. */
 export function branchText(repo: Repo): string {
   if (!repo.exists) return "Folder missing";
-  if (!repo.is_git) return "Not a git repository";
+  if (!repo.is_git) return "Not a Git repository";
   if (!repo.branch || repo.branch === "(detached)") return "Detached HEAD";
   return repo.branch;
 }
@@ -41,7 +41,7 @@ export function aheadBehindTitle(repo: Repo): string | undefined {
 /** Whether Sync can run, and why not. */
 export function syncBlocker(repo: Repo): string | null {
   if (!repo.exists) return "The folder is missing";
-  if (!repo.is_git) return "Not a git repository";
+  if (!repo.is_git) return "Not a Git repository";
   if (!repo.remote) return "Local only: no remote to sync with";
   return null;
 }

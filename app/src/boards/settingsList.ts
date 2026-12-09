@@ -80,7 +80,7 @@ export function mergedUsing(b: BoardInfo, all: BoardInfo[]): BoardInfo[] {
 export function deleteMessage(b: BoardInfo, all: BoardInfo[]): string {
   const what =
     b.kind === "local"
-      ? "Its markdown file and all its cards are removed from BRAIN2. This cannot be undone."
+      ? "Its Markdown file and all its cards are removed from BRAIN2. This cannot be undone."
       : b.kind === "vault"
         ? `The kanban file stays in the vault${b.config.path ? ` (${b.config.path})` : ""}.`
         : b.kind === "github"

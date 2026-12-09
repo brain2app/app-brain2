@@ -102,7 +102,7 @@ export function CalendarsSettingsSection() {
                 <div key={cal.id} className="cal-set-item" data-calendar={cal.id}
                   style={{ "--cal-color": calColor(cal.color) } as CSSProperties}>
                   <div className="cal-set-row">
-                    <span className="cal-set-swatch" title="Calendar colour" aria-hidden="true">
+                    <span className="cal-set-swatch" title="Calendar color" aria-hidden="true">
                       <UserIcon value={cal.icon} fallback="calendar_month" size={16} />
                     </span>
                     <div className="cal-set-text">

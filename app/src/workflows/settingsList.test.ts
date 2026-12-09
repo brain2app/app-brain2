@@ -60,7 +60,7 @@ describe("Settings → Workflow list", () => {
       id: `${workflow_id}:${node}`, workflow_id, node_id: "n", kind, clock_id: "os", enabled: true, node,
     });
     expect(scheduleNames([s("a", "schedule", "Every morning"), s("a", "file", "File changed"), s("b", "always", null)])).toEqual({
-      a: ["Every morning (On Schedule)", "File changed"],
+      a: ["Every morning (On schedule)", "File changed"],
       b: ["Always on"],
     });
   });

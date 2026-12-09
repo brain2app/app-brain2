@@ -42,7 +42,7 @@ describe("Settings → Repos list", () => {
     expect(L.branchText(repo("x"))).toBe("main");
     expect(L.branchText(repo("x", { branch: "(detached)" }))).toBe("Detached HEAD");
     expect(L.branchText(repo("x", { exists: false }))).toBe("Folder missing");
-    expect(L.branchText(repo("x", { is_git: false }))).toBe("Not a git repository");
+    expect(L.branchText(repo("x", { is_git: false }))).toBe("Not a Git repository");
   });
 
   it("shows ahead/behind only when there is an upstream", () => {
@@ -58,7 +58,7 @@ describe("Settings → Repos list", () => {
     expect(L.syncBlocker(repo("x"))).toBeNull();
     expect(L.syncBlocker(repo("x", { remote: null }))).toMatch(/no remote/);
     expect(L.syncBlocker(repo("x", { exists: false }))).toMatch(/missing/);
-    expect(L.syncBlocker(repo("x", { is_git: false }))).toMatch(/Not a git/);
+    expect(L.syncBlocker(repo("x", { is_git: false }))).toMatch(/Not a Git/);
   });
 
   it("summarizes sync results with warnings and failed steps", () => {

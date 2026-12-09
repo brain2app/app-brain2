@@ -63,7 +63,7 @@ export function BoardsSettingsSection() {
     <>
       <h2>Boards</h2>
       <p className="muted small">
-        Every board in BRAIN2. Local boards are markdown files stored in BRAIN2, vault boards are linked to a kanban file in
+        Every board in BRAIN2. Local boards are Markdown files stored in BRAIN2, vault boards are linked to a kanban file in
         a vault, GitHub boards show a GitHub project live, and merged boards show several boards together. Sync reads the
         board again and refreshes any open view. Deleting a GitHub, vault or merged board only removes it from BRAIN2.
       </p>
