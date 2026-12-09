@@ -7,6 +7,7 @@ import { promptDialog, reportError, useApp } from "../store";
 import { getSession, restyleSessions } from "./sessions";
 import { foregroundOf, headerBackground, lookOf, panelBackground, solidBackground } from "./look";
 import { MAX_COLS, contextFolder, useTerminals } from "./store";
+import { focusOnMount } from "./selection";
 
 /** Drag and drop of terminal tabs (to reorder them or move them to another column). */
 const DRAG_TYPE = "application/x-brain2-terminal";
@@ -58,7 +59,7 @@ function tabMenu(e: { clientX: number; clientY: number }, term: TerminalInfo) {
 
 /** Bottom terminal panel: shown only when the user opens it (or an action they started reveals it). */
 export function TerminalPanel() {
-  const { terminals, activeId, open, height, maximized, cols, shown } = useTerminals();
+  const { terminals, activeId, focusId, open, height, maximized, cols, shown } = useTerminals();
   const settings = useApp((s) => s.settings);
   const [dragging, setDragging] = useState(false);
   const [dragId, setDragId] = useState<string | null>(null);
@@ -218,7 +219,7 @@ export function TerminalPanel() {
                     endDrag();
                   }}
                 >
-                  <TerminalView key={id} id={id} focus={id === activeId} />
+                  <TerminalView key={id} id={id} focus={focusOnMount(id, activeId, focusId)} />
                   {paneDrop?.col === c && dragId && (
                     <div className={`terminal-drop-zone${paneDrop.edge ? ` edge-${paneDrop.edge}` : ""}`}>
                       <span>{paneDrop.edge ? "New column" : "Move here"}</span>

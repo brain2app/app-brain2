@@ -1,7 +1,8 @@
 // Access to the Electron preload bridge, with browser fallbacks for server mode.
 
 interface Bridge {
-  config: { baseUrl: string; token: string; platform: string };
+  /** ``tray``: false on a Linux desktop without a system tray (desktop app only). */
+  config: { baseUrl: string; token: string; platform: string; tray?: boolean };
   pickFolder(): Promise<string | null>;
   pickFile?(opts?: { defaultPath?: string; filters?: { name: string; extensions: string[] }[] }): Promise<string | null>;
   openWindow(query: Record<string, string>): Promise<void>;
@@ -22,6 +23,10 @@ interface Bridge {
   focusWindow?(): Promise<void>;
   saveTextFile?(text: string, defaultName: string, filters?: { name: string; extensions: string[] }[]): Promise<string | null>;
   onMenu(cb: (action: string, payload?: string) => void): () => void;
+  /** Background mode (Settings → Workflow): mirrored to the main process, which decides what closing does. */
+  setBackground?(on: boolean): void;
+  /** The window was shown again after living in the background. */
+  onWindowShown?(cb: () => void): () => void;
 }
 
 declare global {
@@ -59,7 +64,7 @@ export function saveServer(server: SavedServer | null) {
   }
 }
 
-function browserConfig() {
+function browserConfig(): Bridge["config"] {
   if (isNativeMobile) {
     const server = savedServer();
     return { baseUrl: server?.baseUrl ?? "", token: server?.token ?? "", platform: "android" };
@@ -100,4 +105,6 @@ export const bridge = {
     return Promise.resolve();
   },
   onMenu: (cb: (action: string, payload?: string) => void) => window.brain2?.onMenu(cb) ?? (() => {}),
+  setBackground: (on: boolean) => window.brain2?.setBackground?.(on),
+  onWindowShown: (cb: () => void) => window.brain2?.onWindowShown?.(cb) ?? (() => {}),
 };

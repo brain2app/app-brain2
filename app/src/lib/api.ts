@@ -354,3 +354,17 @@ export function subscribeEvents(onEvent: (e: BrainEvent) => void): () => void {
     ws?.close();
   };
 }
+
+/** Pause background workflows (menu bar / tray, Settings → Workflow): no automatic run starts while paused. */
+export interface WorkflowPauseState {
+  paused: boolean;
+  since: string | null;
+  running: { run_id: string; workflow_id: string }[];
+  /** The most recent finished run of any workflow, if any. */
+  last: { id: string; workflow_id: string; status: string; started_at: string; finished_at: string | null } | null;
+}
+
+export const pauseApi = {
+  get: () => request<WorkflowPauseState>("GET", "/api/workflows/pause"),
+  set: (paused: boolean) => request<WorkflowPauseState>("PUT", "/api/workflows/pause", { paused }),
+};

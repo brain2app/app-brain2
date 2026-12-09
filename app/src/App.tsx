@@ -34,6 +34,8 @@ import { SyncConflictDialog } from "./vaultSync";
 import { PdfExportDialog } from "./export/pdfExport";
 import { VaultReposDialog } from "./views/VaultRepos";
 import { openTerminalHere, useTerminals } from "./terminal/store";
+import { useBackgroundMode } from "./lib/background";
+import { handlePauseEvent, openWorkflowMonitor } from "./workflows/pause";
 
 const params = new URLSearchParams(location.search);
 const INITIAL_VAULT = params.get("vault");
@@ -68,6 +70,8 @@ function handleAction(action: string, payload?: string) {
       return app.openSettings(payload ?? "general");
     case "new-vault":
       return app.setCreateVaultOpen(true);
+    case "workflows-monitor":
+      return openWorkflowMonitor();
     case "toggle-reading":
       return toggleReading();
     case "toggle-terminal":
@@ -130,6 +134,7 @@ export function App() {
   const [fatal, setFatal] = useState<string | null>(null);
   useTheme();
   useBrowserShortcuts();
+  useBackgroundMode();
 
   useEffect(() => {
     const app = useApp.getState();
@@ -186,6 +191,7 @@ export function App() {
         playWorkflowNotify(ev);
         return;
       }
+      if (handlePauseEvent(ev)) return;
       if (ev.type === "workflow.run" && ev.run) {
         useWorkflows.getState().setRun(ev.run as WfRun);
         return;

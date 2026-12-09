@@ -13,6 +13,7 @@ import { LinkResolver } from "../lib/links";
 import { type MenuItem, confirmDialog, promptDialog, reportError, useApp } from "../store";
 import { useTerminals } from "../terminal/store";
 import { EffortPicker, ModelPicker, groupModels } from "./ModelPicker";
+import { ECHO_CHAT, takePendingChat } from "./settingsActions";
 import { useEchoes } from "./store";
 
 /** Reasoning levels an OpenAI-compatible API takes as ``reasoning_effort``. */
@@ -626,6 +627,24 @@ function TryEcho({ echo, beforeRun }: { echo: EchoInfo; beforeRun: () => Promise
   const [prompt, setPrompt] = useState("");
   const [running, setRunning] = useState(false);
   const [output, setOutput] = useState<string | null>(null);
+  const [flash, setFlash] = useState(false);
+  const boxRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  // "Chat" from Settings → Echoes: bring the task box into view and focus it (on open, or when already open).
+  useEffect(() => {
+    const focus = () => {
+      boxRef.current?.scrollIntoView({ block: "center", behavior: "smooth" });
+      inputRef.current?.focus({ preventScroll: true });
+      setFlash(false);
+      requestAnimationFrame(() => setFlash(true));
+    };
+    if (takePendingChat(echo.id)) focus();
+    const onChat = (ev: Event) => {
+      if ((ev as CustomEvent<string>).detail === echo.id && takePendingChat(echo.id)) focus();
+    };
+    window.addEventListener(ECHO_CHAT, onChat);
+    return () => window.removeEventListener(ECHO_CHAT, onChat);
+  }, [echo.id]);
   const run = async () => {
     if (!prompt.trim()) return;
     setRunning(true);
@@ -646,12 +665,12 @@ function TryEcho({ echo, beforeRun }: { echo: EchoInfo; beforeRun: () => Promise
     }
   };
   return (
-    <div className="echo-field echo-try">
+    <div ref={boxRef} onAnimationEnd={() => setFlash(false)} className={`echo-field echo-try${flash ? " is-chat-focus" : ""}`} data-testid="echo-try">
       <span className="field-label">
         Try it <span className="muted tiny">{echo.kind === "terminal" ? "runs in a terminal tab named after the agent" : "the answer appears below"}</span>
       </span>
       <div className="row">
-        <textarea className="input" rows={2} value={prompt} placeholder="Ask the agent to do something…" onChange={(e) => setPrompt(e.target.value)}
+        <textarea ref={inputRef} className="input" rows={2} value={prompt} placeholder="Ask the agent to do something…" onChange={(e) => setPrompt(e.target.value)}
           onKeyDown={(e) => (e.metaKey || e.ctrlKey) && e.key === "Enter" && run()} />
         <button className="btn btn-primary" disabled={running || !prompt.trim()} onClick={run}>
           <Icon name={running ? "hourglass_top" : "play_arrow"} size={18} /> {running ? "Running…" : "Run"}

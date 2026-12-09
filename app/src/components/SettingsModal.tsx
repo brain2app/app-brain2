@@ -13,6 +13,11 @@ import { VaultSettingsSection } from "../vaultSync";
 import { ConfigBackupSection } from "./ConfigBackupSection";
 import { ConnectorsSection } from "../connectors/ConnectorsSection";
 import { ClocksSection } from "./ClocksSection";
+import { WorkflowSettingsSection } from "./WorkflowSettingsSection";
+import { ReposSettingsSection } from "../repos/ReposSettingsSection";
+import { CalendarsSettingsSection } from "../calendars/CalendarsSettingsSection";
+import { BoardsSettingsSection } from "../boards/BoardsSettingsSection";
+import { EchoesSettingsSection } from "../echoes/EchoesSettingsSection";
 import { ABOUT_SECTION, REPO_URL, SITE_URL, settingsLabel, settingsNav } from "./settingsSections";
 import { SCHEMES, type TerminalLook, imageToDataUrl, lookOf, panelBackground, xtermTheme } from "../terminal/look";
 
@@ -449,21 +454,6 @@ function AboutSection() {
   );
 }
 
-function Coming({ title, items }: { title: string; items: string[] }) {
-  return (
-    <div className="coming">
-      <Icon name="construction" size={32} />
-      <h3>{title}</h3>
-      <p className="muted">This area arrives in a later wave. Planned:</p>
-      <ul>
-        {items.map((i) => (
-          <li key={i}>{i}</li>
-        ))}
-      </ul>
-    </div>
-  );
-}
-
 export function SettingsModal() {
   const section = useApp((s) => s.settingsSection);
   const settings = useApp((s) => s.settings);
@@ -701,13 +691,11 @@ export function SettingsModal() {
               <p className="muted">No queues yet — coming soon.</p>
             </div>
           )}
-          {section === "repos" && <Coming title="Repos" items={["List the repos in the system", "Sync or delete a repo"]} />}
-          {section === "calendars" && <Coming title="Calendars" items={["List all calendars, showing which ones are Google calendars", "Sync or delete a calendar"]} />}
-          {section === "boards" && <Coming title="Boards" items={["List all boards, showing which ones are GitHub projects", "Sync or delete a board"]} />}
-          {section === "echoes" && <Coming title="Echoes" items={["List all echoes with their type", "Go to an echo, or chat with it"]} />}
-          {section === "workflow" && (
-            <Coming title="Workflow" items={["List all workflows and the monitor schedules they are in", "Run workflows in the background"]} />
-          )}
+          {section === "repos" && <ReposSettingsSection />}
+          {section === "calendars" && <CalendarsSettingsSection />}
+          {section === "boards" && <BoardsSettingsSection />}
+          {section === "echoes" && <EchoesSettingsSection />}
+          {section === "workflow" && <WorkflowSettingsSection />}
           {section === "clocks" && <ClocksSection />}
         </div>
       </div>

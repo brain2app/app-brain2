@@ -1,0 +1,46 @@
+/* Settings → Calendars (theme variables only, so every skin, light/dark and custom themes work). */
+.cal-set-totals { white-space: nowrap; }
+.cal-set-list { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.cal-set-item { border: 1px solid var(--border); border-left: 4px solid var(--cal-color, var(--accent));
+  border-radius: var(--radius-m); background: var(--bg-secondary); }
+.cal-set-row { display: flex; align-items: center; gap: 12px; padding: 10px 12px; }
+.cal-set-swatch { flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px;
+  border-radius: 8px; color: var(--cal-color, var(--accent));
+  background: color-mix(in srgb, var(--cal-color, var(--accent)) 16%, transparent); }
+.cal-set-text { display: flex; flex-direction: column; gap: 3px; flex: 1; min-width: 0; }
+.cal-set-title { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.cal-set-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.cal-set-badge { display: inline-flex; align-items: center; gap: 3px; font-size: 11px; font-weight: 600; line-height: 18px;
+  padding: 0 7px; border-radius: 9px; border: 1px solid transparent; background: var(--bg-tertiary); color: var(--text-muted);
+  white-space: nowrap; }
+.cal-set-badge.is-google { --brand: #4285f4; }
+.cal-set-badge.is-microsoft { --brand: #0078d4; }
+.cal-set-badge.is-apple { --brand: var(--text-normal); }
+.cal-set-badge:is(.is-google, .is-microsoft, .is-apple) {
+  background: color-mix(in srgb, var(--brand) 14%, transparent);
+  border-color: color-mix(in srgb, var(--brand) 40%, transparent);
+  color: color-mix(in srgb, var(--brand) 72%, var(--text-normal)); }
+.cal-set-badge.is-local { border-color: var(--border); }
+.cal-set-hidden { font-size: 11px; color: var(--text-faint); }
+.cal-set-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; color: var(--text-muted); }
+.cal-set-meta > span { display: inline-flex; align-items: center; gap: 3px; min-width: 0; }
+.cal-set-accounts { overflow-wrap: anywhere; }
+.cal-set-err { display: flex; align-items: flex-start; gap: 4px; color: var(--danger); overflow-wrap: anywhere; }
+.cal-set-err > .icon { flex-shrink: 0; margin-top: 1px; }
+.cal-set-actions { display: flex; gap: 6px; flex-shrink: 0; }
+.cal-set-actions .btn { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.cal-set-result { display: flex; align-items: flex-start; gap: 8px; margin: 0 12px 10px; padding: 6px 10px; border-radius: 6px;
+  font-size: 12.5px; border: 1px solid var(--border); background: var(--bg-primary); }
+.cal-set-result > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.cal-set-result ul { margin: 4px 0 0; padding-left: 18px; color: var(--text-muted); }
+.cal-set-result.is-ok > .icon { color: var(--success); }
+.cal-set-result.is-warn { border-color: color-mix(in srgb, var(--warning) 45%, var(--border)); }
+.cal-set-result.is-warn > .icon { color: var(--warning); }
+.cal-set-result.is-error { border-color: color-mix(in srgb, var(--danger) 45%, var(--border)); }
+.cal-set-result.is-error > .icon { color: var(--danger); }
+.cal-set-result .icon-button { display: inline-flex; line-height: 0; padding: 2px; margin: -1px -4px -1px 0; }
+.cal-set-msg { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 6px; }
+@media (max-width: 640px) {
+  .cal-set-row { flex-wrap: wrap; }
+  .cal-set-actions { width: 100%; justify-content: flex-end; }
+}
