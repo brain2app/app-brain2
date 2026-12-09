@@ -75,7 +75,7 @@ export const matchOf = (data: Record<string, unknown>): MatchMode => (data.match
 /** Shortens a template for the canvas: {{input}} → input, {{node."Ask"}} → Ask, {{var.X}} → X. */
 export function prettyTemplate(t: string): string {
   return t
-    .replace(/\{\{\s*node\.(?:"([^"]+)"|([\w-]+))(?:\.(output|exit|name))?\s*\}\}/g, (_m, name, id, field) =>
+    .replace(/\{\{\s*node\.(?:"([^"]+)"|([\w-]+))(?:\.(output|exit|name|case|path|code))?\s*\}\}/g, (_m, name, id, field) =>
       `${name ?? id}${field && field !== "output" ? `.${field}` : ""}`)
     .replace(/\{\{\s*var\.([\w-]+)\s*\}\}/g, "$1")
     .replace(/\{\{\s*([^{}]+?)\s*\}\}/g, "$1");

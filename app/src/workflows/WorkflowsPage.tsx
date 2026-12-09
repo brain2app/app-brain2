@@ -47,6 +47,8 @@ import { CaseEditor } from "./CaseEditor";
 import { ConditionEditor } from "./ConditionEditor";
 import { convertFilter } from "./conditions";
 import { RepoWatchEditor } from "./RepoWatchEditor";
+import { RunTerminalEditor } from "./RunTerminalEditor";
+import { runTermStepLabel } from "./runterm";
 import { repoIssue, repoIssueTitle, sourceOf, validationKey } from "./repowatch";
 import { useRepoChecks } from "./repoChecks";
 import { ScheduleEditor } from "./ScheduleEditor";
@@ -647,8 +649,6 @@ function Field({ label, children, hint }: { label: string; children: React.React
   );
 }
 
-const VARS_HINT = "Use {{input}} (previous node's result), {{trigger}}, {{date}}, {{time}}.";
-
 function Inspector({ node, step, onChange, onRemove, onRun, workflowId, enabled, nodes, edges, onConvert }: {
   node: FlowNode;
   nodes: FlowNode[];
@@ -664,18 +664,11 @@ function Inspector({ node, step, onChange, onRemove, onRun, workflowId, enabled,
   const kind = kindOf(node.data.wtype);
   const d = node.data.config as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
   const vaults = useApp((s) => s.vaults);
-  const repos = useRepos((s) => s.repos);
   const set = (k: string) => (e: { target: { value: string } }) => onChange({ [k]: e.target.value });
   const vaultSelect = (k: string) => (
     <select className="select" value={d[k] ?? ""} onChange={set(k)}>
       <option value="">Choose a vault…</option>
       {vaults.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}
-    </select>
-  );
-  const repoSelect = (k: string) => (
-    <select className="select" value={d[k] ?? ""} onChange={set(k)}>
-      <option value="">Choose a repo…</option>
-      {repos.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
     </select>
   );
   return (
@@ -728,13 +721,8 @@ function Inspector({ node, step, onChange, onRemove, onRun, workflowId, enabled,
       {node.data.wtype === "agent" && <AskEchoEditor nodeId={node.id} data={d} onChange={onChange} nodes={nodes} edges={edges} step={step} />}
       {node.data.wtype === "vault.write" && <WriteDocEditor nodeId={node.id} data={d} onChange={onChange} nodes={nodes} edges={edges} step={step} />}
       {node.data.wtype === "doc.update" && <UpdateDocEditor nodeId={node.id} data={d} onChange={onChange} nodes={nodes} edges={edges} step={step} />}
-      {node.data.wtype === "repo.command" && (
-        <>
-          <Field label="Repository">{repoSelect("repo_id")}</Field>
-          <Field label="Command" hint={`Runs in the repo's terminal tab. ${VARS_HINT}`}>
-            <input className="input mono" value={d.command ?? ""} onChange={set("command")} />
-          </Field>
-        </>
+      {(node.data.wtype === "terminal.run" || node.data.wtype === "repo.command") && (
+        <RunTerminalEditor key={node.id} nodeId={node.id} type={node.data.wtype} data={d} onChange={onChange} nodes={nodes} edges={edges} step={step} />
       )}
       {node.data.wtype === "op.aggregate" && <AggregateEditor nodeId={node.id} workflowId={workflowId} data={d} onChange={onChange} nodes={nodes} edges={edges} />}
       {node.data.wtype === "op.set_var" && <SetVarEditor nodeId={node.id} workflowId={workflowId} data={d} onChange={onChange} nodes={nodes} edges={edges} />}
@@ -771,6 +759,7 @@ function Inspector({ node, step, onChange, onRemove, onRun, workflowId, enabled,
             {node.data.wtype === "op.set_var" && setVarStepLabel(step as unknown as Record<string, unknown>) ? ` · ${setVarStepLabel(step as unknown as Record<string, unknown>)}` : null}
             {node.data.wtype === "vault.write" && writeDocStepLabel(step as unknown as Record<string, unknown>) ? ` · ${writeDocStepLabel(step as unknown as Record<string, unknown>)}` : null}
             {node.data.wtype === "agent" && askEchoStepLabel(step as unknown as Record<string, unknown>) ? ` · ${askEchoStepLabel(step as unknown as Record<string, unknown>)}` : null}
+            {(node.data.wtype === "terminal.run" || node.data.wtype === "repo.command") && runTermStepLabel(step as unknown as Record<string, unknown>) ? ` · ${runTermStepLabel(step as unknown as Record<string, unknown>)}` : null}
             {node.data.wtype === "doc.update" && updateDocStepLabel(step as unknown as Record<string, unknown>) ? ` · ${updateDocStepLabel(step as unknown as Record<string, unknown>)}` : null}
           </span>
           {step.error && <pre className="danger-text small">{step.error}</pre>}

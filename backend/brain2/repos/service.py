@@ -427,6 +427,7 @@ class RepoService:
             return {"terminal_id": term.id, "job_id": job.id}
         res = job.future.result()
         res["terminal_id"] = term.id
+        res["job_id"] = job.id
         if res["code"] != 0:
             res["error"] = _tail_error(res["output"])
         self.publish({"type": "repo.changed", "repo_id": repo_id})

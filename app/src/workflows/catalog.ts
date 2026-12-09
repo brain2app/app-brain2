@@ -12,6 +12,7 @@ import { scheduleSummary } from "./cron";
 import { SETVAR_DEFAULTS, setVarSummary } from "./setvar";
 import { fileSummary } from "./filewatch";
 import { repoSummary } from "./repowatch";
+import { RUNTERM_DEFAULTS, runTermSummary } from "./runterm";
 import { UPDATEDOC_DEFAULTS, updateDocSummary } from "./updatedoc";
 import { WRITEDOC_DEFAULTS, writeDocSummary } from "./writedoc";
 
@@ -74,7 +75,8 @@ export const CATALOG: NodeKind[] = [
   { type: "vault.write", label: "Write a doc", icon: "edit_note", group: "do", order: slot("do", "Write a doc"), hint: "Write a new note in a vault", defaults: { ...WRITEDOC_DEFAULTS } },
   { type: "doc.update", label: "Update a doc", icon: "edit_square", group: "do", order: slot("do", "Update a doc"), hint: "Change a note: append, prepend, replace a section", defaults: { ...UPDATEDOC_DEFAULTS } },
   { type: "agent", label: "Ask an echo", icon: "graphic_eq", group: "do", order: slot("do", "Ask an echo"), hint: "An echo does a task with your prompt", defaults: { ...ASKECHO_DEFAULTS } },
-  { type: "repo.command", label: "Run in terminal", icon: "terminal", group: "do", order: slot("do", "Run in terminal"), hint: "A command in a repo's terminal", defaults: { command: "git status" } },
+  { type: "terminal.run", label: "Run in terminal", icon: "terminal", group: "do", order: slot("do", "Run in terminal"), hint: "Run a command in a vault, a repo or a folder", defaults: { ...RUNTERM_DEFAULTS } },
+  { type: "repo.command", label: "Run in terminal", icon: "terminal", group: "do", order: 900, legacy: true, hint: "Run a command in a repo's terminal", defaults: { command: "git status" } },
 ];
 
 export const COMING_SOON: ComingSoon[] = [
@@ -169,8 +171,12 @@ export function summary(n: WfNode, names: Names): string {
       return writeDocSummary(n.data as Record<string, unknown>, d.vault_id ? names.vault(d.vault_id as string) : undefined);
     case "doc.update":
       return updateDocSummary(n.data as Record<string, unknown>, d.vault_id ? names.vault(d.vault_id as string) : undefined);
-    case "repo.command":
-      return names.repo(d.repo_id as string) ? `${names.repo(d.repo_id as string)}: ${d.command || ""}` : "Pick a repo";
+    case "terminal.run":
+    case "repo.command": {
+      const f = (d.folder ?? (n.type === "repo.command" && d.repo_id ? { kind: "repo", id: d.repo_id } : undefined)) as { kind?: string; id?: string } | undefined;
+      const where = f?.id ? (f.kind === "vault" ? names.vault(f.id) : f.kind === "repo" ? names.repo(f.id) : undefined) : null;
+      return runTermSummary(n.data as Record<string, unknown>, n.type, where);
+    }
     case "op.if":
       return ifSummary(n.data as Record<string, unknown>);
     case "op.case":

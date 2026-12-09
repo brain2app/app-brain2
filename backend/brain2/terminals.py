@@ -392,12 +392,13 @@ class Terminal:
                 self._ready.set()
             # Everything before "ready" was the startup noise + helper definition echo: drop it.
             data = data[ready.end():]
-        marks = MARK_RE.findall(data)
-        if marks:
-            data = MARK_RE.sub(b"", data)
-        self._emit(data)
-        for job_id, code in marks:
-            self._finish(job_id.decode(errors="replace"), code.decode(errors="replace"))
+        # A job's output ends at its marker: what follows (the next prompt) belongs to no job.
+        pos = 0
+        for m in MARK_RE.finditer(data):
+            self._emit(data[pos:m.start()])
+            self._finish(m.group(1).decode(errors="replace"), m.group(2).decode(errors="replace"))
+            pos = m.end()
+        self._emit(data[pos:])
 
     def _emit(self, data: bytes) -> None:
         if not data:
@@ -429,6 +430,13 @@ class Terminal:
         output = strip_ansi(raw.decode("utf-8", "replace"))
         job.future.set_result({"code": exit_code, "output": output})
         self.manager.publish({"type": "terminal.job", "terminal_id": self.id, "job_id": job_id, "code": exit_code})
+
+    def output_since(self, job: Job) -> str:
+        """What the terminal printed since ``job`` was typed (so far, ANSI stripped): a running job's output."""
+        with self._lock:
+            start = max(0, job.start - self._dropped)
+            raw = bytes(self._buffer[start:])
+        return strip_ansi(raw.decode("utf-8", "replace"))
 
     def snapshot(self) -> bytes:
         with self._lock:

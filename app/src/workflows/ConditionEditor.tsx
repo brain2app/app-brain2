@@ -114,6 +114,8 @@ export function useReferences(nodeId: string, nodes: FlowNode[], edges: Edge[]):
         if (n.data.wtype === "op.case") return [item, { label: `${title}: matched case`, value: caseRef(n, named), icon: "label" }];
         // A Write a doc node also gives the path it wrote (its output too, except for older append nodes).
         if (n.data.wtype === "vault.write" || n.data.wtype === "doc.update") return [item, { label: `${title}: path written`, value: nodeRef(n, named).replace(/\}\}$/, ".path}}"), icon: "description" }];
+        // A Run in terminal node also gives the command's exit code.
+        if (n.data.wtype === "terminal.run" || n.data.wtype === "repo.command") return [item, { label: `${title}: exit code`, value: nodeRef(n, named).replace(/\}\}$/, ".code}}"), icon: "tag" }];
         return [item];
       }) },
       { section: "Variables", items: vars.map((v) => ({ label: v, value: `{{var.${v}}}`, icon: "variables" })) },

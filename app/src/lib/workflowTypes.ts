@@ -5,8 +5,9 @@ export type NodeCategory = "when" | "operator" | "do";
 export type TriggerType = "trigger.manual" | "trigger.schedule" | "trigger.always" | "trigger.file" | "trigger.vault" | "trigger.repo" | "trigger.calendar";
 /** OPERATOR node types. filter is legacy (superseded by op.if = IF). */
 export type OperatorType = "op.if" | "op.case" | "op.aggregate" | "op.set_var" | "filter";
-/** DO node types (stored type strings never change: agent = Ask an echo, vault.write = Write a doc, repo.command = Run in terminal). */
-export type DoType = "agent" | "vault.write" | "doc.update" | "repo.command";
+/** DO node types (stored type strings never change: agent = Ask an echo, vault.write = Write a doc). repo.command is the
+ * older Run in terminal (superseded by terminal.run). */
+export type DoType = "agent" | "vault.write" | "doc.update" | "terminal.run" | "repo.command";
 export type WfNodeType = TriggerType | OperatorType | DoType;
 
 export interface WfNode {

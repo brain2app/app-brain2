@@ -78,7 +78,7 @@ Every node type belongs to one category (``NODE_TYPES``), shown in the editor in
 
 WHEN        trigger.manual · trigger.schedule · trigger.always · trigger.file · trigger.repo · trigger.calendar · (legacy) trigger.vault
 OPERATORS   op.if · op.case · op.aggregate · op.set_var · (legacy) filter
-DO          agent · vault.write · repo.command
+DO          vault.write · doc.update · agent · terminal.run · (legacy) repo.command
 
 SET VARIABLE (``op.set_var``, rules and the global store in ``setvar.py``) sets ``{{var.NAME}}`` for the rest of the
 run; with the ``global`` scope (default) it is also kept in ``internal-workflows/vars.json`` and seen by every later
@@ -97,6 +97,11 @@ Ask an echo (``agent``, rules in ``askecho.py``) sends a prompt to an API or ter
 and the workflow context, waits at most ``timeout_min`` (default 60) and passes on its full output or its last
 message. A non-zero exit fails the step with the end of the output; runs asking the same terminal echo are queued.
 
+Run in terminal (``terminal.run``, rules in ``runterm.py``) types a command into a visible BRAIN2 terminal (the
+workflow's shared tab, a new tab or the repo's tab) in a vault, a repo or a folder path, with the run's variables
+exported first. Its output is what the command printed, its exit code is ``{{node.<id>.code}}``; a non-zero code fails
+the step unless ``fail_on_nonzero`` is off. Older ``repo.command`` nodes run exactly as before until edited.
+
 Stored type strings never change, so older workflow files keep loading. ``RESERVED_TYPES`` lists the ids
 that later node kinds will use; they are rejected until their node is implemented.
 """
@@ -110,6 +115,7 @@ import threading
 import time
 import uuid
 from collections import deque
+from concurrent.futures import TimeoutError as FutureTimeout
 from datetime import datetime, timedelta, timezone
 from fnmatch import fnmatch
 from pathlib import Path
@@ -125,6 +131,7 @@ from . import conditions as condlib
 from . import cron as cronlib
 from . import filewatch as filelib
 from . import repowatch as repolib
+from . import runterm as termlib
 from . import setvar as varlib
 from . import updatedoc as updlib
 from . import writedoc as doclib
@@ -151,13 +158,13 @@ NODE_TYPES: dict[str, str] = {
     "agent": DO,  # Ask an echo
     "vault.write": DO,  # Write a doc
     "doc.update": DO,  # Update a doc: append / prepend / replace / a heading's section of a note (updatedoc.py)
-    "repo.command": DO,  # Run in terminal (legacy storage, superseded by terminal.run)
+    "terminal.run": DO,  # Run in terminal: a command in a visible terminal, in a vault / repo / folder (runterm.py)
+    "repo.command": DO,  # legacy: Run in terminal in a repo's terminal, superseded by terminal.run
 }
 
 # Ids reserved for node kinds that are not implemented yet: still rejected by validation.
 RESERVED_TYPES: dict[str, str] = {
     "trigger.message": WHEN,
-    "terminal.run": DO,
     "do.beep": DO,
     "do.open_file": DO,
 }
@@ -201,7 +208,7 @@ MAX_RUNS = 50
 MANUAL, AUTOMATIC = "manual", "automatic"
 MANUAL_LABEL = "Run now"
 VAR_RE = re.compile(r"\{\{\s*([^{}]+?)\s*\}\}")
-NODE_REF_RE = re.compile(r'node\.(?:"([^"]+)"|([\w-]+))(?:\.(output|exit|name|case|path))?')
+NODE_REF_RE = re.compile(r'node\.(?:"([^"]+)"|([\w-]+))(?:\.(output|exit|name|case|path|code))?')
 VAR_REF_RE = re.compile(r"var\.([\w-]+)")
 CLOCK_REF_RE = re.compile(r"clock\.([\w-]+)\.(time|date|datetime)")
 TRIGGER_REF_RE = re.compile(r"trigger\.([\w-]+)")
@@ -249,6 +256,8 @@ class RunContext:
         self.clock = clock
         # The global variables (SET VARIABLE, scope global), read when a {{var.NAME}} isn't one of this run's.
         self.global_vars: Callable[[], dict[str, str]] | None = None
+        self.run_id = ""
+        self.stop: threading.Event | None = None  # set when the user stops the run (long steps check it)
 
     def record(self, node: dict[str, Any], output: str, exit_: str = DEFAULT_EXIT,
                extra: dict[str, str] | None = None) -> None:
@@ -311,13 +320,15 @@ class Stop(Exception):
 
 class WorkflowService:
     def __init__(self, home: Path, publish: Callable[[dict], None], *, vaults=None, repos=None, echoes=None,
-                 calendars=None, clocks=None, clock: Callable[[], datetime] | None = None):
+                 calendars=None, clocks=None, terminals=None, clock: Callable[[], datetime] | None = None):
         self.root = Path(home) / "internal-workflows"
         self.publish = publish
         self.vaults = vaults
         self.repos = repos
         self.echoes = echoes
         self.calendars = calendars
+        self.terminals = terminals  # TerminalManager: Run in terminal steps type into visible terminals
+        self._term_locks: dict[str, threading.Lock] = {}  # terminal key -> its turn (Run in terminal steps)
         self.clocks = clocks  # ClockService: user clocks in other timezones (schedules pick one)
         self.clock = clock or (lambda: datetime.now().astimezone())
         self._lock = threading.Lock()
@@ -522,6 +533,13 @@ class WorkflowService:
                     updlib.normalize(n["data"])
                 except updlib.UpdateDocError as e:
                     raise WorkflowError(f"{node_name(n) or 'Update a doc'}: {e}") from None
+            elif n["type"] in ("terminal.run", "repo.command"):
+                if not isinstance(n.get("data"), dict):
+                    n["data"] = {}
+                try:
+                    termlib.check(n["type"], n["data"])
+                except termlib.RunTerminalError as e:
+                    raise WorkflowError(f"{node_name(n) or 'Run in terminal'}: {e}") from None
         types = {n["id"]: n["type"] for n in nodes}
         edges = []
         seen: set[tuple[str, str, str]] = set()
@@ -638,7 +656,11 @@ class WorkflowService:
             runs = [r for r in self.runs(run["workflow_id"]) if r["id"] != run["id"]]
             runs.insert(0, run)
             self.root.mkdir(parents=True, exist_ok=True)
-            self._runs_file(run["workflow_id"]).write_text(json.dumps(runs[:MAX_RUNS], ensure_ascii=False), encoding="utf-8")
+            # Written to a temporary file and swapped in, so a reader never sees a half-written list.
+            path = self._runs_file(run["workflow_id"])
+            tmp = path.with_name(f".{path.name}.tmp")
+            tmp.write_text(json.dumps(runs[:MAX_RUNS], ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, path)
         self.publish({"type": "workflow.run", "workflow_id": run["workflow_id"], "run": run})
 
     def start(self, wid: str, trigger_id: str | None = None, payload: str = "", label: str = MANUAL_LABEL,
@@ -807,6 +829,7 @@ class WorkflowService:
             flag = self._stops.get(run["id"]) or threading.Event()
         ctx = RunContext(payload, self._clock_value, trigger_data)
         ctx.global_vars = self.variables.values
+        ctx.run_id, ctx.stop = run["id"], flag
         queue: deque[tuple[str, str, str]] = deque()  # (node, input, the node the input came from)
         # join node -> (source, input) that arrived, waiting for the other branches
         joins: dict[str, list[tuple[str, str]]] = {}
@@ -1059,6 +1082,8 @@ class WorkflowService:
             return self._write_step(wf, node, vars, ctx)
         if kind == "doc.update":
             return self._update_step(wf, node, vars, ctx)
+        if kind == "terminal.run" or (kind == "repo.command" and not termlib.is_legacy(kind, d)):
+            return self._terminal_step(wf, node, vars, ctx)
         if kind == "repo.command":
             if not self.repos or not d.get("repo_id") or not (d.get("command") or "").strip():
                 raise WorkflowError("Pick the repo and the command to run")
@@ -1067,8 +1092,121 @@ class WorkflowService:
             res = self.repos.run_in_repo(d["repo_id"], render(d["command"], vars, ctx), **more)
             if res.get("code"):
                 raise WorkflowError(res.get("error") or f"The command stopped with exit code {res['code']}")
-            return res.get("output") or ""
+            return termlib.cap(termlib.clean_output(res.get("output") or "", res.get("job_id"))), DEFAULT_EXIT, {"code": "0"}
         raise WorkflowError(f"{kind} can't run as a step")
+
+    def _terminal_folder(self, d: dict[str, Any], label: str, vars: dict[str, str], ctx: RunContext) -> str:
+        """Where a Run in terminal step runs: its vault, repo or folder path; the home folder when none is set."""
+        f = d["folder"]
+        if not f:
+            return str(Path.home())
+        try:
+            if f["kind"] == "vault":
+                if not self.vaults:
+                    raise WorkflowError(f"{label}: Vaults aren't available here")
+                return str(self.vaults.root(f["id"]))
+            if f["kind"] == "repo":
+                if not self.repos:
+                    raise WorkflowError(f"{label}: Repos aren't available here")
+                p = Path(self.repos.path(f["id"]))
+                if not p.is_dir():
+                    raise WorkflowError(f"{label}: The repo's folder is missing: {p}")
+                return str(p)
+            return str(termlib.resolve_path(render(f["path"], vars, ctx)))
+        except WorkflowError:
+            raise
+        except termlib.RunTerminalError as e:
+            raise WorkflowError(f"{label}: {e}") from None
+        except Exception as e:  # noqa: BLE001 - a vault / repo that was removed
+            what = "vault" if f["kind"] == "vault" else "repo"
+            if getattr(e, "status", None) == 404 or "not found" in str(e).lower():
+                raise WorkflowError(f"{label}: The {what} picked as the folder doesn't exist any more") from None
+            raise WorkflowError(f"{label}: {e}") from None
+
+    def _term_lock(self, key: str) -> threading.Lock:
+        with self._lock:
+            return self._term_locks.setdefault(key, threading.Lock())
+
+    def _terminal_step(self, wf: dict, node: dict, vars: dict[str, str],
+                       ctx: RunContext) -> tuple[str, str, dict[str, str]]:
+        """Run in terminal (runterm.py): types the command into a visible terminal (the workflow's, a new one or
+        the repo's) in the step's folder, with the run's variables exported first, and waits for its exit code
+        (at most the node's timeout, its turn in a busy terminal included). The output is what the command
+        printed; a non-zero exit code fails the step unless the node allows it."""
+        label = node_name(node) or "Run in terminal"
+        try:
+            d = termlib.normalize(dict(node.get("data") or {}))
+        except termlib.RunTerminalError as e:
+            raise WorkflowError(f"{label}: {e}") from None
+        command = render(d["command"], vars, ctx).strip()
+        if not command:
+            raise WorkflowError(f"{label}: Type the command to run")
+        folder = self._terminal_folder(d, label, vars, ctx)
+        mode = d["terminal"]
+        try:
+            if mode == "repo":
+                if not self.repos:
+                    raise WorkflowError(f"{label}: Repos aren't available here")
+                repo_id = d["folder"]["id"]
+                key = f"repo:{repo_id}"
+                term = self.repos.terminal_for(repo_id, folder, self.repos.name(repo_id))
+            else:
+                if not self.terminals:
+                    raise WorkflowError(f"{label}: Terminals aren't available here")
+                key = termlib.terminal_key(wf["id"], mode, ctx.run_id or uuid.uuid4().hex[:8], node["id"])
+                term = self.terminals.create(cwd=folder, title=termlib.terminal_title(wf["name"], mode, label), key=key)
+        except WorkflowError:
+            raise
+        except Exception as e:  # noqa: BLE001 - a terminal that can't start
+            raise WorkflowError(f"{label}: The terminal could not start: {e}") from None
+        timeout = d["timeout_min"] * termlib.SECONDS_PER_MINUTE
+        deadline = time.monotonic() + timeout
+        stop = ctx.stop
+        lock = self._term_lock(key)
+        while not lock.acquire(timeout=min(0.25, max(0.0, deadline - time.monotonic()))):
+            if stop is not None and stop.is_set():
+                raise Stop("Stopped while waiting for the terminal")
+            if time.monotonic() >= deadline:
+                raise WorkflowError(f"{label}: The terminal was busy with another step for "
+                                    f"{asklib.duration(timeout)} (the timeout): the command never ran")
+        try:
+            env = self._step_env(ctx)
+            try:
+                job = term.run(command, cwd=folder, env=env or None)
+            except Exception as e:  # noqa: BLE001 - a closed terminal, a shell that can't run commands
+                raise WorkflowError(f"{label}: {e}") from None
+            while True:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    termlib.interrupt(term, job)
+                    end = asklib.tail(termlib.partial(term, job))
+                    raise WorkflowError(f"{label}: The command did not finish within {asklib.duration(timeout)} "
+                                        "(the timeout) and was interrupted"
+                                        + (f". Last lines of its output:\n{end}" if end else ""))
+                try:
+                    res = job.future.result(timeout=min(0.25, left))
+                    break
+                except FutureTimeout:
+                    if stop is not None and stop.is_set():
+                        termlib.interrupt(term, job)
+                        raise Stop("Stopped: the command was interrupted") from None
+        finally:
+            lock.release()
+        if mode == "repo" and self.repos:
+            try:
+                self.repos.publish({"type": "repo.changed", "repo_id": d["folder"]["id"]})
+            except Exception:  # noqa: BLE001 - only a refresh hint
+                pass
+        code = res.get("code")
+        code = code if isinstance(code, int) else 1
+        output = termlib.cap(termlib.clean_output(res.get("output") or "", getattr(job, "id", None)))
+        if code != 0 and d["fail_on_nonzero"]:
+            end = asklib.tail(output)
+            msg = f"{label}: The command stopped with exit code {code}"
+            raise WorkflowError(f"{msg}. Last lines of its output:\n{end}" if end else f"{msg} (it printed nothing)")
+        extra = {"code": str(code), "folder": folder, "terminal_id": str(getattr(term, "id", "") or ""),
+                 "command": command[:2000]}
+        return output, DEFAULT_EXIT, {k: v for k, v in extra.items() if v}
 
     def _echo_info(self, echo_id: str, label: str) -> dict[str, Any] | None:
         """The echo a step asks (name, kind), or None when the echo service can't tell (test doubles)."""

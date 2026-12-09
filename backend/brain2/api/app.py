@@ -388,7 +388,8 @@ def create_app(
     calendars = CalendarService(db, accounts, bus.publish)
     boards = BoardService(db, config.home, bus.publish, gh)
     echoes = EchoService(config.home, terminals, keychain, bus.publish, http)
-    workflows = WorkflowService(config.home, bus.publish, vaults=vaults, repos=repos, echoes=echoes, calendars=calendars)
+    workflows = WorkflowService(config.home, bus.publish, vaults=vaults, repos=repos, echoes=echoes, calendars=calendars,
+                                terminals=terminals)
     terminals.env_provider = workflows.variables.values  # terminals opened from now on get the global variables
     bus.subscribe(workflows.on_event)
     clocks = ClockService(db, bus.publish, usage=workflows.clock_usage)

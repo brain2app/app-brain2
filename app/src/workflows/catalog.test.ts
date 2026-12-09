@@ -47,6 +47,10 @@ describe("node registry", () => {
     expect(paletteSections()[2].items[0].kind?.type).toBe("vault.write");
     expect(kindOf("vault.write").order).toBe(10);
     expect(labels("operator")).toEqual(["IF", "CASE", "AGGREGATE TEXT", "SET VARIABLE"]);
+    // Run in terminal takes the fourth DO slot with its new type; the older repo.command is legacy.
+    expect(paletteSections()[2].items[3].kind?.type).toBe("terminal.run");
+    expect(kindOf("terminal.run").order).toBe(40);
+    expect(kindOf("repo.command").label).toBe("Run in terminal");
   });
 
   it("keeps Message as a disabled coming-soon placeholder", () => {
@@ -57,7 +61,7 @@ describe("node registry", () => {
 
   it("flags legacy types and leaves them out of the palette, keeping their stored type strings", () => {
     const legacy = CATALOG.filter((k) => k.legacy).map((k) => k.type);
-    expect(legacy.sort()).toEqual(["filter", "trigger.vault"]);
+    expect(legacy.sort()).toEqual(["filter", "repo.command", "trigger.vault"]);
     const offered = paletteSections().flatMap((s) => s.items.map((i) => i.kind?.type)).filter(Boolean);
     for (const t of legacy) expect(offered).not.toContain(t);
     // Every stored type from before wave 4 is still known.
