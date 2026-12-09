@@ -389,6 +389,35 @@ class WorkflowService:
         # run lists, scheduler state and other files are not workflows
         return [f for f in self.root.glob("*.json") if not f.name.endswith(".runs.json") and WF_ID_RE.fullmatch(f.stem)]
 
+    def _adopt_odd_files(self) -> None:
+        """A workflow file whose name is not a valid id (copied in by hand, or from an older build) gets a new
+        id and is renamed to it, with its run list, instead of being skipped silently. Only files that look
+        like a workflow (a name and a node list) are touched: vars.json, state.json, monitor.json and the
+        like are left alone."""
+        if not self.root.is_dir():
+            return
+        for f in self.root.glob("*.json"):
+            if f.name.endswith(".runs.json") or f.name.startswith(".") or WF_ID_RE.fullmatch(f.stem):
+                continue
+            try:
+                wf = json.loads(f.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not (isinstance(wf, dict) and isinstance(wf.get("nodes"), list) and isinstance(wf.get("name"), str)):
+                continue
+            with self._lock:
+                if not f.is_file():
+                    continue
+                wf["id"] = uuid.uuid4().hex[:12]
+                wf.setdefault("edges", [])
+                wf["updated_at"] = now_iso()
+                self._save(wf)
+                runs = f.with_name(f"{f.stem}.runs.json")
+                if runs.is_file():
+                    os.replace(runs, self._runs_file(wf["id"]))
+                f.unlink()
+            self.publish({"type": "workflows.changed"})
+
     def _workflows(self) -> list[dict[str, Any]]:
         """Every readable workflow file, as stored, in the user's order."""
         out = []
@@ -424,6 +453,7 @@ class WorkflowService:
     def refresh_registry(self, force: bool = False) -> None:
         """Rebuild the registry from the workflow files when they changed on disk (startup, files changed
         outside the app, e.g. a sync); cheap when nothing changed (only the files are stat'ed)."""
+        self._adopt_odd_files()
         if not force and self._files_signature() == self._files_sig:
             return
         with self._lock:
@@ -638,7 +668,7 @@ class WorkflowService:
         d["cron"] = " ".join(raw.split())
 
     def create(self, data: dict[str, Any]) -> dict[str, Any]:
-        wf = {"name": data.get("name"), "enabled": False, "nodes": data.get("nodes") or [
+        wf = {"name": data.get("name"), "enabled": bool(data.get("enabled")), "nodes": data.get("nodes") or [
             {"id": "t1", "type": "trigger.manual", "x": 80, "y": 160, "data": {}},
         ], "edges": data.get("edges") or []}
         self._check(wf)
@@ -649,6 +679,8 @@ class WorkflowService:
             self._save(wf)
             self.registry.sync(wf)
             self._note_own_write(wf["id"])
+        if wf["enabled"]:
+            self._wake.set()  # an Always on loop or schedule starts at the next tick
         self.publish({"type": "workflows.changed"})
         return wf
 

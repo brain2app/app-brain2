@@ -549,3 +549,36 @@ def test_max_steps_cap_kept(env):
     run = env.wf.start(wf["id"], wait=True)
     assert run["status"] == "stopped" and len(run["steps"]) == W.MAX_STEPS + 1
     assert json.loads((env.wf.root / f"{wf['id']}.runs.json").read_text())[0]["id"] == run["id"]
+
+
+def test_create_honors_enabled(env):
+    """#59: POST /api/workflows keeps `enabled` as sent; it is off when not sent; duplicates start off."""
+    on = env.post("/api/workflows", json={"name": "On", "enabled": True}).json()
+    assert on["enabled"] is True and env.get(f"/api/workflows/{on['id']}").json()["enabled"] is True
+    assert env.post("/api/workflows", json={"name": "Off", "enabled": False}).json()["enabled"] is False
+    assert env.post("/api/workflows", json={"name": "Default"}).json()["enabled"] is False
+    assert env.post(f"/api/workflows/{on['id']}/duplicate").json()["enabled"] is False
+
+
+def test_workflow_file_with_odd_name_is_adopted_not_skipped(env):
+    """#58: a workflow file whose name is not a valid id gets a new id (with its runs) instead of vanishing;
+    other JSON files in the folder are left alone."""
+    import json
+
+    root = env.wf.root
+    root.mkdir(parents=True, exist_ok=True)
+    nodes = [{"id": "t1", "type": "trigger.manual", "x": 0, "y": 0, "data": {}}]
+    (root / "My Workflow.json").write_text(json.dumps({"id": "My Workflow", "name": "Hand made", "nodes": nodes, "edges": []}))
+    (root / "My Workflow.runs.json").write_text(json.dumps([{"id": "r1", "status": "ok"}]))
+    (root / "notes.json").write_text(json.dumps({"something": "else"}))
+    (root / "broken.json").write_text("{not json")
+
+    listed = [w for w in env.get("/api/workflows").json() if w["name"] == "Hand made"]
+    assert len(listed) == 1
+    wid = listed[0]["id"]
+    assert W.WF_ID_RE.fullmatch(wid)
+    assert (root / f"{wid}.json").is_file() and (root / f"{wid}.runs.json").is_file()
+    assert not (root / "My Workflow.json").exists() and not (root / "My Workflow.runs.json").exists()
+    assert (root / "notes.json").read_text() == json.dumps({"something": "else"})
+    assert (root / "broken.json").read_text() == "{not json"
+    assert env.get(f"/api/workflows/{wid}").json()["name"] == "Hand made"
