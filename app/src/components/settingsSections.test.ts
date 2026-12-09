@@ -81,9 +81,10 @@ describe("old settings labels are gone", () => {
   });
 
   it("native Options menu uses the new names", () => {
-    const main = SOURCES.find(([p]) => p.endsWith("electron/main.cjs"))![1];
-    for (const label of ["Files & Links…", "Sync & Backup…", "Account connectors…", "Vaults…", "About BRAIN2"]) {
-      expect(main).toContain(`label: "${label}"`);
+    const menu = SOURCES.find(([p]) => p.endsWith("electron/optionsMenu.cjs"))![1];
+    for (const label of ["Files & Links…", "Sync & Backup…", "Account connectors…", "Vaults…", "Clocks…"]) {
+      expect(menu).toContain(`"${label}"`);
     }
+    expect(menu).toContain('label: "About BRAIN2"');
   });
 });

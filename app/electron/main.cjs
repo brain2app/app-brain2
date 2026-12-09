@@ -10,6 +10,7 @@ const { createNotifyHandler, registerNotifyIpc } = require("./notify.cjs");
 const { setupBackground } = require("./background.cjs");
 const { detectLinuxTray, setupTray } = require("./tray.cjs");
 const { stopProcess } = require("./backendProcess.cjs");
+const { optionsSubmenu } = require("./optionsMenu.cjs");
 
 const isMac = process.platform === "darwin";
 const isWin = process.platform === "win32";
@@ -209,20 +210,7 @@ function sendMenu(action, payload) {
 function buildMenu() {
   const options = {
     label: "Options",
-    submenu: [
-      { label: "Settings…", accelerator: "CmdOrCtrl+,", click: () => sendMenu("settings", "general") },
-      { type: "separator" },
-      { label: "Files & Links…", click: () => sendMenu("settings", "files") },
-      { label: "Sync & Backup…", click: () => sendMenu("settings", "sync") },
-      { label: "Account connectors…", click: () => sendMenu("settings", "connectors") },
-      { label: "Vaults…", click: () => sendMenu("settings", "vaults") },
-      { type: "separator" },
-      { label: "Appearance…", click: () => sendMenu("settings", "general") },
-      { label: "Terminal…", click: () => sendMenu("settings", "terminal") },
-      { label: "Editor…", click: () => sendMenu("settings", "editor") },
-      { type: "separator" },
-      { label: "About BRAIN2", click: () => sendMenu("settings", "about") },
-    ],
+    submenu: optionsSubmenu((id) => sendMenu("settings", id)),
   };
   const template = [
     ...(isMac

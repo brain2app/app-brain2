@@ -18,7 +18,7 @@ const code = (text: string) => text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^
 describe("wording", () => {
   it("names the product BRAIN2 in labels", () => {
     expect(ABOUT_SECTION).toMatchObject({ id: "about", label: "About BRAIN2" });
-    expect(SOURCES["/electron/main.cjs"]).toContain('"About BRAIN2"');
+    expect(SOURCES["/electron/optionsMenu.cjs"]).toContain('"About BRAIN2"');
   });
 
   it("keeps the skin ids and spells every skin name as a name", () => {
