@@ -230,3 +230,14 @@
 .wf-calevent-slot > .input[type="date"] { flex: 1 1 auto; min-width: 0; }
 .wf-calevent-slot > .input[type="time"] { flex: 0 0 120px; }
 .wf-calevent-dot { flex-shrink: 0; width: 8px; height: 8px; border-radius: 50%; margin: 0 4px; }
+
+/* Beep a sound (do.beep) inspector */
+.wf-beep .segmented { margin: 0; border: 1px solid var(--border); background: var(--bg-primary); }
+.wf-beep .segmented button.active { background: color-mix(in srgb, var(--accent) 16%, var(--bg-primary)); color: var(--text-normal); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent); }
+.wf-beep-sounds { flex-wrap: wrap; }
+.wf-beep-sounds button { flex: 1 1 calc(50% - 3px); white-space: nowrap; }
+.wf-beep-repeat { flex: 1; }
+.wf-beep-repeat button { min-width: 0; font-variant-numeric: tabular-nums; }
+.wf-beep .segmented button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.wf-beep-play { flex-shrink: 0; }
+.wf-beep-perm { align-self: flex-start; }

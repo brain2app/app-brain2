@@ -12,6 +12,12 @@ interface Bridge {
   setIcon?(pngDataUrl: string): void;
   renderPdf?(html: string, options: Record<string, unknown>): Promise<Uint8Array>;
   savePdf?(bytes: Uint8Array, defaultName: string): Promise<string | null>;
+  /** Workflow notifications: true for the first window (or main) that claims an event id. */
+  claimNotify?(id: string): Promise<boolean>;
+  /** The OS alert sound, `repeat` times. */
+  systemBeep?(repeat?: number): Promise<void>;
+  /** A native notification (silent). */
+  showNotification?(title: string, body: string): Promise<boolean>;
   onMenu(cb: (action: string, payload?: string) => void): () => void;
 }
 

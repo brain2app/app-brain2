@@ -6,6 +6,7 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const net = require("node:net");
 const path = require("node:path");
+const { registerNotifyIpc, startNotifyBridge } = require("./notify.cjs");
 
 const isMac = process.platform === "darwin";
 const isWin = process.platform === "win32";
@@ -310,6 +311,9 @@ ipcMain.handle("brain2:open-external", (_e, url) => {
   if (typeof url === "string" && /^https?:|^mailto:/.test(url)) shell.openExternal(url);
 });
 
+// Workflow notifications (Beep a sound): claim / OS beep / native notification for the windows.
+registerNotifyIpc();
+
 // ---------------------------------------------------------------- lifecycle
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
@@ -341,6 +345,8 @@ if (!gotLock) {
       return;
     }
     buildMenu();
+    // Beeps of workflows that run while no window is open are played by main.
+    startNotifyBridge(() => backendConfig);
     // Only grant what the UI needs: installed-font listing (settings), clipboard, fullscreen.
     const ALLOWED = new Set(["local-fonts", "clipboard-sanitized-write", "clipboard-read", "fullscreen"]);
     session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(ALLOWED.has(permission)));

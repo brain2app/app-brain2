@@ -39,7 +39,7 @@ describe("node registry", () => {
 
   it("shows the implemented nodes in the palette", () => {
     expect(labels("when")).toEqual(["Run manually", "On Schedule", "Always on", "File changed", "Repo changed", "Calendar event", "Message"]);
-    expect(labels("do")).toEqual(["Write a doc", "Ask an echo", "Run in terminal"]);
+    expect(labels("do")).toEqual(["Write a doc", "Ask an echo", "Run in terminal", "Beep a sound"]);
   });
 
   it("keeps Message as a disabled coming-soon placeholder", () => {
@@ -97,6 +97,10 @@ describe("node registry", () => {
       .toBe("app · current branch · every 1 min");
     expect(summary({ id: "r", type: "trigger.repo", x: 0, y: 0, data: { source: "remote", url: "git@github.com:me/app.git", branch: "main", watch_seconds: 30 } }, names))
       .toBe("me/app · main · every 30 s");
+    // Beep a sound: the sound, how many times and the message.
+    expect(summary({ id: "b", type: "do.beep", x: 0, y: 0, data: {} }, names)).toBe("Chime");
+    expect(summary({ id: "b", type: "do.beep", x: 0, y: 0, data: { sound: "alert", repeat: 3, message: "Build done" } }, names)).toBe("Alert ×3 · “Build done”");
+    expect(summary({ id: "b", type: "do.beep", x: 0, y: 0, data: { sound: "custom" } }, names)).toBe("Pick a sound file");
   });
 
   it("gives every palette entry a label, an icon and a small description, and unique types", () => {

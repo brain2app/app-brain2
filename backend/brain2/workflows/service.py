@@ -99,6 +99,7 @@ from typing import Any, Callable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import always as alwayslib
+from . import beep as beeplib
 from . import calevent as calevlib
 from . import cron as cronlib
 from . import filewatch as filelib
@@ -122,6 +123,7 @@ NODE_TYPES: dict[str, str] = {
     "agent": DO,  # Ask an echo
     "vault.write": DO,  # Write a doc
     "repo.command": DO,  # Run in terminal (legacy storage, superseded by terminal.run)
+    "do.beep": DO,  # Beep a sound: publishes workflow.notify, the app plays it (beep.py)
 }
 
 # Ids reserved for node kinds that are not implemented yet: still rejected by validation.
@@ -133,7 +135,6 @@ RESERVED_TYPES: dict[str, str] = {
     "op.set_var": OPERATOR,
     "doc.update": DO,
     "terminal.run": DO,
-    "do.beep": DO,
     "do.open_file": DO,
 }
 
@@ -221,6 +222,7 @@ class RunContext:
         self.trigger_data = trigger_data or {}  # named parts of the trigger payload, e.g. File changed's path
         self.inputs: list[str] = []
         self.clock = clock
+        self.run_id: str | None = None
 
     def record(self, node: dict[str, Any], output: str, exit_: str = DEFAULT_EXIT) -> None:
         self.nodes.pop(node["id"], None)  # re-insert: the latest run of a node is the last entry
@@ -428,6 +430,13 @@ class WorkflowService:
                     calevlib.normalize(n["data"])
                 except calevlib.CalendarTriggerError as e:
                     raise WorkflowError(f"{node_name(n) or 'Calendar event'}: {e}") from None
+            elif n["type"] == "do.beep":
+                if not isinstance(n.get("data"), dict):
+                    n["data"] = {}
+                try:
+                    beeplib.normalize(n["data"])
+                except beeplib.BeepError as e:
+                    raise WorkflowError(f"{node_name(n) or 'Beep a sound'}: {e}") from None
         types = {n["id"]: n["type"] for n in nodes}
         edges = []
         seen: set[tuple[str, str, str]] = set()
@@ -712,6 +721,7 @@ class WorkflowService:
         with self._runs_lock:
             flag = self._stops.get(run["id"]) or threading.Event()
         ctx = RunContext(payload, self._clock_value, trigger_data)
+        ctx.run_id = run.get("id")
         queue: deque[tuple[str, str]] = deque()
         joins: dict[str, list[str]] = {}  # join node -> inputs that arrived, waiting for the other branches
         for s in starts:
@@ -972,6 +982,15 @@ class WorkflowService:
             if res.get("code"):
                 raise WorkflowError(res.get("error") or f"The command stopped with exit code {res['code']}")
             return res.get("output") or ""
+        if kind == "do.beep":
+            # Publish and finish at once: the app plays the sound, the step never waits for it.
+            message = render(d.get("message") or "", vars, ctx) if d.get("message") else ""
+            try:
+                ev = beeplib.event(d, message, workflow=wf, node_id=node["id"], run_id=ctx.run_id)
+            except beeplib.BeepError as e:
+                raise WorkflowError(str(e)) from None
+            self.publish(ev)
+            return beeplib.output(ev)
         raise WorkflowError(f"{kind} can't run as a step")
 
     # ------------------------------------------------------------ automatic triggers
