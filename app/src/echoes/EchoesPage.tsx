@@ -13,6 +13,7 @@ import { LinkResolver } from "../lib/links";
 import { type MenuItem, confirmDialog, promptDialog, reportError, useApp } from "../store";
 import { useTerminals } from "../terminal/store";
 import { EffortPicker, ModelPicker, groupModels } from "./ModelPicker";
+import { ECHO_CHAT, takePendingChat } from "./settingsActions";
 import { useEchoes } from "./store";
 
 /** Reasoning levels an OpenAI-compatible API takes as ``reasoning_effort``. */
@@ -115,6 +116,11 @@ export function EchoesHome() {
                 <strong>{e.name}</strong>
                 <span className="muted small board-card-sub">{describeEcho(e)}</span>
                 <span className="kind-badge">{KIND_LABEL[e.kind]}</span>
+                {e.key_missing && (
+                  <span className="kind-badge echo-key-missing" title="Synced from another computer: set its API key on this one">
+                    <Icon name="key_off" size={12} /> API key missing
+                  </span>
+                )}
                 <div className="echo-card-actions" onClick={(ev) => ev.stopPropagation()}>
                   <button className="icon-button" title="Edit" onClick={() => navigate({ module: "echo", echoId: e.id })}>
                     <Icon name="edit" size={18} />
@@ -368,7 +374,7 @@ async function pickPromptFile(current?: string): Promise<string | null> {
   if (bridge.pickFile && window.brain2?.pickFile) {
     return bridge.pickFile({
       defaultPath: current,
-      filters: [{ name: "Text and markdown", extensions: ["md", "markdown", "txt", "mdx", "json", "yaml", "yml", "toml"] }, { name: "All files", extensions: ["*"] }],
+      filters: [{ name: "Text and Markdown", extensions: ["md", "markdown", "txt", "mdx", "json", "yaml", "yml", "toml"] }, { name: "All files", extensions: ["*"] }],
     });
   }
   return promptDialog("File path", { value: current ?? "", okLabel: "Use file" });
@@ -502,6 +508,18 @@ function EchoEditor({ echo }: { echo: EchoInfo }) {
           </label>
           <input id="echo-name-edit" className="input" maxLength={NAME_MAX} value={draft.name} onChange={(e) => change({ name: e.target.value })} />
           {!draft.name.trim() && <p className="danger-text small">The agent needs a name.</p>}
+          {echo.key_missing && (
+            <div className="form-warning echo-key-warning" role="alert">
+              <Icon name="key_off" size={18} />
+              <div>
+                <strong>API key missing on this computer</strong>
+                <p className="muted small">This agent came from Sync &amp; Backup. API keys are never synced: set the key again to use it here.</p>
+              </div>
+              <button className="btn btn-small" onClick={() => changeKey(echo)}>
+                <Icon name="key" size={16} /> Set API key…
+              </button>
+            </div>
+          )}
 
           {textField("purpose", "Purpose / description", "Why this agent exists and what it should do")}
           {textField("personality", "Personality", "How it talks and behaves")}
@@ -595,6 +613,7 @@ async function changeKey(echo: EchoInfo) {
   if (!key) return;
   try {
     await echoApi.update(echo.id, { api_key: key });
+    await useEchoes.getState().load();
     useApp.getState().toast("API key updated");
   } catch (e) {
     reportError(e);
@@ -608,6 +627,24 @@ function TryEcho({ echo, beforeRun }: { echo: EchoInfo; beforeRun: () => Promise
   const [prompt, setPrompt] = useState("");
   const [running, setRunning] = useState(false);
   const [output, setOutput] = useState<string | null>(null);
+  const [flash, setFlash] = useState(false);
+  const boxRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  // "Chat" from Settings → Echoes: bring the task box into view and focus it (on open, or when already open).
+  useEffect(() => {
+    const focus = () => {
+      boxRef.current?.scrollIntoView({ block: "center", behavior: "smooth" });
+      inputRef.current?.focus({ preventScroll: true });
+      setFlash(false);
+      requestAnimationFrame(() => setFlash(true));
+    };
+    if (takePendingChat(echo.id)) focus();
+    const onChat = (ev: Event) => {
+      if ((ev as CustomEvent<string>).detail === echo.id && takePendingChat(echo.id)) focus();
+    };
+    window.addEventListener(ECHO_CHAT, onChat);
+    return () => window.removeEventListener(ECHO_CHAT, onChat);
+  }, [echo.id]);
   const run = async () => {
     if (!prompt.trim()) return;
     setRunning(true);
@@ -628,12 +665,12 @@ function TryEcho({ echo, beforeRun }: { echo: EchoInfo; beforeRun: () => Promise
     }
   };
   return (
-    <div className="echo-field echo-try">
+    <div ref={boxRef} onAnimationEnd={() => setFlash(false)} className={`echo-field echo-try${flash ? " is-chat-focus" : ""}`} data-testid="echo-try">
       <span className="field-label">
         Try it <span className="muted tiny">{echo.kind === "terminal" ? "runs in a terminal tab named after the agent" : "the answer appears below"}</span>
       </span>
       <div className="row">
-        <textarea className="input" rows={2} value={prompt} placeholder="Ask the agent to do something…" onChange={(e) => setPrompt(e.target.value)}
+        <textarea ref={inputRef} className="input" rows={2} value={prompt} placeholder="Ask the agent to do something…" onChange={(e) => setPrompt(e.target.value)}
           onKeyDown={(e) => (e.metaKey || e.ctrlKey) && e.key === "Enter" && run()} />
         <button className="btn btn-primary" disabled={running || !prompt.trim()} onClick={run}>
           <Icon name={running ? "hourglass_top" : "play_arrow"} size={18} /> {running ? "Running…" : "Run"}

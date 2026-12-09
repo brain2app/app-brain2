@@ -197,6 +197,29 @@ export interface VaultGitStatus {
   branch: string | null;
   changes: number;
   last_sync: string | null;
+  /** Branch the vault syncs to: brain2-vaults/<vault>/main. */
+  sync_branch?: string;
+  /** The vault still syncs on the old "main" scheme: its next sync creates sync_branch (main stays untouched). */
+  migration_pending?: boolean;
+  /** A sync stopped half-way (on a sync/… work branch): "Sync now" resumes it. */
+  interrupted?: boolean;
+  /** Last sync on the old "main" scheme, while the migration is pending. */
+  legacy_last_sync?: string | null;
+}
+
+/** Result of setting, changing or detaching a vault's repository. */
+export interface VaultGitAttachResult {
+  ok: boolean;
+  empty?: boolean;
+  branch?: string;
+  branch_exists?: boolean;
+  branches?: string[];
+  changed?: boolean;
+  detached?: boolean;
+  /** Branches other vaults on this computer sync to in this repository (never offered in the picker). */
+  used_branches?: string[];
+  /** The vault's old branch, when it had to move to a new one because another local vault uses it here. */
+  previous_branch?: string;
 }
 
 export interface Conflict {

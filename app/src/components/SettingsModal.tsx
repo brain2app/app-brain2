@@ -1,5 +1,4 @@
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
-import { api } from "../lib/api";
 import { bridge, isNativeMobile, modKey, saveServer } from "../lib/bridge";
 import {
   BASE_PALETTES, BASE_SKINS, BUNDLED_FONTS, COMMON_FONTS, THEME_TOKENS, activeCustomTheme, localFonts, newBlankTheme,
@@ -11,21 +10,17 @@ import { useApp } from "../store";
 import { Icon } from "./Icon";
 import { Modal } from "./Modal";
 import { VaultSettingsSection } from "../vaultSync";
+import { ConfigBackupSection } from "./ConfigBackupSection";
 import { ConnectorsSection } from "../connectors/ConnectorsSection";
+import { ClocksSection } from "./ClocksSection";
+import { WorkflowSettingsSection } from "./WorkflowSettingsSection";
+import { ReposSettingsSection } from "../repos/ReposSettingsSection";
+import { CalendarsSettingsSection } from "../calendars/CalendarsSettingsSection";
+import { BoardsSettingsSection } from "../boards/BoardsSettingsSection";
+import { EchoesSettingsSection } from "../echoes/EchoesSettingsSection";
+import { ABOUT_SECTION, REPO_URL, SITE_URL, settingsLabel, settingsNav } from "./settingsSections";
 import { SCHEMES, type TerminalLook, imageToDataUrl, lookOf, panelBackground, xtermTheme } from "../terminal/look";
 
-const SECTIONS: { id: string; label: string; icon: string; group: string }[] = [
-  { id: "general", label: "Appearance", icon: "palette", group: "System settings" },
-  { id: "terminal", label: "Terminal", icon: "terminal", group: "System settings" },
-  { id: "editor", label: "Editor", icon: "edit_note", group: "System settings" },
-  { id: "files", label: "Files & links", icon: "folder", group: "System settings" },
-  { id: "vaults", label: "Vault settings", icon: "inventory_2", group: "System settings" },
-  { id: "about", label: "About", icon: "info", group: "System settings" },
-  { id: "connectors", label: "Account connectors", icon: "hub", group: "Options" },
-  { id: "system-prompts", label: "System prompts", icon: "terminal", group: "Options" },
-  { id: "agent-prompts", label: "Agent prompts", icon: "smart_toy", group: "Options" },
-  { id: "sync", label: "Sync & data", icon: "sync", group: "Options" },
-];
 
 export const SKINS = SKIN_DEFS;
 
@@ -422,18 +417,40 @@ function CustomThemes({ settings, update }: { settings: Settings; update: (p: Pa
   );
 }
 
-function Coming({ title, items }: { title: string; items: string[] }) {
+function AboutSection() {
+  const open = (url: string) => (e: React.MouseEvent) => {
+    e.preventDefault();
+    void bridge.openExternal(url);
+  };
   return (
-    <div className="coming">
-      <Icon name="construction" size={32} />
-      <h3>{title}</h3>
-      <p className="muted">This area arrives in a later wave. Planned:</p>
-      <ul>
-        {items.map((i) => (
-          <li key={i}>{i}</li>
-        ))}
-      </ul>
-    </div>
+    <>
+      <h2>{ABOUT_SECTION.label}</h2>
+      <div className="about-links">
+        <a className="about-link" href={REPO_URL} onClick={open(REPO_URL)}>
+          <Icon name="code" size={20} />
+          <span className="about-link-text">
+            <strong>Source code</strong>
+            <span className="muted small">{REPO_URL.replace("https://", "")}</span>
+          </span>
+          <Icon name="open_in_new" size={16} className="about-link-out" />
+        </a>
+        <a className="about-link" href={SITE_URL} onClick={open(SITE_URL)}>
+          <Icon name="language" size={20} />
+          <span className="about-link-text">
+            <strong>Website</strong>
+            <span className="muted small">{SITE_URL.replace("https://", "")}</span>
+          </span>
+          <Icon name="open_in_new" size={16} className="about-link-out" />
+        </a>
+      </div>
+      {isNativeMobile && (
+        <p>
+          <button className="btn" onClick={() => (saveServer(null), location.reload())}>
+            <Icon name="link_off" size={16} /> Connect to another BRAIN2 server
+          </button>
+        </p>
+      )}
+    </>
   );
 }
 
@@ -441,32 +458,35 @@ export function SettingsModal() {
   const section = useApp((s) => s.settingsSection);
   const settings = useApp((s) => s.settings);
   const update = useApp((s) => s.updateSettings);
-  const [system, setSystem] = useState<Record<string, string> | null>(null);
-
-  useEffect(() => {
-    if (section) api.system().then(setSystem).catch(() => undefined);
-  }, [section]);
 
   if (!section) return null;
   const close = () => useApp.setState({ settingsSection: null });
   const go = (id: string) => useApp.setState({ settingsSection: id });
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => update({ [k]: v } as Partial<Settings>);
-  const groups = [...new Set(SECTIONS.map((s) => s.group))];
 
   return (
     <Modal onClose={close} className="modal-settings">
       <div className="settings">
         <nav className="settings-nav">
-          {groups.map((g) => (
-            <div key={g}>
-              <div className="settings-group">{g}</div>
-              {SECTIONS.filter((s) => s.group === g).map((s) => (
-                <button key={s.id} className={`settings-nav-item${section === s.id ? " active" : ""}`} onClick={() => go(s.id)}>
+          {settingsNav().map((g) => (
+            <div key={g.id} className="settings-nav-group" data-group={g.id}>
+              <div className="settings-group">{g.label}</div>
+              {g.sections.map((s) => (
+                <button key={s.id} data-section={s.id} className={`settings-nav-item${section === s.id ? " active" : ""}`} onClick={() => go(s.id)}>
                   <Icon name={s.icon} size={18} /> {s.label}
                 </button>
               ))}
             </div>
           ))}
+          <div className="settings-nav-bottom">
+            <button
+              data-section={ABOUT_SECTION.id}
+              className={`settings-nav-item${section === ABOUT_SECTION.id ? " active" : ""}`}
+              onClick={() => go(ABOUT_SECTION.id)}
+            >
+              <Icon name={ABOUT_SECTION.icon} size={18} /> {ABOUT_SECTION.label}
+            </button>
+          </div>
         </nav>
         <div className="settings-content">
           <button className="icon-button settings-close" onClick={close} aria-label="Close">
@@ -584,7 +604,7 @@ export function SettingsModal() {
           {section === "editor" && (
             <>
               <h2>Editor</h2>
-              <Row title="Default view for new tabs" description="Live preview hides markdown syntax except where you are editing.">
+              <Row title="Default view for new tabs" description="Live preview hides Markdown syntax except where you are editing.">
                 <select className="select" value={settings.defaultViewMode} onChange={(e) => set("defaultViewMode", e.target.value as Settings["defaultViewMode"])}>
                   <option value="live">Live preview</option>
                   <option value="source">Source mode</option>
@@ -638,7 +658,7 @@ export function SettingsModal() {
           )}
           {section === "files" && (
             <>
-              <h2>Files &amp; links</h2>
+              <h2>{settingsLabel("files")}</h2>
               <Row title="Default location for new notes">
                 <select className="select" value={settings.newNoteLocation} onChange={(e) => set("newNoteLocation", e.target.value as Settings["newNoteLocation"])}>
                   <option value="current">Same folder as current file</option>
@@ -661,44 +681,22 @@ export function SettingsModal() {
           )}
           {section === "terminal" && <TerminalSection />}
           {section === "vaults" && <VaultSettingsSection />}
-          {section === "about" && (
-            <>
-              <h2>About BRAIN2</h2>
-              <p className="muted">The Personal Assistant Harness. Free and open source — please credit BRAIN2 when you reuse it.</p>
-              {system && (
-                <div className="kv">
-                  <span>Version</span><code>{system.version}</code>
-                  <span>Home</span>
-                  <code className="link" onClick={() => bridge.openPath(system.home)}>{system.home}</code>
-                  <span>Your settings</span>
-                  <code className="link" title="Stored outside the app: updates never overwrite it" onClick={() => bridge.openPath(system.config_dir)}>
-                    {system.settings_file}
-                  </code>
-                  <span>Index (SQLite)</span><code>{system.db}</code>
-                  <span>Internal vaults</span><code>{system.internal_vaults}</code>
-                  <span>Platform</span><code>{system.platform} · Python {system.python}</code>
-                </div>
-              )}
-              {isNativeMobile && (
-                <p>
-                  <button className="btn" onClick={() => (saveServer(null), location.reload())}>
-                    <Icon name="link_off" size={16} /> Connect to another BRAIN2 server
-                  </button>
-                </p>
-              )}
-              <h3>API &amp; MCP</h3>
-              <p className="muted small">
-                Every vault feature is available over the local HTTP API (<code>/api/…</code>, see <code>/docs</code>) and as an MCP
-                server: <code>brain2 mcp</code>.
-              </p>
-            </>
-          )}
+          {section === "about" && <AboutSection />}
           {section === "connectors" && <ConnectorsSection />}
-          {section === "system-prompts" && <Coming title="System prompts" items={["View and edit the prompts BRAIN2 uses internally"]} />}
-          {section === "agent-prompts" && <Coming title="Agent prompts" items={["See and edit which prompts your Echoes use, and when"]} />}
-          {section === "sync" && (
-            <Coming title="Sync & data" items={["Back up everything to a private git repository", "Export / import all data as an archive"]} />
+          {section === "sync" && <ConfigBackupSection />}
+          {section === "queues" && (
+            <div className="coming settings-empty" data-testid="queues-empty">
+              <Icon name="queue" size={32} />
+              <h3>Queues</h3>
+              <p className="muted">No queues yet — coming soon.</p>
+            </div>
           )}
+          {section === "repos" && <ReposSettingsSection />}
+          {section === "calendars" && <CalendarsSettingsSection />}
+          {section === "boards" && <BoardsSettingsSection />}
+          {section === "echoes" && <EchoesSettingsSection />}
+          {section === "workflow" && <WorkflowSettingsSection />}
+          {section === "clocks" && <ClocksSection />}
         </div>
       </div>
     </Modal>

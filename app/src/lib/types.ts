@@ -145,6 +145,8 @@ export interface Settings {
   reposFolder: string;
   /** Terminal colors, font, background image and opacity. */
   terminal: TerminalLook;
+  /** Settings → Workflow: closing the window keeps BRAIN2 running workflows in the background (tray / menu bar). */
+  backgroundWorkflows: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -181,13 +183,14 @@ export const DEFAULT_SETTINGS: Settings = {
   updateLinksOnMove: true,
   autosaveDelay: 600,
   reposFolder: "",
+  backgroundWorkflows: false,
 };
 
 export interface BrainEvent {
   type:
     | "vaults.changed" | "vault.changed" | "vault.icons" | "settings.changed"
     | "terminals.changed" | "terminal.job" | "repos.changed" | "repo.changed" | "vault.sync"
-    | "accounts.changed" | "calendars.changed" | "events.changed" | "boards.changed" | "board.content" | "echoes.changed" | "echo.run" | "workflows.changed" | "workflow.run";
+    | "accounts.changed" | "calendars.changed" | "events.changed" | "boards.changed" | "board.content" | "echoes.changed" | "echo.run" | "workflows.changed" | "workflow.run" | "clocks.changed" | "workflow.notify";
   board_id?: string;
   workflow_id?: string;
   run?: unknown;

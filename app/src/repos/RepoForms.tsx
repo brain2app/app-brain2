@@ -135,7 +135,7 @@ export function CloneRepoDialog({ onClose }: { onClose: () => void }) {
 
   const submit = async () => {
     setError(null);
-    if (!url.trim()) return setError("Paste the https link of the repository.");
+    if (!url.trim()) return setError("Paste the HTTPS link of the repository.");
     if (!folder.trim()) return setError("Choose where the repository should be saved.");
     setBusy(true);
     try {
@@ -170,7 +170,7 @@ export function CloneRepoDialog({ onClose }: { onClose: () => void }) {
         </>
       }
     >
-      <label className="field-label">Repository link (https)</label>
+      <label className="field-label">Repository link (HTTPS)</label>
       <input
         ref={urlRef}
         className="input"
@@ -183,7 +183,7 @@ export function CloneRepoDialog({ onClose }: { onClose: () => void }) {
       <p className="muted tiny">The repository is cloned into a new sub-folder named after it. BRAIN2 remembers this location.</p>
       <IdentityField icon={icon} setIcon={setIcon} name={name} setName={setName} placeholder={repoNameFromUrl(url) || "Nickname"} onEnter={submit} />
       <ErrorBox error={error} />
-      <p className="muted tiny form-hint"><Icon name="terminal" size={14} /> Watch the terminal below: the clone runs there, with your own git credentials.</p>
+      <p className="muted tiny form-hint"><Icon name="terminal" size={14} /> Watch the terminal below: the clone runs there, with your own Git credentials.</p>
     </Modal>
   );
 }
@@ -308,7 +308,7 @@ export function LocateRepoDialog({ onClose }: { onClose: () => void }) {
             <>
               <Icon name={info.kind === "remote" ? "cloud_done" : "folder_zip"} size={20} />
               <div>
-                <strong>{info.kind === "remote" ? "Git repository with a remote" : "Local-only git repository"}</strong>
+                <strong>{info.kind === "remote" ? "Git repository with a remote" : "Local-only Git repository"}</strong>
                 <div className="muted small">
                   {info.path}
                   {info.branch && <> · branch <code>{info.branch}</code></>}

@@ -7,7 +7,8 @@ import { ComingSoon, Dashboard, VaultsHome } from "./components/Dashboard";
 import { Dialogs, Toasts } from "./components/Dialogs";
 import { SettingsModal } from "./components/SettingsModal";
 import { Sidebar } from "./components/Sidebar";
-import { subscribeEvents } from "./lib/api";
+import { accountsApi, subscribeEvents } from "./lib/api";
+import { startAccountAutoRefresh } from "./connectors/autoRefresh";
 import { bridge, isElectron, isMac } from "./lib/bridge";
 import { emitFilesChanged } from "./lib/events";
 import { syncAppIcon } from "./lib/appIcon";
@@ -23,7 +24,8 @@ import { BoardPage, BoardsHome } from "./boards/BoardsPage";
 import { EchoPage, EchoesHome } from "./echoes/EchoesPage";
 import { useEchoes } from "./echoes/store";
 import { WorkflowPage, WorkflowsHome } from "./workflows/WorkflowsPage";
-import { useWorkflows } from "./workflows/store";
+import { playWorkflowNotify } from "./workflows/notify";
+import { useClocks, useWorkflows } from "./workflows/store";
 import type { WfRun } from "./lib/workflowTypes";
 import { SOURCE_CHANGED, useBoards } from "./boards/store";
 import { useCalendars } from "./calendars/store";
@@ -32,6 +34,8 @@ import { SyncConflictDialog } from "./vaultSync";
 import { PdfExportDialog } from "./export/pdfExport";
 import { VaultReposDialog } from "./views/VaultRepos";
 import { openTerminalHere, useTerminals } from "./terminal/store";
+import { useBackgroundMode } from "./lib/background";
+import { handlePauseEvent, openWorkflowMonitor } from "./workflows/pause";
 
 const params = new URLSearchParams(location.search);
 const INITIAL_VAULT = params.get("vault");
@@ -66,6 +70,8 @@ function handleAction(action: string, payload?: string) {
       return app.openSettings(payload ?? "general");
     case "new-vault":
       return app.setCreateVaultOpen(true);
+    case "workflows-monitor":
+      return openWorkflowMonitor();
     case "toggle-reading":
       return toggleReading();
     case "toggle-terminal":
@@ -128,6 +134,7 @@ export function App() {
   const [fatal, setFatal] = useState<string | null>(null);
   useTheme();
   useBrowserShortcuts();
+  useBackgroundMode();
 
   useEffect(() => {
     const app = useApp.getState();
@@ -146,6 +153,9 @@ export function App() {
       })
       .catch((e) => setFatal(e instanceof Error ? e.message : String(e)));
   }, []);
+
+  // Renew Google / Microsoft sign-ins on open and when the window comes back from the background.
+  useEffect(() => startAccountAutoRefresh(() => accountsApi.refreshAll()), []);
 
   // Live updates from the backend (other windows, external editors, agents via API/MCP).
   useEffect(() => {
@@ -173,6 +183,15 @@ export function App() {
         useWorkflows.getState().load().catch(() => undefined);
         return;
       }
+      if (ev.type === "clocks.changed") {
+        useClocks.getState().load().catch(() => undefined);
+        return;
+      }
+      if (ev.type === "workflow.notify") {
+        playWorkflowNotify(ev);
+        return;
+      }
+      if (handlePauseEvent(ev)) return;
       if (ev.type === "workflow.run" && ev.run) {
         useWorkflows.getState().setRun(ev.run as WfRun);
         return;
@@ -265,7 +284,7 @@ export function App() {
         {route.module === "echoes" && <EchoesHome />}
         {route.module === "echo" && <EchoPage echoId={route.echoId} />}
         {route.module === "workflows" && <WorkflowsHome />}
-        {route.module === "workflow" && <WorkflowPage workflowId={route.workflowId} />}
+        {route.module === "workflow" && <WorkflowPage key={`${route.workflowId}:${route.runId ?? ""}`} workflowId={route.workflowId} runId={route.runId} runSummary={route.runSummary} />}
         {route.module === "board" && <BoardPage key={route.boardId} boardId={route.boardId} />}
         {route.module === "calendar" && <CalendarPage key={route.calendarId} calendarId={route.calendarId} />}
         {route.module === "repo" && <RepoView repoId={route.repoId} page={route.page ?? "files"} arg={route.arg} />}

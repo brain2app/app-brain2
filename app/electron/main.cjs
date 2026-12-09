@@ -1,11 +1,16 @@
 // BRAIN2 Electron main process.
 // Starts the Python backend (local mode), creates windows and the native menu.
-const { app, BrowserWindow, Menu, dialog, ipcMain, nativeImage, session, shell } = require("electron");
+const { app, BrowserWindow, Menu, Notification, Tray, dialog, ipcMain, nativeImage, session, shell } = require("electron");
 const { spawn } = require("node:child_process");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const net = require("node:net");
 const path = require("node:path");
+const { createNotifyHandler, registerNotifyIpc } = require("./notify.cjs");
+const { setupBackground } = require("./background.cjs");
+const { detectLinuxTray, setupTray } = require("./tray.cjs");
+const { stopProcess } = require("./backendProcess.cjs");
+const { optionsSubmenu } = require("./optionsMenu.cjs");
 
 const isMac = process.platform === "darwin";
 const isWin = process.platform === "win32";
@@ -17,6 +22,8 @@ const ICON_PNG = path.join(RESOURCES, "icon.png");
 
 let backend = null;
 let backendConfig = null; // { baseUrl, token }
+// Whether this desktop shows tray icons (Linux: detected at startup; false = closing minimises in background mode).
+let trayAvailable = true;
 
 // ---------------------------------------------------------------- backend
 /** The self-contained backend shipped inside installed builds (PyInstaller, see backend/packaging). */
@@ -86,10 +93,12 @@ async function startBackend() {
   await waitForHealth(backendConfig.baseUrl);
 }
 
+let backendStopped = false;
 function stopBackend() {
-  if (backend && backend.exitCode === null) {
-    backend.kill();
-  }
+  // Quit (tray, menu, signal) ends the backend and, on Windows, its whole process tree: no orphan python left.
+  if (!backend || backendStopped) return;
+  backendStopped = true;
+  stopProcess(backend);
 }
 
 // ---------------------------------------------------------------- windows
@@ -136,7 +145,61 @@ function createWindow(query = {}) {
       if (/^https?:|^mailto:/.test(url)) shell.openExternal(url);
     }
   });
-  return win;
+  return background.track(win);
+}
+
+// Settings → Workflow → "Run workflows in the background": close-to-background and the main-process event bridge.
+// Its event bridge also plays workflow notifications (Beep a sound, Open a file) when no window can: right away
+// with no window, after a short grace when only hidden windows (menu bar / tray) exist and none claimed the event.
+const background = setupBackground({
+  app,
+  BrowserWindow,
+  Notification,
+  shell,
+  ipcMain,
+  createWindow,
+  onNotify: createNotifyHandler({ createWindow }),
+});
+
+/** Shows the window and sends it a menu action once its page is ready (a fresh window loads first). */
+function showAndSend(action, payload) {
+  const win = background.showWindow();
+  if (!win || win.isDestroyed()) return;
+  const send = () => !win.isDestroyed() && win.webContents.send("brain2:menu", action, payload);
+  if (win.webContents.isLoading()) win.webContents.once("did-finish-load", () => setTimeout(send, 300));
+  else send();
+}
+
+// Background mode's menu bar (macOS) / system tray (Windows, Linux) icon, created and removed with the setting.
+let tray = null;
+async function startTray() {
+  if (process.platform === "linux") {
+    const found = await detectLinuxTray();
+    trayAvailable = found.available;
+    if (!found.available) console.log(`[brain2] no system tray (${found.reason}): background mode minimises the window instead`);
+  }
+  tray = setupTray({
+    Tray,
+    Menu,
+    nativeImage,
+    background,
+    resourcesDir: RESOURCES,
+    supported: trayAvailable,
+    actions: {
+      open: () => background.showWindow(),
+      monitor: () => showAndSend("workflows-monitor"),
+      quit: () => app.quit(),
+    },
+  });
+  // e2e hook: drive the menu bar icon without clicking the real menu bar.
+  if (process.env.BRAIN2_E2E) {
+    global.__brain2E2E = {
+      tray: () => ({ exists: !!tray.tray(), supported: tray.supported, items: tray.items(), status: background.status() }),
+      backendPid: () => (backend ? backend.pid : null),
+      clickTray: (id) => tray.click(id),
+      background,
+    };
+  }
 }
 
 function sendMenu(action, payload) {
@@ -147,13 +210,7 @@ function sendMenu(action, payload) {
 function buildMenu() {
   const options = {
     label: "Options",
-    submenu: [
-      { label: "System settings…", accelerator: "CmdOrCtrl+,", click: () => sendMenu("settings", "general") },
-      { label: "Account connectors…", click: () => sendMenu("settings", "connectors") },
-      { label: "System prompts…", click: () => sendMenu("settings", "system-prompts") },
-      { label: "Agent prompts…", click: () => sendMenu("settings", "agent-prompts") },
-      { label: "Sync & data…", click: () => sendMenu("settings", "sync") },
-    ],
+    submenu: optionsSubmenu((id) => sendMenu("settings", id)),
   };
   const template = [
     ...(isMac
@@ -221,7 +278,7 @@ function buildMenu() {
 
 // ---------------------------------------------------------------- IPC
 ipcMain.on("brain2:config", (event) => {
-  event.returnValue = { ...backendConfig, platform: process.platform };
+  event.returnValue = { ...backendConfig, platform: process.platform, tray: trayAvailable };
 });
 // Export to PDF: print a self-contained HTML page (the rendered note) in a hidden window.
 const PDF_KEYS = ["pageSize", "landscape", "scale", "margins", "printBackground", "preferCSSPageSize",
@@ -265,6 +322,20 @@ ipcMain.handle("brain2:pdf-save", async (event, bytes, defaultName) => {
   return res.filePath;
 });
 
+// Save a text file the renderer produced (config export) where the user picks.
+ipcMain.handle("brain2:save-text", async (event, text, defaultName, filters) => {
+  if (typeof text !== "string") return null;
+  const owner = BrowserWindow.fromWebContents(event.sender);
+  const safe = String(defaultName || "brain2.json").replace(/[\\/:*?"<>|]/g, "-");
+  const res = await dialog.showSaveDialog(owner, {
+    defaultPath: path.join(app.getPath("documents"), safe),
+    ...(Array.isArray(filters) ? { filters } : {}),
+  });
+  if (res.canceled || !res.filePath) return null;
+  fs.writeFileSync(res.filePath, text, "utf-8");
+  return res.filePath;
+});
+
 // The renderer repaints the icon in the theme's accent color (Dock on macOS, taskbar elsewhere).
 ipcMain.on("brain2:set-icon", (_e, dataUrl) => {
   if (typeof dataUrl !== "string" || !dataUrl.startsWith("data:image/png;base64,") || dataUrl.length > 4_000_000) return;
@@ -303,21 +374,24 @@ ipcMain.handle("brain2:open-external", (_e, url) => {
   if (typeof url === "string" && /^https?:|^mailto:/.test(url)) shell.openExternal(url);
 });
 
+// Workflow notifications (Beep a sound, Open a file): claim / OS beep / native notification / focus for the windows;
+// a click on a notification shows the window (also one hidden by background mode, or a new one).
+registerNotifyIpc({ showWindow: () => background.showWindow() });
+
 // ---------------------------------------------------------------- lifecycle
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
+  // A second launch shows the window (also when BRAIN2 lives in the background without one).
   app.on("second-instance", () => {
-    const [win] = BrowserWindow.getAllWindows();
-    if (win) {
-      if (win.isMinimized()) win.restore();
-      win.focus();
-    }
+    if (app.isReady() && backendConfig) background.showWindow();
   });
 
   app.whenReady().then(async () => {
     app.setName("BRAIN2");
+    // Windows: tray tooltips and notifications are attributed to BRAIN2 (the installer's appId).
+    if (isWin) app.setAppUserModelId("app.brain2.desktop");
     // Dev runs show Electron's icon in the Dock otherwise (installed builds use the bundle icon).
     if (isMac && !app.isPackaged && fs.existsSync(ICON_PNG)) app.dock?.setIcon(ICON_PNG);
     try {
@@ -338,18 +412,25 @@ if (!gotLock) {
     const ALLOWED = new Set(["local-fonts", "clipboard-sanitized-write", "clipboard-read", "fullscreen"]);
     session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(ALLOWED.has(permission)));
     session.defaultSession.setPermissionCheckHandler((_wc, permission) => ALLOWED.has(permission));
+    await background.start(backendConfig);
+    await startTray();
     createWindow();
     app.on("activate", () => {
-      if (BrowserWindow.getAllWindows().length === 0) createWindow();
+      // Dock click: re-create the window, or show the one hidden by background mode.
+      if (background.windows().length === 0) createWindow();
+      else if (!background.windows().some((w) => w.isVisible())) background.showWindow();
     });
   });
 
   app.on("before-quit", () => {
     app.isQuitting = true;
+    background.stop();
+    if (tray) tray.destroy();
     stopBackend();
   });
   app.on("window-all-closed", () => {
-    if (!isMac) app.quit();
+    // Background mode keeps the app (and the backend's scheduler) alive without windows; no start at login.
+    if (!background.keepAlive()) app.quit();
   });
   process.on("exit", stopBackend);
   for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) {

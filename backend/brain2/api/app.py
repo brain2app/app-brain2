@@ -17,6 +17,14 @@ from pydantic import BaseModel
 
 from .. import __version__
 from ..config import Config, load_config
+from ..configsync import config_router
+from ..sync.backup import BackupService, backup_router
+from ..sync.boards_module import BoardsModule
+from ..sync.calendars_module import CalendarsModule
+from ..sync.configs_module import ConfigsModule
+from ..sync.echoes_module import EchoesModule
+from ..sync.workflows_module import WorkflowsModule
+from ..sync.monitor_module import MonitorModule
 from ..db import Database
 from ..accounts.providers import ProviderError
 from ..accounts.secrets import default_secrets
@@ -26,7 +34,9 @@ from ..notion.sync import NotionSyncError, NotionVaultSync
 from ..accounts.service import AccountError, AccountService
 from ..boards.service import BoardError, BoardService
 from ..echoes.service import EchoError, EchoService
-from ..workflows.service import WorkflowError, WorkflowService
+from ..workflows.clocks import ClockError, ClockService
+from ..workflows.service import CATEGORIES as WORKFLOW_CATEGORIES, NODE_TYPES as WORKFLOW_NODE_TYPES, WorkflowError, WorkflowService
+from ..workflows.service import exits as workflow_exits
 from ..calendars.service import CalendarError, CalendarService
 from ..gitcli import GitError
 from ..repos.service import RepoError, RepoService
@@ -158,6 +168,7 @@ class RepoCommand(BaseModel):
 
 class VaultGitAttach(BaseModel):
     url: str | None = None
+    branch: str | None = None  # optional: sync to this branch (default brain2-vaults/<vault>/main)
 
 
 class VaultResolve(BaseModel):
@@ -231,6 +242,46 @@ class WorkflowBody(BaseModel):
     edges: list[dict[str, Any]] | None = None
     viewport: dict[str, Any] | None = None
     sort_order: int | None = None
+
+
+class RepoValidateBody(BaseModel):
+    source: str = "local"
+    repo_id: str | None = None
+    url: str | None = None
+    path: str | None = None
+    branch: str | None = None
+    register_repo: bool = False
+
+
+class PauseBody(BaseModel):
+    paused: bool
+
+
+class CronPreviewBody(BaseModel):
+    cron: str = ""
+    clock_id: str = "os"
+    count: int = 5
+    start: str | None = None
+    # an older "every N minutes" schedule (no CRON): its runs are counted from the node's last run
+    interval: int | None = None
+    workflow_id: str | None = None
+    node_id: str | None = None
+
+
+class ConditionPreviewBody(BaseModel):
+    node_id: str | None = None
+    data: dict[str, Any] | None = None
+    input: str | None = None
+
+
+class ClockCreate(BaseModel):
+    name: str
+    tz: str
+
+
+class ClockUpdate(BaseModel):
+    name: str | None = None
+    tz: str | None = None
 
 
 class WorkflowRun(BaseModel):
@@ -348,19 +399,33 @@ def create_app(
     keychain = secret_store or default_secrets(config.config_dir)
     signing = SigningKeys(keychain, config.config_dir)
     gitsync = VaultGitSync(vaults, terminals, bus.publish, signing)
+    gitsync.migrate()  # vaults attached before wave 4 get their brain2-vaults/<vault>/main branch
     accounts = AccountService(db, keychain, bus.publish, http)
     notion = NotionVaultSync(vaults, accounts, bus.publish)
     vault_repos = VaultRepos(vaults, repos, bus.publish)
     calendars = CalendarService(db, accounts, bus.publish)
     boards = BoardService(db, config.home, bus.publish, gh)
     echoes = EchoService(config.home, terminals, keychain, bus.publish, http)
-    workflows = WorkflowService(config.home, bus.publish, vaults=vaults, repos=repos, echoes=echoes, calendars=calendars)
+    workflows = WorkflowService(config.home, bus.publish, vaults=vaults, repos=repos, echoes=echoes, calendars=calendars,
+                                terminals=terminals)
+    terminals.env_provider = workflows.variables.values  # terminals opened from now on get the global variables
     bus.subscribe(workflows.on_event)
+    clocks = ClockService(db, bus.publish, usage=workflows.clock_usage)
+    workflows.clocks = clocks
+    # Sync & Backup: modules on brain2-<module>/main branches of one repository
+    backup = BackupService(config.home, db, terminals, bus.publish, signing, vaults)
+    backup.register(ConfigsModule(db, bus.publish))
+    backup.register(CalendarsModule(calendars, Path(config.home) / "internal-sync" / "calendars.items.json"))
+    backup.register(BoardsModule(boards, Path(config.home) / "internal-sync" / "boards.items.json"))
+    backup.register(EchoesModule(echoes, Path(config.home) / "internal-sync" / "echoes.items.json"))
+    backup.register(WorkflowsModule(workflows, Path(config.home) / "internal-sync" / "workflows.items.json"))
+    backup.register(MonitorModule(workflows, clocks, Path(config.home) / "internal-sync" / "monitor.items.json"))
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         if watch:
             await asyncio.to_thread(vaults.start_watching)
+            accounts.start_refresh()  # renew Google/Microsoft sign-ins every time the app opens
             calendars.start_background_sync()
             repos.start_watching()
             workflows.start_scheduler()
@@ -385,6 +450,8 @@ def create_app(
     app.state.boards = boards
     app.state.echoes = echoes
     app.state.workflows = workflows
+    app.state.clocks = clocks
+    app.state.backup = backup
 
     app.add_middleware(
         CORSMiddleware,
@@ -411,6 +478,10 @@ def create_app(
 
     @app.exception_handler(WorkflowError)
     async def workflow_error(_: Request, exc: WorkflowError):
+        return JSONResponse({"detail": str(exc)}, status_code=exc.status)
+
+    @app.exception_handler(ClockError)
+    async def clock_error(_: Request, exc: ClockError):
         return JSONResponse({"detail": str(exc)}, status_code=exc.status)
 
     @app.exception_handler(EchoError)
@@ -479,6 +550,10 @@ def create_app(
         result = db.update_settings(values)
         bus.publish({"type": "settings.changed"})
         return result
+
+    # one JSON with every user setting, never a secret (Settings > Sync & Backup)
+    app.include_router(config_router(db, bus.publish, [api]))
+    app.include_router(backup_router(backup, [api]))
 
     # ---------------------------------------------------------------- vault registry
     @app.get("/api/vaults", dependencies=[api])
@@ -600,7 +675,7 @@ def create_app(
 
     @app.put("/api/vaults/{vault_id}/git", dependencies=[api])
     def vault_git_attach(vault_id: str, body: VaultGitAttach):
-        return gitsync.attach(vault_id, body.url)
+        return gitsync.attach(vault_id, body.url, body.branch)
 
     # Passphrase of the SSH key git signs commits with, kept in the system keychain.
     @app.get("/api/git/signing", dependencies=[api])
@@ -861,6 +936,10 @@ def create_app(
         bus.publish({"type": "events.changed"})
         return {"ok": True}
 
+    @app.post("/api/accounts/refresh", dependencies=[api])
+    def refresh_accounts(force: bool = True):
+        return accounts.refresh_all(force=force)
+
     @app.get("/api/accounts/{account_id}/calendars", dependencies=[api])
     def account_calendars(account_id: str):
         return accounts.remote_calendars(account_id)
@@ -913,9 +992,59 @@ def create_app(
     def list_workflows():
         return workflows.list()
 
+    @app.get("/api/workflows/node-types", dependencies=[api])
+    def workflow_node_types():
+        return {"categories": list(WORKFLOW_CATEGORIES), "types": WORKFLOW_NODE_TYPES,
+                "exits": {t: workflow_exits(t) for t in WORKFLOW_NODE_TYPES}}
+
+    @app.get("/api/workflows/vars", dependencies=[api])
+    def workflow_vars():
+        """Global variables set by SET VARIABLE nodes (every later terminal gets them)."""
+        return workflows.variables_list()
+
+    @app.delete("/api/workflows/vars/{name}", dependencies=[api])
+    def delete_workflow_var(name: str):
+        workflows.variable_delete(name)
+        return {"ok": True}
+
     @app.get("/api/workflows/monitor", dependencies=[api])
-    def workflows_monitor(day: str):
-        return workflows.monitor(day)
+    def workflows_monitor(day: str | None = None, start: str | None = None, end: str | None = None):
+        """One day (``?day=``, the day view) or a range of at most 42 days (``?start=&end=``, both included).
+        Declared before ``/api/workflows/{wid}`` so "monitor" isn't read as a workflow id."""
+        return workflows.monitor(day=day, start=start, end=end)
+
+    @app.get("/api/workflows/history", dependencies=[api])
+    def workflows_history(start: str, end: str | None = None, workflow_id: str | None = None, origin: str | None = None,
+                          status: str | None = None, offset: int = 0, limit: int = 50):
+        """The execution log: runs of the local days start .. end, newest first, filtered and paginated.
+        Declared before ``/api/workflows/{wid}`` so "history" isn't read as a workflow id."""
+        return workflows.history(start, end, workflow_id=workflow_id, origin=origin, status=status, offset=offset, limit=limit)
+
+    @app.get("/api/workflows/planned", dependencies=[api])
+    def workflows_planned(start: str, end: str):
+        return workflows.planned_range(start, end)
+
+    @app.get("/api/workflows/pause", dependencies=[api])
+    def workflows_pause_state():
+        """Background workflows paused? (menu bar / tray, Settings → Workflow) and the runs going now."""
+        return workflows.pause_state()
+
+    @app.put("/api/workflows/pause", dependencies=[api])
+    def workflows_set_paused(body: PauseBody):
+        return workflows.set_paused(body.paused)
+
+    @app.get("/api/workflows/cron", dependencies=[api])
+    def workflows_cron(expr: str, clock: str = "os", count: int = 5, start: str | None = None):
+        return workflows.cron_preview(expr, clock, count, start)
+
+    @app.post("/api/workflows/cron/preview", dependencies=[api])
+    def workflows_cron_preview(body: CronPreviewBody):
+        """Validate a CRON expression (schedule editor) and list its next runs on a clock, or the error. Without
+        a CRON, ``interval`` lists the runs of an older "every N minutes" schedule."""
+        if not body.cron.strip() and body.interval is not None:
+            return workflows.interval_preview(body.interval, body.clock_id or "os", body.count, body.start,
+                                              body.workflow_id, body.node_id)
+        return workflows.cron_preview(body.cron, body.clock_id or "os", body.count, body.start)
 
     @app.post("/api/workflows", dependencies=[api], status_code=201)
     def create_workflow(body: WorkflowBody):
@@ -940,11 +1069,73 @@ def create_app(
 
     @app.post("/api/workflows/{wid}/run", dependencies=[api])
     def run_workflow(wid: str, body: WorkflowRun):
-        return workflows.start(wid, body.trigger_id, body.input)
+        return workflows.start(wid, body.trigger_id, body.input, origin="manual")
+
+    @app.post("/api/workflows/{wid}/conditions/preview", dependencies=[api])
+    def workflow_condition_preview(wid: str, body: ConditionPreviewBody):
+        """IF condition builder: evaluates the conditions against the workflow's latest run (nothing is stored)."""
+        return workflows.condition_preview(wid, body.node_id, body.data, body.input)
+
+    @app.post("/api/workflows/{wid}/aggregate/preview", dependencies=[api])
+    def workflow_aggregate_preview(wid: str, body: ConditionPreviewBody):
+        """AGGREGATE TEXT inspector: the combined text from the latest run's outputs (nothing is stored)."""
+        return workflows.aggregate_preview(wid, body.node_id or "", body.data)
 
     @app.get("/api/workflows/{wid}/runs", dependencies=[api])
     def workflow_runs(wid: str):
         return workflows.runs(wid)
+
+    @app.get("/api/workflows/{wid}/always", dependencies=[api])
+    def workflow_always(wid: str):
+        return workflows.always_status(wid)
+
+    @app.get("/api/workflows/{wid}/watch", dependencies=[api])
+    def workflow_watch(wid: str):
+        return workflows.watch_status(wid)
+
+    @app.get("/api/workflows/{wid}/repo-watch", dependencies=[api])
+    def workflow_repo_watch(wid: str):
+        return workflows.repo_watch_status(wid)
+
+    @app.post("/api/workflows/validate/repo", dependencies=[api])
+    def workflows_validate_repo(body: RepoValidateBody):
+        """Repo changed: can this local repo / remote URL be read, and its branches (the Inspector, on blur)."""
+        return workflows.validate_repo(body.model_dump())
+
+    @app.post("/api/workflows/{wid}/runs/{run_id}/stop", dependencies=[api])
+    def stop_workflow_run(wid: str, run_id: str):
+        return workflows.request_stop(wid, run_id)
+
+    # ---------------------------------------------------------------- monitor
+    @app.get("/api/monitor/schedules", dependencies=[api])
+    def monitor_schedules(workflow_id: str | None = None):
+        return workflows.monitor_schedules(workflow_id)
+
+    # ---------------------------------------------------------------- clocks
+    @app.get("/api/clocks", dependencies=[api])
+    def list_clocks():
+        return clocks.list()
+
+    @app.get("/api/clocks/timezones", dependencies=[api])
+    def clock_timezones():
+        return clocks.timezones()
+
+    @app.post("/api/clocks", dependencies=[api], status_code=201)
+    def create_clock(body: ClockCreate):
+        return clocks.create(body.name, body.tz)
+
+    @app.get("/api/clocks/{cid}", dependencies=[api])
+    def get_clock(cid: str):
+        return clocks.get(cid)
+
+    @app.patch("/api/clocks/{cid}", dependencies=[api])
+    def update_clock(cid: str, body: ClockUpdate):
+        return clocks.update(cid, body.name, body.tz)
+
+    @app.delete("/api/clocks/{cid}", dependencies=[api])
+    def delete_clock(cid: str):
+        clocks.delete(cid)
+        return {"ok": True}
 
     # ---------------------------------------------------------------- echoes
     @app.get("/api/echoes", dependencies=[api])

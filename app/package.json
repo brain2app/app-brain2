@@ -88,6 +88,7 @@
     "files": [
       "dist/**/*",
       "electron/**/*",
+      "!electron/**/*.test.*",
       "package.json",
       "!node_modules/**/*"
     ],
@@ -102,6 +103,10 @@
       {
         "from": "build/icon.png",
         "to": "icon.png"
+      },
+      {
+        "from": "build/tray",
+        "to": "tray"
       }
     ],
     "asar": true,

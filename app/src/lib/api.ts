@@ -13,12 +13,13 @@ import type {
 } from "./types";
 import type {
   Blob, Branch, CommandResult, GitSigning, Commit, CommitDetail, PullList, PushEvent, Refs, Repo, RepoInspect, RepoTree, SyncResult,
-  Tag, TerminalInfo, VaultGitStatus, NotionStatus,
+  Tag, TerminalInfo, VaultGitStatus, VaultGitAttachResult, NotionStatus,
 } from "./repoTypes";
 import type { BoardInfo, BoardTemplate, GhBoard, GhProjectRef, VaultKanban } from "./boardTypes";
 import type { EchoCliInfo, EchoInfo, EchoModelOptions, EchoRunResult } from "./echoTypes";
-import type { WfEdge, WfNode, WfRun, Workflow, WfMonitorDay } from "./workflowTypes";
-import type { Account, CalEvent, Calendar, CalendarSource, Connectors, DetectedProvider, EventInput, OAuthFlow, OAuthStatus, RemoteCalendar } from "./calTypes";
+import type { AggregatePreview, AlwaysStatus, Clock, ConditionPreview, FileWatchStatus, RepoValidation, RepoWatchStatus, CronPreview, MonitorSchedule, TimezoneInfo, WfEdge, WfNode, WfRun, Workflow, WfMonitorDay, WfMonitorRange, WfPlanned, WfHistoryPage, WfHistoryQuery } from "./workflowTypes";
+import type { GlobalVar } from "./workflowTypes";
+import type { Account, AccountsRefresh, CalEvent, Calendar, CalendarSource, Connectors, DetectedProvider, EventInput, OAuthFlow, OAuthStatus, RemoteCalendar } from "./calTypes";
 
 export class ApiError extends Error {
   constructor(public status: number, message: string, public command?: string[]) {
@@ -104,7 +105,8 @@ export const api = {
 
   // vault git sync
   vaultGit: (id: string) => request<VaultGitStatus>("GET", `${v(id)}/git`),
-  attachVaultGit: (id: string, url: string | null) => request<{ ok: boolean; empty?: boolean }>("PUT", `${v(id)}/git`, { url }),
+  attachVaultGit: (id: string, url: string | null, branch?: string) =>
+    request<VaultGitAttachResult>("PUT", `${v(id)}/git`, branch ? { url, branch } : { url }),
   gitSigning: () => request<GitSigning>("GET", "/api/git/signing"),
   rememberSigningPassphrase: (passphrase: string) => request<GitSigning>("PUT", "/api/git/signing/passphrase", { passphrase }),
   forgetSigningPassphrase: () => request<GitSigning>("DELETE", "/api/git/signing/passphrase"),
@@ -189,6 +191,7 @@ export const accountsApi = {
   renameAccount: (id: string, nickname: string) => request<Account>("PATCH", `/api/accounts/${id}`, { nickname }),
   removeAccount: (id: string) => request<{ ok: true }>("DELETE", `/api/accounts/${id}`),
   remoteCalendars: (id: string) => request<RemoteCalendar[]>("GET", `/api/accounts/${id}/calendars`),
+  refreshAll: (force = true) => request<AccountsRefresh>("POST", "/api/accounts/refresh", undefined, { force: String(force) }),
 };
 
 export const calendarApi = {
@@ -222,8 +225,66 @@ export const workflowApi = {
   duplicate: (id: string) => request<Workflow>("POST", `${w(id)}/duplicate`),
   run: (id: string, trigger_id?: string, input = "") => request<WfRun>("POST", `${w(id)}/run`, { trigger_id, input }),
   runs: (id: string) => request<WfRun[]>("GET", `${w(id)}/runs`),
+  /** The loop state of each Always on node of a workflow. */
+  always: (id: string) => request<AlwaysStatus[]>("GET", `${w(id)}/always`),
+  /** The watch state of each File changed node of a workflow. */
+  watch: (id: string) => request<FileWatchStatus[]>("GET", `${w(id)}/watch`),
+  /** The watch state of each Repo changed node of a workflow. */
+  repoWatch: (id: string) => request<RepoWatchStatus[]>("GET", `${w(id)}/repo-watch`),
+  /** Repo changed: check a local repo (registered id, or a folder to register) or a remote URL and list its branches. */
+  validateRepo: (body: { source: "local" | "remote"; repo_id?: string; url?: string; path?: string; branch?: string; register_repo?: boolean }) =>
+    request<RepoValidation>("POST", "/api/workflows/validate/repo", body),
+  /** IF condition builder: the conditions evaluated against the latest run (``input`` overrides {{input}}). */
+  conditionPreview: (id: string, body: { node_id: string; data: Record<string, unknown>; input?: string }) =>
+    request<ConditionPreview>("POST", `${w(id)}/conditions/preview`, body),
+  /** AGGREGATE TEXT: the combined text from the latest run's outputs (nothing is stored). */
+  aggregatePreview: (id: string, body: { node_id: string; data: Record<string, unknown> }) =>
+    request<AggregatePreview>("POST", `${w(id)}/aggregate/preview`, body),
+  /** Global variables set by SET VARIABLE nodes (exported into every later terminal). */
+  vars: () => request<{ vars: GlobalVar[] }>("GET", "/api/workflows/vars"),
+  clearVar: (name: string) => request<{ ok: true }>("DELETE", `/api/workflows/vars/${encodeURIComponent(name)}`),
+  /** Stop a run: the running step finishes, nothing else starts; the run ends as "stopped". */
+  stopRun: (id: string, runId: string) => request<WfRun>("POST", `${w(id)}/runs/${encodeURIComponent(runId)}/stop`),
   /** One local day (YYYY-MM-DD): runs that happened and runs planned. */
   monitor: (day: string) => request<WfMonitorDay>("GET", `/api/workflows/monitor?day=${encodeURIComponent(day)}`),
+  /** A range of local days (YYYY-MM-DD, both included, at most 42) for the week and month views. */
+  monitorRange: (start: string, end: string) =>
+    request<WfMonitorRange>("GET", `/api/workflows/monitor?start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`),
+  /** The execution log: runs of the local days start .. end (both included), newest first, filtered and paginated. */
+  history: (q: WfHistoryQuery) => request<WfHistoryPage>("GET", "/api/workflows/history", undefined, { ...q }),
+  /** Every scheduled run of the enabled workflows in [start, end) (ISO; at most 62 days). */
+  planned: (start: string, end: string) =>
+    request<WfPlanned[]>("GET", `/api/workflows/planned?start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`),
+  /** Check a CRON expression on a clock and list its next runs. */
+  cron: (expr: string, clock = "os", count = 5) =>
+    request<CronPreview>("GET", `/api/workflows/cron?expr=${encodeURIComponent(expr)}&clock=${encodeURIComponent(clock)}&count=${count}`),
+  /** Validate a CRON expression for the schedule editor: its next runs on a clock (from the start day), or the error. */
+  cronPreview: (cron: string, clockId = "os", start?: string | null, count = 5) =>
+    request<CronPreview>("POST", "/api/workflows/cron/preview", { cron, clock_id: clockId, count, start: start || null }),
+  /** The next runs of an older "every N minutes" schedule (no CRON), counted from the node's last run. */
+  intervalPreview: (minutes: number, clockId = "os", start?: string | null, at?: { workflowId?: string; nodeId?: string }, count = 5) =>
+    request<CronPreview>("POST", "/api/workflows/cron/preview", {
+      cron: "", interval: minutes, clock_id: clockId, count, start: start || null,
+      workflow_id: at?.workflowId ?? null, node_id: at?.nodeId ?? null,
+    }),
+};
+
+export const monitorApi = {
+  /** The monitor's schedules (one per WHEN node that runs on time), optionally of one workflow. */
+  schedules: (workflowId?: string) =>
+    request<MonitorSchedule[]>("GET", "/api/monitor/schedules", undefined, workflowId ? { workflow_id: workflowId } : undefined),
+};
+
+const ck = (id: string) => `/api/clocks/${encodeURIComponent(id)}`;
+
+export const clockApi = {
+  /** The OS clock first, then the user's clocks. */
+  list: () => request<Clock[]>("GET", "/api/clocks"),
+  timezones: () => request<TimezoneInfo[]>("GET", "/api/clocks/timezones"),
+  create: (name: string, tz: string) => request<Clock>("POST", "/api/clocks", { name, tz }),
+  update: (id: string, body: { name?: string; tz?: string }) => request<Clock>("PATCH", ck(id), body),
+  /** Refused (400) while an On Schedule trigger uses the clock; the message names the workflows. */
+  remove: (id: string) => request<{ ok: true }>("DELETE", ck(id)),
 };
 
 const e = (id: string) => `/api/echoes/${encodeURIComponent(id)}`;
@@ -314,3 +375,17 @@ export function subscribeEvents(onEvent: (e: BrainEvent) => void): () => void {
     ws?.close();
   };
 }
+
+/** Pause background workflows (menu bar / tray, Settings → Workflow): no automatic run starts while paused. */
+export interface WorkflowPauseState {
+  paused: boolean;
+  since: string | null;
+  running: { run_id: string; workflow_id: string }[];
+  /** The most recent finished run of any workflow, if any. */
+  last: { id: string; workflow_id: string; status: string; started_at: string; finished_at: string | null } | null;
+}
+
+export const pauseApi = {
+  get: () => request<WorkflowPauseState>("GET", "/api/workflows/pause"),
+  set: (paused: boolean) => request<WorkflowPauseState>("PUT", "/api/workflows/pause", { paused }),
+};

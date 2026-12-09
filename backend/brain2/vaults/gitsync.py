@@ -1,32 +1,26 @@
 """Sync a vault with a git repository (shared by one or more people).
 
-Flow of one sync (all commands typed into the vault's terminal tab)::
+The git flow lives in :class:`brain2.sync.branchsync.BranchSync` (shared with the other modules);
+this wrapper maps a vault to its folder, remote URL, branch and terminal, and keeps the vault
+index and the UI up to date around each sync.
 
-    git fetch origin
-    git switch -c sync/<user>-<date>          # work branch
-    git add -A && git commit                  # local changes
-    git merge origin/main                     # bring in everybody else's work
-      └─ conflicts? → the user picks per file: mine / theirs / both / edit
-    git switch main && git merge --ff-only origin/main
-    git merge --squash sync/<user>-<date> && git commit
-    git push origin main
-    git branch -D sync/<user>-<date>
-
-Only ``main`` is ever pushed; it always equals the last synced state, so the
-working tree between syncs is "main + the user's edits".
+Each vault syncs to its own branch ``brain2-vaults/<slug>/main`` so several vaults can share
+one repository. The branch is chosen once (from the vault name, unique among the vaults that use
+the same repository) and stored in ``vault.connections["git_branch"]``, so renaming the vault
+never moves it. Vaults synced before wave 4 used ``main``: their first sync on the new scheme
+creates the vault branch from the current content and history; ``main`` is left untouched,
+locally and on the remote.
 """
 
 from __future__ import annotations
 
-import getpass
+import functools
 import re
-import tempfile
-import threading
-from datetime import datetime
-from pathlib import Path
 from typing import Any
 
-from ..gitcli import GitError, git, git_bytes, run
+from ..gitcli import git
+from ..sync.branchsync import BranchSync, branch_for, slug, valid_branch
+from ..sync.branchsync import SyncError as BranchSyncError
 from ..terminals import TerminalManager
 from .service import VaultError, VaultService
 
@@ -38,12 +32,45 @@ GITIGNORE_BLOCK = """
 """
 
 
-class SyncError(VaultError):
-    pass
+class SyncError(VaultError, BranchSyncError):
+    status = 400
 
 
-def _slug(text: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-") or "user"
+def _vault_errors(fn):
+    """Core sync errors surface as vault errors (same HTTP handling as before)."""
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        except SyncError:
+            raise
+        except BranchSyncError as e:
+            raise SyncError(str(e)) from None
+
+    return wrapper
+
+
+BRANCH_KEY = "git_branch"  # vault.connections key holding the vault's sync branch (a one-item list)
+LEGACY_BRANCH = "main"  # the branch vaults synced to before wave 4
+
+
+def _is_local(url: str) -> bool:
+    """A path or ``file://`` URL: there ``x`` and ``x.git`` are different folders."""
+    if url.startswith("file:") or re.match(r"^[A-Za-z]:[\\/]", url):
+        return True
+    # scp-like "user@host:path" and "scheme://" are remote; anything else is a path.
+    return "://" not in url and not re.match(r"^[^/\\]+:", url)
+
+
+def _same_repo(a: str | None, b: str | None) -> bool:
+    """Same repository, ignoring a trailing slash and, on remote hosts, a trailing ``.git``."""
+
+    def norm(u: str | None) -> str:
+        u = (u or "").strip().rstrip("/")
+        return u[:-4] if u.endswith(".git") and not _is_local(u) else u
+
+    return bool(a and b) and norm(a) == norm(b)
 
 
 class VaultGitSync:
@@ -52,7 +79,6 @@ class VaultGitSync:
         self.signing = signing  # SigningKeys: passphrase-free signed commits
         self.terms = terminals
         self.publish = publish or (lambda ev: None)
-        self._locks: dict[str, threading.Lock] = {}
 
     # ---------------------------------------------------------------- config
     def remote_url(self, vault_id: str) -> str | None:
@@ -60,280 +86,160 @@ class VaultGitSync:
         urls = (v.get("connections") or {}).get("git") or []
         return urls[0] if urls else None
 
-    def _terminal(self, vault_id: str):
+    @staticmethod
+    def stored_branch(vault: dict[str, Any]) -> str | None:
+        found = (vault.get("connections") or {}).get(BRANCH_KEY) or []
+        return found[0] if found and valid_branch(found[0]) else None
+
+    def taken_branches(self, vault: dict[str, Any], url: str | None) -> dict[str, str]:
+        """Branches other local vaults already sync to on ``url``'s repository: branch -> vault name."""
+        out: dict[str, str] = {}
+        for o in self.vaults.list_vaults():
+            other_url = ((o.get("connections") or {}).get("git") or [None])[0]
+            b = self.stored_branch(o)
+            if o["id"] != vault["id"] and b and _same_repo(url, other_url):
+                out.setdefault(b, o["name"])
+        return out
+
+    def _new_branch(self, vault: dict[str, Any], url: str | None) -> str:
+        """``brain2-vaults/<slug>/main``, unique among the other vaults syncing to the same repository."""
+        taken = self.taken_branches(vault, url)
+        base = slug(vault["name"], "vault")
+        candidate, n = branch_for("vaults", base), 2
+        while candidate in taken:
+            candidate, n = branch_for("vaults", f"{base}-{n}"), n + 1
+        return candidate
+
+    def branch(self, vault_id: str) -> str:
         v = self.vaults.get_vault(vault_id)
-        return self.terms.ensure(f"vault:{vault_id}", f"Sync · {v['name']}", v["path"])
+        return self.stored_branch(v) or self._new_branch(v, self.remote_url(vault_id))
 
+    def ensure_branch(self, vault_id: str, url: str | None = None) -> str:
+        """Store the vault's branch the first time it's needed (only adds ``git_branch`` to its connections)."""
+        v = self.vaults.get_vault(vault_id)
+        found = self.stored_branch(v)
+        if found:
+            return found
+        branch = self._new_branch(v, url or self.remote_url(vault_id))
+        self.vaults.update_vault(vault_id, connections={**(v.get("connections") or {}), BRANCH_KEY: [branch]})
+        return branch
+
+    def migrate(self) -> list[str]:
+        """Give every vault already attached to a repository its branch (startup; idempotent)."""
+        done = []
+        for v in self.vaults.list_vaults():
+            if ((v.get("connections") or {}).get("git") or []) and not self.stored_branch(v):
+                try:
+                    self.ensure_branch(v["id"])
+                    done.append(v["id"])
+                except Exception:  # noqa: BLE001 - one broken vault must not stop the app
+                    continue
+        return done
+
+    def core(self, vault_id: str, url: str | None = None) -> BranchSync:
+        v = self.vaults.get_vault(vault_id)
+        return BranchSync(self.vaults.root(vault_id), url if url is not None else self.remote_url(vault_id),
+                          self.branch(vault_id), f"vault:{vault_id}", terminals=self.terms,
+                          title=f"Sync · {v['name']}", signing=self.signing, label="Vault sync",
+                          gitignore=GITIGNORE_BLOCK, legacy_branch=LEGACY_BRANCH,
+                          on_conflicts=lambda: self.publish({"type": "vault.sync", "vault_id": vault_id}))
+
+    def _terminal(self, vault_id: str):
+        return self.core(vault_id).terminal()
+
+    @_vault_errors
     def validate(self, vault_id: str, url: str) -> dict[str, Any]:
-        """Check the URL in the vault's terminal (so credentials prompts are visible). Needs a `main` branch."""
-        url = url.strip()
-        if not re.match(r"^(https?://\S+|git@[^\s:]+:\S+|ssh://\S+|file://\S+)$", url):
-            raise SyncError("Enter a git repository URL (https://… or git@…)")
-        term = self._terminal(vault_id)
-        try:
-            res = term.run_wait(["git", "ls-remote", "--heads", url], timeout=90)
-        except TimeoutError:
-            raise SyncError("The repository check did not finish — see the vault's terminal.") from None
-        if res["code"] != 0:
-            raise SyncError("Could not reach the repository — check the URL and your access (see the terminal).")
-        # Not anchored to the line start: some shells (dash) print their prompt on the same line.
-        heads = re.findall(r"\b[0-9a-f]{40}\s+refs/heads/(\S+)", res["output"])
-        if heads and "main" not in heads:
-            raise SyncError(f"The repository has no 'main' branch (found: {', '.join(heads[:5])}).")
-        return {"ok": True, "empty": not heads, "terminal_id": term.id}
+        """Check the URL in the vault's terminal (so credential prompts are visible). Any branch layout is fine."""
+        return self.core(vault_id, url).validate(url)
 
-    def attach(self, vault_id: str, url: str | None) -> dict[str, Any]:
+    def attach(self, vault_id: str, url: str | None, branch: str | None = None) -> dict[str, Any]:
+        """Set, change (``url``) or detach (``None``) the vault's repository. Detaching keeps files and history.
+
+        ``branch`` optionally picks the branch (e.g. the one a teammate's copy of this vault already uses).
+        """
         v = self.vaults.get_vault(vault_id)
         connections = dict(v.get("connections") or {})
+        previous = ((connections.get("git") or [None])[0])
         result: dict[str, Any] = {"ok": True}
         if url:
+            url = url.strip()
+            if branch is not None:
+                branch = branch.strip()
+                if not valid_branch(branch) or branch == LEGACY_BRANCH:
+                    raise SyncError(f"'{branch}' can't be used as the vault's sync branch")
+            # Two local vaults on one branch of one repository would merge into each other.
+            taken = self.taken_branches(v, url)
+            if branch and branch in taken:
+                raise SyncError(f"{branch} is already used by the vault “{taken[branch]}” on this computer. "
+                                "Each vault needs its own branch.")
             result = self.validate(vault_id, url)
-            connections["git"] = [url.strip()]
+            connections["git"] = [url]
+            stored = self.stored_branch(v)
+            if branch:
+                connections[BRANCH_KEY] = [branch]
+            elif not stored or stored in taken:
+                # First connection, or the vault's branch already belongs to another local vault on the
+                # new repository (a re-attach or a repository change): give it a branch of its own.
+                connections[BRANCH_KEY] = [self._new_branch(v, url)]
+                if stored:
+                    result["previous_branch"] = stored
+            result["branch"] = connections[BRANCH_KEY][0]
+            result["used_branches"] = sorted(taken)
+            result["branch_exists"] = result["branch"] in (result.get("branches") or [])
+            result["changed"] = bool(previous) and not _same_repo(previous, url)
         else:
-            connections.pop("git", None)
+            connections.pop("git", None)  # the branch stays: re-attaching later continues on it
+            result["detached"] = bool(previous)
         self.vaults.update_vault(vault_id, connections=connections)
         self.publish({"type": "vaults.changed"})
         return result
 
     # ---------------------------------------------------------------- status
+    @_vault_errors
     def status(self, vault_id: str) -> dict[str, Any]:
+        out = self.core(vault_id).status()
         root = self.vaults.root(vault_id)
-        url = self.remote_url(vault_id)
-        out: dict[str, Any] = {"url": url, "is_repo": (root / ".git").exists(), "state": "idle",
-                               "conflicts": [], "branch": None, "changes": 0, "last_sync": None}
-        if not out["is_repo"]:
-            return out
-        out["branch"] = git(root, "branch", "--show-current", check=False).strip() or None
-        out["changes"] = len([l for l in git(root, "status", "--porcelain", check=False).splitlines() if l])
-        if (root / ".git" / "MERGE_HEAD").exists():
-            out["state"] = "conflicts"
-            out["conflicts"] = self._conflicts(root)
-        last = git(root, "log", "-1", "--format=%cI", "main", check=False).strip()
-        out["last_sync"] = last or None
+        has = lambda ref: bool(git(root, "rev-parse", "--verify", "--quiet", ref, check=False).strip())  # noqa: E731
+        current = out.get("branch") or ""
+        legacy = out["is_repo"] and has(f"refs/heads/{LEGACY_BRANCH}")
+        # The vault still lives on the old "main" scheme: its next sync creates the vault branch.
+        out["migration_pending"] = bool(out["is_repo"] and not has(f"refs/heads/{out['sync_branch']}")
+                                        and (legacy or current.startswith("sync/")))
+        out["interrupted"] = current.startswith("sync/") and out["state"] != "conflicts"
+        out["legacy_last_sync"] = (git(root, "log", "-1", "--format=%cI", f"refs/heads/{LEGACY_BRANCH}",
+                                       check=False).strip() or None) if out["migration_pending"] and legacy else None
         return out
 
-    def _conflicts(self, root: Path) -> list[dict[str, Any]]:
-        files = []
-        for line in git(root, "status", "--porcelain", check=False).splitlines():
-            code, path = line[:2], line[3:]
-            if code in ("UU", "AA", "DU", "UD", "AU", "UA", "DD"):
-                files.append({"path": path.strip('"'), "code": code,
-                              "mine_deleted": code[0] == "D", "theirs_deleted": code[1] == "D"})
-        return files
-
     # ---------------------------------------------------------------- sync
+    @_vault_errors
     def sync(self, vault_id: str) -> dict[str, Any]:
-        lock = self._locks.setdefault(vault_id, threading.Lock())
-        if not lock.acquire(blocking=False):
-            raise SyncError("A sync of this vault is already running")
+        if not self.remote_url(vault_id):
+            raise SyncError("Connect a Git repository to this vault first (Settings → Vaults)")
+        self.ensure_branch(vault_id)
         try:
-            return self._sync(vault_id)
+            return self._done(vault_id, self.core(vault_id).sync())
         finally:
-            lock.release()
             self.publish({"type": "vault.sync", "vault_id": vault_id})
 
-    SIGNS = {"commit", "merge", "rebase", "cherry-pick"}
-
-    def _run(self, term, argv: list[str] | str) -> dict[str, Any]:
-        """Run in the vault terminal; commands that may sign a commit get the keychain passphrase helper."""
-        if self.signing and isinstance(argv, list) and argv[:1] == ["git"] and len(argv) > 1 and argv[1] in self.SIGNS:
-            argv = ["git", *self.signing.git_args(Path(term.cwd)), *argv[1:]]
-        return term.run_wait(argv)
-
-    def _step(self, term, argv: list[str] | str, ok_codes=(0,)) -> dict[str, Any]:
-        res = self._run(term, argv)
-        if res["code"] not in ok_codes:
-            tail = [l for l in res["output"].splitlines() if l.strip() and "b2done" not in l][-6:]
-            raise SyncError("\n".join(tail) or f"Command failed (exit {res['code']})")
-        return res
-
-    def _identity(self, root: Path) -> str:
-        name = git(root, "config", "user.name", check=False).strip()
-        email = git(root, "config", "user.email", check=False).strip()
-        if not name or not email:
-            raise SyncError("Git needs your name and email to commit. In the terminal run:\n"
-                            'git config --global user.name "Your Name"\n'
-                            'git config --global user.email "you@example.com"')
-        return name
-
-    def _sync(self, vault_id: str) -> dict[str, Any]:
-        url = self.remote_url(vault_id)
-        if not url:
-            raise SyncError("Attach a git repository to this vault first (Settings → Vault settings)")
-        root = self.vaults.root(vault_id)
-        term = self._terminal(vault_id)
-        self._step(term, ["cd", str(root)])
-        if (root / ".git" / "MERGE_HEAD").exists():
-            return {"state": "conflicts", "conflicts": self._conflicts(root), "terminal_id": term.id}
-
-        if not (root / ".git").exists():
-            self._step(term, ["git", "init", "-b", "main"])
-        remotes = git(root, "remote", check=False).split()
-        if "origin" not in remotes:
-            self._step(term, ["git", "remote", "add", "origin", url])
-        elif git(root, "remote", "get-url", "origin", check=False).strip() != url:
-            self._step(term, ["git", "remote", "set-url", "origin", url])
-        self._ensure_gitignore(root)
-        user = self._identity(root)
-
-        self._step(term, ["git", "fetch", "origin"])
-        has_remote_main = bool(git(root, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/main", check=False).strip())
-        unborn = not git(root, "rev-parse", "--verify", "--quiet", "HEAD", check=False).strip()
-        current = git(root, "branch", "--show-current", check=False).strip()
-
-        if unborn and has_remote_main:
-            # First sync of an existing folder with a populated repo: adopt the remote history
-            # without touching local files, then restore remote files that don't exist locally.
-            self._step(term, ["git", "reset", "origin/main"])
-            missing = [l for l in git(root, "ls-files", "--deleted", check=False).splitlines() if l]
-            for i in range(0, len(missing), 200):
-                self._step(term, ["git", "checkout", "--", *missing[i:i + 200]])
-            current = "main"
-        elif current and current != "main" and not current.startswith("sync/"):
-            raise SyncError(f"The vault is on branch '{current}'. Switch back to main to sync.")
-
-        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        branch = f"sync/{_slug(user or getpass.getuser())}-{stamp}"
-        if current.startswith("sync/"):
-            branch = current  # resume an interrupted sync
-        else:
-            self._step(term, ["git", "checkout", "-q", "-b", branch])
-        self._step(term, ["git", "add", "-A"])
-        dirty = bool(git(root, "status", "--porcelain", check=False).strip())
-        if dirty:
-            self._step(term, ["git", "commit", "-q", "-m", f"Vault sync: {user} {stamp}"])
-
-        if not has_remote_main:
-            # Empty remote repository: our branch becomes main.
-            if not git(root, "rev-parse", "--verify", "--quiet", "HEAD", check=False).strip():
-                self._step(term, ["git", "commit", "-q", "--allow-empty", "-m", "Initial vault sync"])
-            self._step(term, ["git", "branch", "-M", "main"])
-            self._step(term, ["git", "push", "-u", "origin", "main"])
-            return self._done(vault_id, term, pushed=True)
-
-        res = self._run(term, ["git", "merge", "--no-edit", "origin/main"])
-        if res["code"] != 0:
-            conflicts = self._conflicts(root)
-            if conflicts:
-                self.publish({"type": "vault.sync", "vault_id": vault_id})
-                return {"state": "conflicts", "conflicts": conflicts, "terminal_id": term.id, "branch": branch}
-            raise SyncError("Merging the remote changes failed — see the terminal.")
-        return self._finish(vault_id, term, root, branch, user, stamp)
-
-    def _finish(self, vault_id: str, term, root: Path, branch: str, user: str, stamp: str) -> dict[str, Any]:
-        has_main = bool(git(root, "rev-parse", "--verify", "--quiet", "refs/heads/main", check=False).strip())
-        if has_main:
-            self._step(term, ["git", "switch", "main"])
-            self._step(term, ["git", "merge", "--ff-only", "origin/main"])
-        else:
-            self._step(term, ["git", "switch", "-c", "main", "origin/main"])
-        self._step(term, ["git", "merge", "--squash", branch])
-        changed = bool(git(root, "diff", "--cached", "--name-only", check=False).strip())
-        pushed = False
-        if changed:
-            self._step(term, ["git", "commit", "-q", "-m", f"Vault sync: {user} {stamp}"])
-            res = term.run_wait(["git", "push", "origin", "main"])
-            if res["code"] != 0:
-                # Somebody pushed in the meantime: integrate once more and retry.
-                self._step(term, ["git", "fetch", "origin"])
-                merge = self._run(term, ["git", "rebase", "origin/main"])
-                if merge["code"] != 0:
-                    term.run_wait(["git", "rebase", "--abort"])
-                    raise SyncError("The remote changed while syncing and the changes overlap. Sync again.")
-                self._step(term, ["git", "push", "origin", "main"])
-            pushed = True
-        self._step(term, ["git", "branch", "-D", branch])
-        return self._done(vault_id, term, pushed)
-
-    def _done(self, vault_id: str, term, pushed: bool) -> dict[str, Any]:
-        self.vaults.index_vault(vault_id)
-        self.publish({"type": "vault.changed", "vault_id": vault_id, "paths": [], "origin": "sync"})
-        return {"state": "synced", "pushed": pushed, "terminal_id": term.id}
-
-    def _ensure_gitignore(self, root: Path) -> None:
-        gi = root / ".gitignore"
-        text = gi.read_text("utf-8") if gi.exists() else ""
-        if ".brain2/*" not in text:
-            gi.write_text(text.rstrip("\n") + ("\n" if text else "") + GITIGNORE_BLOCK.lstrip("\n"), "utf-8")
-
-    # ---------------------------------------------------------------- conflicts
-    def resolve(self, vault_id: str, choices: dict[str, str]) -> dict[str, Any]:
-        """Resolve conflicts: choice per path is mine | theirs | both | manual (already edited)."""
-        root = self.vaults.root(vault_id)
-        term = self._terminal(vault_id)
-        if not (root / ".git" / "MERGE_HEAD").exists():
-            raise SyncError("There is no sync waiting for conflict resolution")
-        conflicts = {c["path"]: c for c in self._conflicts(root)}
-        for path, choice in choices.items():
-            c = conflicts.get(path)
-            if not c:
-                continue
-            if choice == "mine":
-                if c["mine_deleted"]:
-                    self._step(term, ["git", "rm", "-q", "--", path])
-                else:
-                    self._step(term, ["git", "checkout", "--ours", "--", path])
-                    self._step(term, ["git", "add", "--", path])
-            elif choice == "theirs":
-                if c["theirs_deleted"]:
-                    self._step(term, ["git", "rm", "-q", "--", path])
-                else:
-                    self._step(term, ["git", "checkout", "--theirs", "--", path])
-                    self._step(term, ["git", "add", "--", path])
-            elif choice == "both":
-                if c["mine_deleted"] or c["theirs_deleted"]:
-                    side = "--theirs" if c["mine_deleted"] else "--ours"
-                    self._step(term, ["git", "checkout", side, "--", path])
-                else:
-                    (root / path).write_bytes(self._union(root, path))
-                self._step(term, ["git", "add", "--", path])
-            elif choice == "manual":
-                text = (root / path).read_text("utf-8", "replace") if (root / path).exists() else ""
-                if re.search(r"^<<<<<<< ", text, re.M):
-                    raise SyncError(f"{path} still contains conflict markers (<<<<<<<)")
-                self._step(term, ["git", "add", "-A", "--", path])
-        remaining = self._conflicts(root)
-        if remaining:
-            return {"state": "conflicts", "conflicts": remaining, "terminal_id": term.id}
-        self._step(term, ["git", "commit", "--no-edit", "-q"])
-        branch = git(root, "branch", "--show-current", check=False).strip()
-        user = self._identity(root)
-        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        lock = self._locks.setdefault(vault_id, threading.Lock())
-        with lock:
-            result = self._finish(vault_id, term, root, branch, user, stamp)
-        self.publish({"type": "vault.sync", "vault_id": vault_id})
+    def _done(self, vault_id: str, result: dict[str, Any]) -> dict[str, Any]:
+        if result.get("state") == "synced":
+            self.vaults.index_vault(vault_id)
+            self.publish({"type": "vault.changed", "vault_id": vault_id, "paths": [], "origin": "sync"})
         return result
 
-    def _union(self, root: Path, path: str) -> bytes:
-        """Keep both sides: a line-union 3-way merge (no conflict markers)."""
-        with tempfile.TemporaryDirectory() as tmp:
-            names = []
-            for stage, label in ((2, "ours"), (1, "base"), (3, "theirs")):
-                target = Path(tmp) / label
-                try:
-                    target.write_bytes(git_bytes(root, "show", f":{stage}:{path}"))
-                except GitError:
-                    target.write_bytes(b"")
-                names.append(str(target))
-            try:
-                return run(["git", "merge-file", "-p", "--union", *names], check=False).encode("utf-8")
-            except GitError:
-                return Path(names[0]).read_bytes()
+    # ---------------------------------------------------------------- conflicts
+    @_vault_errors
+    def resolve(self, vault_id: str, choices: dict[str, str]) -> dict[str, Any]:
+        """Resolve conflicts: choice per path is mine | theirs | both | manual (already edited)."""
+        try:
+            return self._done(vault_id, self.core(vault_id).resolve(choices))
+        finally:
+            self.publish({"type": "vault.sync", "vault_id": vault_id})
 
+    @_vault_errors
     def abort(self, vault_id: str) -> dict[str, Any]:
-        """Cancel a sync with conflicts and put the vault back to 'main + my edits'."""
-        root = self.vaults.root(vault_id)
-        term = self._terminal(vault_id)
-        branch = git(root, "branch", "--show-current", check=False).strip()
-        if (root / ".git" / "MERGE_HEAD").exists():
-            self._step(term, ["git", "merge", "--abort"])
-        if branch.startswith("sync/"):
-            has_main = bool(git(root, "rev-parse", "--verify", "--quiet", "refs/heads/main", check=False).strip())
-            if has_main:
-                self._step(term, ["git", "reset", "-q", "--soft", "main"])
-                self._step(term, ["git", "switch", "main"])
-                self._step(term, ["git", "branch", "-D", branch])
-                self._step(term, ["git", "reset", "-q"])
-        self.publish({"type": "vault.sync", "vault_id": vault_id})
-        return {"state": "idle", "terminal_id": term.id}
+        """Cancel a sync with conflicts and put the vault back to "its branch + my edits"."""
+        try:
+            return self.core(vault_id).abort()
+        finally:
+            self.publish({"type": "vault.sync", "vault_id": vault_id})

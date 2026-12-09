@@ -15,6 +15,17 @@ contextBridge.exposeInMainWorld("brain2", {
   setIcon: (pngDataUrl) => ipcRenderer.send("brain2:set-icon", pngDataUrl),
   renderPdf: (html, options) => ipcRenderer.invoke("brain2:pdf-render", html, options),
   savePdf: (bytes, defaultName) => ipcRenderer.invoke("brain2:pdf-save", bytes, defaultName),
+  claimNotify: (id) => ipcRenderer.invoke("brain2:notify-claim", id),
+  systemBeep: (repeat) => ipcRenderer.invoke("brain2:system-beep", repeat),
+  showNotification: (title, body) => ipcRenderer.invoke("brain2:show-notification", title, body),
+  focusWindow: () => ipcRenderer.invoke("brain2:focus-window"),
+  saveTextFile: (text, defaultName, filters) => ipcRenderer.invoke("brain2:save-text", text, defaultName, filters),
+  setBackground: (on) => ipcRenderer.send("brain2:background", on === true),
+  onWindowShown: (callback) => {
+    const listener = () => callback();
+    ipcRenderer.on("brain2:window-shown", listener);
+    return () => ipcRenderer.removeListener("brain2:window-shown", listener);
+  },
   onMenu: (callback) => {
     const listener = (_event, action, payload) => callback(action, payload);
     ipcRenderer.on("brain2:menu", listener);

@@ -13,7 +13,7 @@ import { useRepos } from "./store";
 
 export const STATE_LABEL: Record<Repo["state"], string> = {
   missing: "Folder missing",
-  "not-a-repo": "Not a git repository",
+  "not-a-repo": "Not a Git repository",
   local: "Local only",
   synced: "Up to date",
   ahead: "Ahead",
@@ -120,8 +120,8 @@ export function ReposHome() {
             <Icon name="account_tree" size={52} />
             <h2>No repositories yet</h2>
             <p className="muted">
-              Clone any git repository over https, create a new local one, or add a repository that is already on this machine.
-              Every git command runs in the terminal below, with your own git, SSH and credential setup.
+              Clone any Git repository over HTTPS, create a new local one, or add a repository that is already on this machine.
+              Every Git command runs in the terminal below, with your own Git, SSH and credential setup.
             </p>
           </div>
         )}

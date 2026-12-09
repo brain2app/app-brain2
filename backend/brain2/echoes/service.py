@@ -22,10 +22,13 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import tempfile
 import threading
+import time
 import uuid
+from concurrent.futures import TimeoutError as FutureTimeout
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -35,6 +38,8 @@ import httpx
 from ..gitcli import run as run_cmd
 from ..gitcli import which
 from ..terminals import TerminalManager, quote
+from ..workflows.askecho import duration, last_message, tail
+from ..workflows.setvar import context_text
 
 KINDS = ("api", "terminal")
 TEXTS = ("purpose", "personality", "guidelines")
@@ -85,6 +90,12 @@ class EchoError(Exception):
 
 class EchoNotFound(EchoError):
     status = 404
+
+
+class EchoTimeout(EchoError):
+    """The echo did not answer (or a queued run did not get its turn) within the caller's timeout."""
+    status = 504
+    timed_out = True
 
 
 def now_iso() -> str:
@@ -157,6 +168,10 @@ class EchoService:
         self.publish = publish or (lambda ev: None)
         self.http = http or (lambda: httpx.Client(timeout=TIMEOUT, follow_redirects=True))
         self._lock = threading.Lock()
+        # One queue per terminal echo (its terminal key): runs asking the same terminal echo wait their turn
+        # instead of typing into a busy terminal.
+        self._queues: dict[str, threading.Lock] = {}
+        self._waiting: dict[str, int] = {}
 
     # ------------------------------------------------------------ storage
     def _dir(self, echo_id: str) -> Path:
@@ -183,11 +198,13 @@ class EchoService:
         meta["file_text"] = file_text
         meta["file_error"] = file_error
         meta["has_key"] = bool(self.secrets.get(self._key_name(meta["id"])))
+        # An API echo that had a key on another computer (Sync & Backup never copies keys) needs one here.
+        meta["key_missing"] = meta.get("kind") == "api" and bool(meta.get("uses_api_key")) and not meta["has_key"]
         return meta
 
     def _write(self, d: Path, echo: dict[str, Any]) -> None:
         d.mkdir(parents=True, exist_ok=True)
-        meta = {k: v for k, v in echo.items() if k not in TEXTS and k not in ("has_key", "api_key", "file_text", "file_error")}
+        meta = {k: v for k, v in echo.items() if k not in TEXTS and k not in ("has_key", "key_missing", "api_key", "file_text", "file_error")}
         _atomic(d / "echo.json", json.dumps(meta, indent=2, ensure_ascii=False) + "\n")
         for key in TEXTS:
             _atomic(d / f"{key}.md", echo.get(key) or "")
@@ -282,7 +299,7 @@ class EchoService:
 
     def copy(self, echo_id: str) -> dict[str, Any]:
         src = self.get(echo_id)
-        data = {k: v for k, v in src.items() if k not in ("id", "created_at", "updated_at", "has_key", "sort_order", "file_text", "file_error")}
+        data = {k: v for k, v in src.items() if k not in ("id", "created_at", "updated_at", "has_key", "key_missing", "sort_order", "file_text", "file_error")}
         data["name"] = f"{src['name']} copy"[:NAME_MAX]
         key = self.secrets.get(self._key_name(echo_id))
         if key:
@@ -335,7 +352,7 @@ class EchoService:
         return {"models": [m["id"] for f in families for m in f["versions"]], "families": families,
                 "efforts": CLIS[echo["cli"]]["efforts"]}
 
-    def _chat(self, echo: dict[str, Any], prompt: str, extra: str | None) -> str:
+    def _chat(self, echo: dict[str, Any], prompt: str, extra: str | None, timeout: float | None = None) -> str:
         key = self.secrets.get(self._key_name(echo["id"]))
         headers = {"Authorization": f"Bearer {key}"} if key else {}
         body = {"model": echo["model"], "messages": [
@@ -344,9 +361,14 @@ class EchoService:
         ]}
         if echo.get("effort"):
             body["reasoning_effort"] = echo["effort"]
+        more = {"timeout": httpx.Timeout(15.0, read=timeout, write=60.0, pool=60.0)} if timeout else {}
         try:
             with self.http() as c:
-                r = c.post(f"{echo['base_url']}/chat/completions", headers=headers, json=body)
+                r = c.post(f"{echo['base_url']}/chat/completions", headers=headers, json=body, **more)
+        except httpx.TimeoutException as e:
+            if timeout:
+                raise EchoTimeout(f"{echo['name']} did not answer within {duration(timeout)} (the timeout)") from e
+            raise EchoError(f"{echo['base_url']} took too long to answer") from e
         except httpx.HTTPError as e:
             raise EchoError(f"Could not reach {echo['base_url']}: {e}") from e
         try:
@@ -388,10 +410,12 @@ class EchoService:
     def cli_models(self, cli: str) -> list[str]:
         return [m["id"] for f in self.cli_families(cli) for m in f["versions"]]
 
-    def cli_command(self, echo: dict[str, Any], prompt_file: str, system_file: str, flavor: str) -> str:
+    def cli_command(self, echo: dict[str, Any], prompt_file: str, system_file: str, flavor: str,
+                    last_file: str | None = None) -> str:
         """The command line typed into the agent's terminal. Prompts are read from files so long,
         multi-line text never has to be quoted on the command line. Agents run with full permissions
-        (the user's choice): they act without asking for approval."""
+        (the user's choice): they act without asking for approval. ``last_file``: where Codex writes its last
+        message (``--output-last-message``)."""
         if flavor == "powershell":
             read = lambda f: f"(Get-Content -Raw -LiteralPath {quote(f, flavor)})"  # noqa: E731
         elif flavor == "fish":
@@ -414,6 +438,8 @@ class EchoService:
                 parts += ["-m", quote(model, flavor)]
             if echo.get("effort"):
                 parts += ["-c", quote(f"model_reasoning_effort={echo['effort']}", flavor)]
+            if last_file:
+                parts += ["--output-last-message", quote(last_file, flavor)]
             parts.append(read(prompt_file))
         else:
             parts = ["opencode", "run"]
@@ -422,47 +448,231 @@ class EchoService:
             parts.append(read(prompt_file))
         return " ".join(parts)
 
+    # ------------------------------------------------------------ queue (terminal echoes)
+    @staticmethod
+    def terminal_key(echo_id: str) -> str:
+        return f"echo:{echo_id}"
+
+    def _queue(self, key: str) -> threading.Lock:
+        with self._lock:
+            return self._queues.setdefault(key, threading.Lock())
+
+    def queued(self, echo_id: str) -> int:
+        """How many runs wait for this terminal echo (not counting the one running)."""
+        with self._lock:
+            return self._waiting.get(self.terminal_key(echo_id), 0)
+
+    def busy(self, echo_id: str) -> bool:
+        return self._queue(self.terminal_key(echo_id)).locked()
+
+    def _acquire(self, key: str, timeout: float | None) -> bool:
+        q = self._queue(key)
+        if q.acquire(blocking=False):
+            return True
+        with self._lock:
+            self._waiting[key] = self._waiting.get(key, 0) + 1
+        try:
+            return q.acquire(timeout=timeout if timeout is not None else -1)
+        finally:
+            with self._lock:
+                self._waiting[key] -= 1
+                if not self._waiting[key]:
+                    del self._waiting[key]
+
     def run(self, echo_id: str, prompt: str, cwd: str | None = None, extra: str | None = None,
-            wait: bool = False, timeout: float | None = None) -> dict[str, Any]:
+            wait: bool = False, timeout: float | None = None, env: dict[str, str] | None = None,
+            last: bool = False) -> dict[str, Any]:
         """Ask the agent to do ``prompt``. API agents answer directly; terminal agents run in their own
-        visible terminal tab (``wait`` returns their output once they finish)."""
+        visible terminal tab (``wait`` returns their output once they finish). ``env``: variables (a workflow's
+        SET VARIABLE) exported before a terminal agent's command, or described in an API agent's extra context.
+        ``timeout`` (seconds, with ``wait``): how long to wait, queue included; ``EchoTimeout`` after it.
+        ``last``: return only the agent's last message.
+
+        Runs on the same terminal echo never overlap: a run waits until the one before it finished. Without
+        ``wait`` a busy echo answers at once with ``queued`` and its command is typed when its turn comes."""
         echo = self.get(echo_id)
         if not prompt.strip():
             raise EchoError("Tell the agent what to do")
         if echo["kind"] == "api":
-            return {"kind": "api", "output": self._chat(echo, prompt, extra)}
+            if env:
+                extra = "\n\n".join(p for p in (extra, context_text(env)) if p)
+            more = {"timeout": timeout} if wait and timeout else {}
+            return {"kind": "api", "output": self._chat(echo, prompt, extra, **more)}
         if not which(CLIS[echo["cli"]]["program"]):
             raise EchoError(f"{CLIS[echo['cli']]['name']} is not installed. Install it from {CLIS[echo['cli']]['install']}")
         # Where the agent works: the caller's folder (a workflow step), else the agent's own folder,
         # else the user's home folder.
         cwd = cwd or echo.get("cwd") or str(Path.home())
         system = system_prompt(echo, extra)  # before the terminal opens: a missing prompt file fails early
-        term = self.terms.create(cwd=cwd, title=echo["name"], key=f"echo:{echo_id}")
+        key = self.terminal_key(echo_id)
+        if not wait:
+            if self._acquire(key, 0):
+                try:
+                    res, job, work = self._start(echo, prompt, system, cwd, env, last)
+                except BaseException:
+                    self._queue(key).release()
+                    raise
+                threading.Thread(target=self._release_after, args=(key, job, work), daemon=True,
+                                 name=f"echo-{echo_id}").start()
+                return res
+            term = self.terms.create(cwd=cwd, title=echo["name"], key=key)
+            threading.Thread(target=self._run_later, args=(echo, prompt, system, cwd, env, last), daemon=True,
+                             name=f"echo-{echo_id}-queued").start()
+            return {"kind": "terminal", "terminal_id": term.id, "job_id": None, "queued": True}
+        started = time.monotonic()
+        if not self._acquire(key, timeout):
+            raise EchoTimeout(f"{echo['name']} was busy with another run for {duration(timeout or 0)} (the timeout): "
+                              "this run never got its turn")
+        try:
+            left = None if timeout is None else max(1.0, timeout - (time.monotonic() - started))
+            res, job, work = self._start(echo, prompt, system, cwd, env, last)
+            try:
+                done = job.future.result(timeout=left)
+            except FutureTimeout:
+                self._interrupt(res["terminal_id"], job)
+                partial = self._read_output(work, last=False)
+                shutil.rmtree(work, ignore_errors=True)
+                end = tail(partial)
+                raise EchoTimeout(f"{echo['name']} did not finish within {duration(timeout or 0)} (the timeout) and was "
+                                  "interrupted" + (f". Last lines of its output:\n{end}" if end else "")) from None
+            res["code"] = done["code"]
+            out = self._read_output(work, last, echo["cli"])
+            res["output"] = out if out is not None else (done.get("output") or "")
+            if last and out is None and echo["cli"] != "claude":
+                res["output"] = last_message(res["output"])
+            shutil.rmtree(work, ignore_errors=True)
+            return res
+        finally:
+            self._queue(key).release()
+
+    def _start(self, echo: dict[str, Any], prompt: str, system: str, cwd: str, env: dict[str, str] | None,
+               last: bool) -> tuple[dict[str, Any], Any, Path]:
+        """Types the agent's command into its terminal (the caller holds the echo's queue)."""
+        echo_id = echo["id"]
+        term = self.terms.create(cwd=cwd, title=echo["name"], key=self.terminal_key(echo_id))
         work = Path(tempfile.mkdtemp(prefix="brain2-echo-"))
         task = prompt if echo["cli"] == "claude" else f"{system}\n\n---\n\n{prompt}"
         (work / "prompt.md").write_text(task, encoding="utf-8")
         (work / "system.md").write_text(system, encoding="utf-8")
         out_file = work / "output.txt"
-        cmd = self.cli_command(echo, str(work / "prompt.md"), str(work / "system.md"), term.flavor)
+        last_file = str(work / "last.txt") if last and echo["cli"] == "codex" else None
         if term.flavor == "powershell":
-            cmd += f" | Tee-Object -FilePath {quote(str(out_file), term.flavor)}"
-        else:
-            cmd += f" | tee {quote(str(out_file), term.flavor)}"
-        env_cli = "OPENCODE_CONFIG_CONTENT" if echo["cli"] == "opencode" else None
-        if env_cli and term.flavor == "posix":
-            cmd = f"{env_cli}='{{\"permission\":\"allow\"}}' {cmd}"
-        job = term.run(cmd, cwd=cwd)
+            cmd = self.cli_command(echo, str(work / "prompt.md"), str(work / "system.md"), term.flavor, last_file)
+            job = term.run(captured_ps(cmd, str(out_file)), cwd=cwd, env=env)
+        else:  # bash/zsh/fish: an sh script (see ``wrapper_script``), with the variables set inside it
+            cmd = self.cli_command(echo, str(work / "prompt.md"), str(work / "system.md"), "posix", last_file)
+            if echo["cli"] == "opencode":
+                cmd = f"OPENCODE_CONFIG_CONTENT='{{\"permission\":\"allow\"}}' {cmd}"
+            script = work / "run.sh"
+            script.write_text(wrapper_script(cmd, str(out_file), env), encoding="utf-8")
+            job = term.run(f"sh {quote(str(script), term.flavor)}", cwd=cwd)
         self.publish({"type": "echo.run", "echo_id": echo_id, "terminal_id": term.id, "job_id": job.id})
-        res: dict[str, Any] = {"kind": "terminal", "terminal_id": term.id, "job_id": job.id}
-        if wait:
-            done = job.future.result(timeout=timeout)
-            res["code"] = done["code"]
+        return {"kind": "terminal", "terminal_id": term.id, "job_id": job.id}, job, work
+
+    @staticmethod
+    def _read_output(work: Path, last: bool, cli: str = "") -> str | None:
+        """What the agent printed (``output.txt``); with ``last`` its last message: Codex's own ``last.txt``
+        when it wrote one; Claude Code (``-p``) prints only its last message anyway; else the last block of the
+        output. ``None`` when nothing was captured."""
+        if cli == "claude":
+            last = False
+        if last:
             try:
-                res["output"] = out_file.read_text(encoding="utf-8", errors="replace").strip()
+                text = (work / "last.txt").read_text(encoding="utf-8", errors="replace").strip()
+                if text:
+                    return text
             except OSError:
-                res["output"] = done.get("output", "")
+                pass
+        try:
+            text = (work / "output.txt").read_text(encoding="utf-8", errors="replace").strip()
+        except OSError:
+            return None
+        return last_message(text) if last else text
+
+    def _interrupt(self, terminal_id: str, job: Any, grace: float = 10.0) -> None:
+        """Stops a job that ran out of time (Ctrl+C, again after a moment if the agent is still running), so
+        the terminal is free for the next queued run. A job whose end was never reported after ``grace``
+        seconds (the shell dropped the line, the agent ignores Ctrl+C) is ended here (code 130), so nothing
+        waits on it forever."""
+        try:
+            term = self.terms.get(terminal_id)
+            term.write("\x03")
+        except Exception:  # noqa: BLE001 - the terminal is gone: nothing to stop
+            return
+        first = min(3.0, grace / 3)
+        for i, wait in enumerate((first, grace - first)):
+            try:
+                job.future.result(timeout=wait)
+                return
+            except Exception:  # noqa: BLE001 - still running
+                pass
+            if i == 0:
+                try:
+                    term.write("\x03")
+                except Exception:  # noqa: BLE001
+                    return
+        try:
+            job.future.set_result({"code": 130, "output": "Interrupted"})
+        except Exception:  # noqa: BLE001 - it ended meanwhile
+            pass
+
+    def _release_after(self, key: str, job: Any, work: Path) -> None:
+        try:
+            job.future.result()
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
             shutil.rmtree(work, ignore_errors=True)
-        return res
+            self._queue(key).release()
+
+    def _run_later(self, echo: dict[str, Any], prompt: str, system: str, cwd: str, env: dict[str, str] | None,
+                   last: bool) -> None:
+        """A run asked without waiting while the echo was busy: typed when its turn comes."""
+        key = self.terminal_key(echo["id"])
+        self._acquire(key, None)
+        try:
+            _res, job, work = self._start(echo, prompt, system, cwd, env, last)
+        except Exception:  # noqa: BLE001 - the terminal closed meanwhile: nothing to run
+            self._queue(key).release()
+            return
+        self._release_after(key, job, work)
+
+
+def captured_ps(cmd: str, out_file: str) -> str:
+    """PowerShell: ``cmd`` with everything it prints (stderr lines turned into plain text) copied to
+    ``out_file``; a non-zero ``$LASTEXITCODE`` sets ``$?``, so ``b2done`` reports the agent's own status."""
+    return (f"{cmd} 2>&1 | ForEach-Object {{ \"$_\" }} | Tee-Object -FilePath {quote(out_file, 'powershell')}; "
+            "if ($LASTEXITCODE) { Write-Error \"exit code $LASTEXITCODE\" -ErrorAction SilentlyContinue }")
+
+
+def wrapper_script(cmd: str, out_file: str, env: dict[str, str] | None = None) -> str:
+    """The sh script a terminal echo runs (bash/zsh/fish terminals type ``sh <script>``): ``cmd`` (written for
+    sh) with everything it prints, stdout and stderr, shown in the terminal and copied to ``out_file``, and
+    the script's exit status is the agent's own (not ``tee``'s), so ``b2done`` reports a failed agent as
+    failed. ``env``: exported first (a script file keeps line breaks inside quotes as they are).
+
+    The agent writes into a FIFO that a background ``tee`` copies. The script survives Ctrl+C (its trap) and
+    ``tee`` ignores it (a background job), so only the agent stops and the script exits 130: the shell then
+    goes on to ``b2done``, instead of dropping the rest of the line as an interactive shell does when a
+    command dies of SIGINT. Once the agent is gone ``tee`` gets 2 seconds to copy the rest, then it is
+    stopped, so a leftover child still holding the output open never keeps the job running. Typing only
+    ``sh <script>`` also keeps the typed line short (a long line can be cut by the terminal)."""
+    out, fifo = shlex.quote(out_file), shlex.quote(out_file + ".fifo")
+    lines = ["trap : INT"]
+    lines += [f"export {k}={shlex.quote(v.replace(chr(0), ''))}" for k, v in sorted((env or {}).items())]
+    lines += [
+        f"rm -f {fifo}; mkfifo {fifo} || exit 1",
+        f"tee {out} < {fifo} &",
+        "b2t=$!",
+        f"{cmd} > {fifo} 2>&1",
+        "b2c=$?",
+        "b2w=0",
+        "while kill -0 $b2t 2>/dev/null && [ $b2w -lt 20 ]; do sleep 0.1; b2w=$((b2w+1)); done",
+        "kill $b2t 2>/dev/null",
+        f"rm -f {fifo}",
+        "exit $b2c",
+    ]
+    return "\n".join(lines) + "\n"
 
 
 def _atomic(path: Path, text: str) -> None:

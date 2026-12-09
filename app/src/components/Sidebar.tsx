@@ -13,16 +13,7 @@ import { useTerminals } from "../terminal/store";
 import { canSync, startVaultSync } from "../vaultSync";
 import { Icon, UserIcon } from "./Icon";
 import { Resizer } from "./Resizer";
-
-export const MODULES = [
-  { id: "vaults", label: "Vaults", icon: "inventory_2", unit: "vaults" },
-  { id: "repos", label: "Repos", icon: "account_tree", unit: "repos" },
-  { id: "messages", label: "Message queues", icon: "forum", unit: "queues" },
-  { id: "calendars", label: "Calendars", icon: "calendar_month", unit: "calendars" },
-  { id: "boards", label: "Boards", icon: "view_kanban", unit: "boards" },
-  { id: "echoes", label: "Echoes", icon: "graphic_eq", unit: "echoes" },
-  { id: "workflows", label: "Workflow", icon: "conversion_path", unit: "workflows" },
-] as const;
+import { MODULES } from "./modules";
 
 export function Sidebar() {
   const sidebar = useApp((s) => s.sidebar);
@@ -139,7 +130,7 @@ function VaultList() {
               <span
                 role="button"
                 className="icon-button vault-item-sync"
-                title={v.connections?.notion?.length ? "Sync with Notion" : "Sync with git"}
+                title={v.connections?.notion?.length ? "Sync with Notion" : "Sync with Git"}
                 onClick={(e) => {
                   e.stopPropagation();
                   startVaultSync(v.id);
@@ -166,8 +157,8 @@ function SidebarFooter() {
       <button className="icon-button" title="Account connectors" onClick={() => openSettings("connectors")}>
         <Icon name="hub" size={20} />
       </button>
-      <button className="icon-button" title="Sync & data" onClick={() => openSettings("sync")}>
-        <Icon name="sync" size={20} />
+      <button className="icon-button" title="Sync & Backup" onClick={() => openSettings("sync")}>
+        <Icon name="cloud_sync" size={20} />
       </button>
       <span className="spacer" />
       <button className="icon-button" title="Toggle terminal (Ctrl+`)" onClick={() => useTerminals.getState().toggle()}>

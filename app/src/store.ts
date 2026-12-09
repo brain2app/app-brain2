@@ -1,7 +1,9 @@
 import { create } from "zustand";
+import { resolveSettingsSection } from "./components/settingsSections";
 import { api } from "./lib/api";
 import { normalizeSettings } from "./lib/theme";
 import { LinkResolver, dirname } from "./lib/links";
+import type { WfRunSummary } from "./lib/workflowTypes";
 import {
   DEFAULT_SETTINGS,
   type FileEntry,
@@ -24,7 +26,14 @@ export type Route =
   | { module: "board"; boardId: string }
   | { module: "echoes" }
   | { module: "workflows" }
-  | { module: "workflow"; workflowId: string }
+  | {
+      module: "workflow";
+      workflowId: string;
+      /** Opens the Runs panel on this run (from the Monitor). */
+      runId?: string;
+      /** The Monitor's summary of that run, shown when the workflow no longer keeps the run itself. */
+      runSummary?: WfRunSummary;
+    }
   | { module: "echo"; echoId: string }
   | { module: "coming"; name: string };
 
@@ -111,7 +120,7 @@ export const useApp = create<AppState>((set, get) => ({
     set({ sidebar });
   },
   openSettings(section = "general") {
-    set({ settingsSection: section });
+    set({ settingsSection: resolveSettingsSection(section) });
   },
   setCreateVaultOpen(open) {
     set({ createVaultOpen: open });

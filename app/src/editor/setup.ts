@@ -54,10 +54,16 @@ export const highlightStyle = HighlightStyle.define([
 export const lineNumbersCompartment = new Compartment();
 export const vimCompartment = new Compartment();
 
+/** The active line's number: muted text, no block behind it. A theme (not editor.css) because CodeMirror's base
+ * theme paints it #e2f2ff with a more specific selector, a bright block in dark skins; themes outrank base themes. */
+export const activeLineGutterTheme = EditorView.theme({
+  ".cm-activeLineGutter": { backgroundColor: "transparent", color: "var(--text-muted)" },
+});
+
 /** Gutter set: line numbers and/or fold arrows (fold arrows let you collapse headings and lists). */
 export function gutters(numbers: boolean, folding: boolean): Extension {
   return [
-    ...(numbers ? [lineNumbers(), highlightActiveLineGutter()] : []),
+    ...(numbers ? [lineNumbers(), highlightActiveLineGutter(), activeLineGutterTheme] : []),
     ...(folding ? [foldGutter({ markerDOM: (open) => {
       const s = document.createElement("span");
       s.className = `material-symbols-outlined cm-fold-marker${open ? "" : " folded"}`;

@@ -207,6 +207,10 @@ class RepoService:
     def path(self, repo_id: str) -> Path:
         return Path(self._row(repo_id)["path"])
 
+    def name(self, repo_id: str) -> str:
+        """The repo's nickname (registry only, no git call)."""
+        return str(self._row(repo_id)["name"])
+
     def list_repos(self, status: bool = True) -> list[dict[str, Any]]:
         rows = [dict(r) for r in self.db.query("SELECT * FROM repos ORDER BY sort_order, name COLLATE NOCASE")]
         if status and rows:
@@ -273,7 +277,7 @@ class RepoService:
         p = Path(path).expanduser().resolve()
         top = toplevel(p)
         if not top:
-            raise RepoError(f"{p} is not a git repository")
+            raise RepoError(f"{p} is not a Git repository")
         p = Path(top).resolve()
         existing = self.db.one("SELECT id FROM repos WHERE path = ?", (str(p),))
         if existing:
@@ -327,7 +331,7 @@ class RepoService:
             return {"ok": False, "error": "Folder does not exist"}
         top = toplevel(p)
         if not top:
-            return {"ok": False, "error": "This folder is not a git repository"}
+            return {"ok": False, "error": "This folder is not a Git repository"}
         st = self.status(top)
         known = self.db.one("SELECT id, name FROM repos WHERE path = ?", (str(Path(top).resolve()),))
         return {"ok": True, "path": top, "name": Path(top).name, "remote": st["remote"], "branch": st["branch"],
@@ -375,7 +379,7 @@ class RepoService:
             raise RepoError("Enter a valid folder name for the new repository")
         dest = parent_p / folder
         if (dest / ".git").exists():
-            raise RepoError(f"'{dest}' is already a git repository — use “Add a local cloned repo”")
+            raise RepoError(f"'{dest}' is already a Git repository — use “Add a local cloned repo”")
         term = self.terms.get(terminal_id) if terminal_id else self.terms.ensure(
             f"create:{folder}", f"New · {folder}", str(parent_p))
         if term.cwd != str(parent_p):
@@ -413,14 +417,17 @@ class RepoService:
         r = self._row(repo_id)
         return self.terminal_for(repo_id, r["path"], r["name"]).info()
 
-    def run_in_repo(self, repo_id: str, argv: list[str], wait: bool = True) -> dict[str, Any]:
+    def run_in_repo(self, repo_id: str, argv: list[str] | str, wait: bool = True,
+                    env: dict[str, str] | None = None) -> dict[str, Any]:
+        """Run a command in the repo's terminal; ``env``: variables exported for this command only."""
         r = self._row(repo_id)
         term = self.terminal_for(repo_id, r["path"], r["name"])
-        job = term.run(argv)
+        job = term.run(argv, env=env)
         if not wait:
             return {"terminal_id": term.id, "job_id": job.id}
         res = job.future.result()
         res["terminal_id"] = term.id
+        res["job_id"] = job.id
         if res["code"] != 0:
             res["error"] = _tail_error(res["output"])
         self.publish({"type": "repo.changed", "repo_id": repo_id})
@@ -592,7 +599,7 @@ class RepoService:
     def commit(self, repo_id: str, sha: str) -> dict[str, Any]:
         p = self.path(repo_id)
         if not re.fullmatch(r"[0-9a-fA-F]{4,64}", sha):
-            raise RepoError("Invalid commit id")
+            raise RepoError("Invalid commit ID")
         fmt = SEP.join(["%H", "%P", "%an", "%ae", "%aI", "%cn", "%cI", "%B"])
         head = git(p, "show", "-s", f"--format={fmt}", sha)
         f = (head.split(SEP) + [""] * 8)[:8]

@@ -36,7 +36,7 @@ def main(argv: list[str] | None = None) -> None:
     askpass = sub.add_parser("askpass", help="(internal) SSH_ASKPASS helper: prints the stored SSH key passphrase")
     askpass.add_argument("prompt", nargs="*", help="the prompt ssh-keygen shows (ignored)")
     reindex = sub.add_parser("reindex", help="Rebuild a vault index")
-    reindex.add_argument("vault", help="Vault id or name")
+    reindex.add_argument("vault", help="Vault ID or name")
 
     args = parser.parse_args(argv)
     if args.home:
@@ -107,17 +107,76 @@ def main(argv: list[str] | None = None) -> None:
 def _exit_with_parent() -> None:
     """Stop the backend if the desktop app that started it goes away (crash, kill -9)."""
     import threading
-    import time
 
     parent = os.getppid()
+    threading.Thread(target=_watch_parent, args=(parent,), daemon=True).start()
 
-    def watch() -> None:
-        while True:
-            time.sleep(2)
-            if os.getppid() != parent:
-                os._exit(0)
 
-    threading.Thread(target=watch, daemon=True).start()
+def _watch_parent(parent: int, interval: float = 2.0) -> None:
+    """Block until the process ``parent`` is gone, then exit right away."""
+    _wait_for_parent(parent, interval)
+    os._exit(0)
+
+
+def _wait_for_parent(parent: int, interval: float = 2.0) -> None:
+    """Return once ``parent`` has exited.
+
+    POSIX re-parents an orphan, so a changed ``getppid()`` means the parent died. Windows never re-parents
+    (``getppid()`` keeps the dead pid, which may even be reused): wait on a handle to the parent process instead,
+    opened once so the pid cannot be recycled under us.
+    """
+    import time
+
+    if sys.platform == "win32":
+        handle = _open_process(parent)
+        if handle is not None:
+            import ctypes
+
+            kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+            INFINITE = 0xFFFFFFFF
+            kernel32.WaitForSingleObject(handle, INFINITE)
+            kernel32.CloseHandle(handle)
+            return
+        # Could not open the parent (already gone, or no access): poll whether it is still running.
+        while _pid_running(parent):
+            time.sleep(interval)
+        return
+    while os.getppid() == parent:
+        time.sleep(interval)
+
+
+def _open_process(pid: int):  # pragma: no cover - Windows only
+    import ctypes
+
+    SYNCHRONIZE = 0x00100000
+    handle = ctypes.windll.kernel32.OpenProcess(SYNCHRONIZE, False, pid)  # type: ignore[attr-defined]
+    return handle or None
+
+
+def _pid_running(pid: int) -> bool:
+    """Whether a process with this pid exists (best effort, any OS)."""
+    if pid <= 0:
+        return False
+    if sys.platform == "win32":  # pragma: no cover - Windows only
+        import ctypes
+
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            return False
+        code = ctypes.c_ulong()
+        ok = kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
+        kernel32.CloseHandle(handle)
+        return bool(ok) and code.value == STILL_ACTIVE
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
 
 
 if __name__ == "__main__":

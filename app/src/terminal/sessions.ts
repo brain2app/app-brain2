@@ -5,7 +5,8 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { terminalSocketUrl } from "../lib/api";
-import { bridge } from "../lib/bridge";
+import { bridge, modKey } from "../lib/bridge";
+import { isPosixShell, terminalKey } from "./keys";
 import { DEFAULT_TERMINAL_LOOK, type TerminalLook, xtermTheme } from "./look";
 
 function cssVar(name: string, fallback: string): string {
@@ -37,6 +38,8 @@ export class Session {
   private disposed = false;
   private retry = 500;
   onExit?: () => void;
+  /** The terminal's shell (from the backend), used to pick the line-editing key bytes. */
+  shell?: string;
 
   constructor(readonly id: string) {
     this.term = new Terminal({
@@ -56,10 +59,27 @@ export class Session {
     this.host.className = "xterm-host";
     this.term.open(this.host);
     this.term.attachCustomKeyEventHandler((e) => {
-      if (!newlineKey(e)) return true;
-      if (e.type === "keydown") this.send({ type: "input", data: "\x1b\r" });
+      if (newlineKey(e)) {
+        if (e.type === "keydown") this.send({ type: "input", data: "\x1b\r" });
+        e.preventDefault();
+        return false; // swallow keydown + keypress so xterm doesn't also send a plain Enter
+      }
+      const hit = terminalKey(e, {
+        mac: modKey === "⌘",
+        posix: isPosixShell(this.shell),
+        fullscreen: this.term.buffer.active.type === "alternate",
+      });
+      if (!hit) return true;
+      if (e.type === "keydown") {
+        if ("send" in hit) {
+          this.term.scrollToBottom();
+          this.send({ type: "input", data: hit.send });
+        } else if (hit.action === "top") this.term.scrollToTop();
+        else if (hit.action === "bottom") this.term.scrollToBottom();
+        else this.term.clear();
+      }
       e.preventDefault();
-      return false; // swallow keydown + keypress so xterm doesn't also send a plain Enter
+      return false;
     });
     this.term.onData((data) => this.send({ type: "input", data }));
     this.term.onBinary((data) => this.send({ type: "input", data }));

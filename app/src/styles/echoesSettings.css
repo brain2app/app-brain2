@@ -1,0 +1,32 @@
+/* Settings → Echoes (theme variables only, so every skin, light/dark and custom themes work). */
+.echo-set-totals { white-space: nowrap; }
+.echo-set-list { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.echo-set-item { --kind-color: var(--accent); display: flex; align-items: center; gap: 12px; padding: 10px 12px;
+  border: 1px solid var(--border); border-left: 4px solid var(--kind-color); border-radius: var(--radius-m); background: var(--bg-secondary); }
+.echo-set-item.is-terminal { --kind-color: var(--success); }
+.echo-set-icon { flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px;
+  border-radius: 8px; color: color-mix(in srgb, var(--kind-color) 80%, var(--text-normal));
+  background: color-mix(in srgb, var(--kind-color) 14%, transparent); }
+.echo-set-text { display: flex; flex-direction: column; gap: 3px; flex: 1; min-width: 0; }
+.echo-set-title { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.echo-set-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.echo-set-badge { display: inline-flex; align-items: center; gap: 3px; font-size: 11px; font-weight: 600; line-height: 18px;
+  padding: 0 7px; border-radius: 9px; border: 1px solid var(--border); background: var(--bg-tertiary); color: var(--text-muted);
+  white-space: nowrap; }
+.echo-set-badge.is-api { background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 40%, transparent); color: color-mix(in srgb, var(--accent) 75%, var(--text-normal)); }
+.echo-set-badge.is-terminal { background: color-mix(in srgb, var(--success) 13%, transparent);
+  border-color: color-mix(in srgb, var(--success) 42%, transparent); color: color-mix(in srgb, var(--success) 72%, var(--text-normal)); }
+.echo-set-detail { display: block; font-size: 12px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.echo-set-actions { display: flex; gap: 6px; flex-shrink: 0; }
+.echo-set-actions .btn { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.echo-set-msg { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 6px; }
+.echo-try.is-chat-focus { animation: echo-try-flash 1.2s ease-out; border-radius: var(--radius-m); }
+@keyframes echo-try-flash {
+  from { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 45%, transparent); }
+  to { box-shadow: 0 0 0 3px transparent; }
+}
+@media (max-width: 640px) {
+  .echo-set-item { flex-wrap: wrap; }
+  .echo-set-actions { width: 100%; justify-content: flex-end; }
+}

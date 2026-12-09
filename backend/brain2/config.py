@@ -40,6 +40,7 @@ INTERNAL_DIRS = (
     "internal-calendars",
     "internal-boards",
     "internal-echoes",
+    "internal-monitor",
 )
 
 

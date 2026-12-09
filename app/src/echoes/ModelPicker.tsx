@@ -62,7 +62,7 @@ export function ModelPicker({ families, value, onChange, custom, id }: {
         {custom && <option value="__other">Other…</option>}
       </select>
       {typing ? (
-        <input className="input" autoFocus placeholder="Exact model id" value={value} onChange={(e) => onChange(e.target.value)} />
+        <input className="input" autoFocus placeholder="Exact model ID" value={value} onChange={(e) => onChange(e.target.value)} />
       ) : owner && owner.versions.length > 1 ? (
         <select className="select" value={value} onChange={(e) => onChange(e.target.value)} aria-label="Version">
           {owner.versions.map((v) => <option key={v.id} value={v.id}>{v.label}</option>)}

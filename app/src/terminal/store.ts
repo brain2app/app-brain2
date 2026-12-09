@@ -6,11 +6,33 @@ import type { TerminalInfo } from "../lib/repoTypes";
 import { useRepos } from "../repos/store";
 import { reportError, useApp, useWorkspace } from "../store";
 import { pruneSessions } from "./sessions";
+import { keepSelection } from "./selection";
 
 const HEIGHT_KEY = "brain2.terminal.height";
 const OPEN_KEY = "brain2.terminal.open";
 const COLS_KEY = "brain2.terminal.cols";
-const MAX_COLS = 4;
+const ORDER_KEY = "brain2.terminal.order";
+export const MAX_COLS = 4;
+
+function storedOrder(): string[] {
+  try {
+    const v = JSON.parse(stored(ORDER_KEY, "[]"));
+    return Array.isArray(v) ? v.filter((x) => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Terminals in the user's order (drag and drop); new ones go last. Saves the order. */
+function sortByOrder(terminals: TerminalInfo[], order: string[]) {
+  const rank = new Map(order.map((id, i) => [id, i]));
+  const sorted = terminals
+    .map((t, i) => ({ t, r: rank.get(t.id) ?? order.length + i }))
+    .sort((a, b) => a.r - b.r)
+    .map((x) => x.t);
+  store(ORDER_KEY, JSON.stringify(sorted.map((t) => t.id)));
+  return sorted;
+}
 
 function storedCols(): Record<string, number> {
   try {
@@ -38,6 +60,8 @@ function store(key: string, value: string) {
 
 interface TerminalState {
   terminals: TerminalInfo[];
+  /** The terminal the user activated: the only one that may take the keyboard focus (never a background one). */
+  focusId: string | null;
   /** The focused terminal (in whichever column). */
   activeId: string | null;
   /** Side-by-side columns: terminal id -> column index (missing = 0). */
@@ -66,6 +90,10 @@ interface TerminalState {
   /** Move a terminal one column left (-1) or right (+1), opening a new column at the edge. */
   move(id: string, dir: -1 | 1): void;
   canMove(id: string, dir: -1 | 1): boolean;
+  /** Drag and drop: put a terminal before/after another one, in that one's column. */
+  place(id: string, targetId: string, after: boolean): void;
+  /** Drag and drop onto a pane: move a terminal into column `col` (-1 or the next index = a new column). */
+  toColumn(id: string, col: number): void;
   /** A new terminal in the same folder, next to this one. */
   duplicate(id: string): Promise<void>;
 }
@@ -94,6 +122,7 @@ function layout(terminals: TerminalInfo[], cols: Record<string, number>, shown: 
 export const useTerminals = create<TerminalState>((set, get) => ({
   terminals: [],
   activeId: null,
+  focusId: null,
   cols: storedCols(),
   shown: {},
   open: stored(OPEN_KEY, "0") === "1",
@@ -101,10 +130,10 @@ export const useTerminals = create<TerminalState>((set, get) => ({
   height: Number(stored(HEIGHT_KEY, "260")) || 260,
 
   async refresh() {
-    const terminals = await api.terminals();
+    const terminals = sortByOrder(await api.terminals(), get().terminals.length ? get().terminals.map((t) => t.id) : storedOrder());
     pruneSessions(new Set(terminals.map((t) => t.id)));
-    const activeId = terminals.some((t) => t.id === get().activeId) ? get().activeId : terminals.at(-1)?.id ?? null;
-    set({ terminals, activeId, ...layout(terminals, get().cols, get().shown, activeId) });
+    const { activeId, focusId } = keepSelection(terminals.map((t) => t.id), get().activeId, get().focusId);
+    set({ terminals, activeId, focusId, ...layout(terminals, get().cols, get().shown, activeId) });
   },
   setOpen(open) {
     store(OPEN_KEY, open ? "1" : "0");
@@ -119,6 +148,8 @@ export const useTerminals = create<TerminalState>((set, get) => ({
     if (existing) get().activate(existing.id);
     else if (folder) get().openAt(folder).catch(reportError);
     else if (!get().terminals.length) get().create().catch(reportError);
+    // Opening the panel is the user's action: the terminal already shown takes the focus.
+    else if (get().activeId) get().activate(get().activeId!);
   },
   toggle() {
     get().setOpen(!get().open);
@@ -132,7 +163,7 @@ export const useTerminals = create<TerminalState>((set, get) => ({
     set({ maximized });
   },
   activate(id) {
-    set({ activeId: id, open: true, shown: { ...get().shown, [colOf(get().cols, id)]: id } });
+    set({ activeId: id, focusId: id, open: true, shown: { ...get().shown, [colOf(get().cols, id)]: id } });
     store(OPEN_KEY, "1");
   },
   async create(opts = {}) {
@@ -156,6 +187,8 @@ export const useTerminals = create<TerminalState>((set, get) => ({
       /* already gone */
     }
     await get().refresh();
+    // Closing a tab is the user's action: the terminal that takes its place gets the focus, as before.
+    set({ focusId: get().activeId });
   },
   async rename(id, title) {
     await api.renameTerminal(id, title);
@@ -187,15 +220,32 @@ export const useTerminals = create<TerminalState>((set, get) => ({
   },
   move(id, dir) {
     if (!get().canMove(id, dir)) return;
+    get().toColumn(id, colOf(get().cols, id) + dir);
+  },
+  toColumn(id, col) {
     const { terminals } = get();
     let cols = { ...get().cols };
-    const target = colOf(cols, id) + dir;
-    if (target < 0) {
+    const last = Math.max(0, ...terminals.map((t) => colOf(cols, t.id)));
+    if (col > last + 1 || (col > last && last + 1 >= MAX_COLS)) return;
+    if (col < 0) {
+      if (last + 1 >= MAX_COLS) return;
       // A new column on the left: everything else shifts right.
       cols = Object.fromEntries(terminals.map((t) => [t.id, colOf(cols, t.id) + 1]));
       cols[id] = 0;
-    } else cols[id] = target;
-    set({ activeId: id, ...layout(terminals, cols, get().shown, id) });
+    } else cols[id] = col;
+    // A drag or move is the user's action: the moved terminal takes the focus when it remounts.
+    set({ activeId: id, focusId: id, ...layout(terminals, cols, get().shown, id) });
+  },
+  place(id, targetId, after) {
+    if (id === targetId) return;
+    const rest = get().terminals.filter((t) => t.id !== id);
+    const moving = get().terminals.find((t) => t.id === id);
+    const at = rest.findIndex((t) => t.id === targetId);
+    if (!moving || at < 0) return;
+    rest.splice(after ? at + 1 : at, 0, moving);
+    const terminals = sortByOrder(rest, rest.map((t) => t.id));
+    const cols = { ...get().cols, [id]: colOf(get().cols, targetId) };
+    set({ terminals, activeId: id, focusId: id, ...layout(terminals, cols, get().shown, id) });
   },
   async duplicate(id) {
     const src = get().terminals.find((t) => t.id === id);

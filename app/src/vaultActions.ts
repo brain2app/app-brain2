@@ -78,8 +78,8 @@ export function vaultMenu(v: Vault): MenuItem[] {
     },
     { label: "Repos in explorer…", icon: "folder_code", action: () => chooseVaultRepos(v.id) },
     ...(v.connections?.git?.length
-      ? [{ label: "Sync with git", icon: "sync", action: () => startVaultSync(v.id) }]
-      : [{ label: "Connect a git repository…", icon: "cloud_sync", action: () => app.openSettings("vaults") }]),
+      ? [{ label: "Sync with Git", icon: "sync", action: () => startVaultSync(v.id) }]
+      : [{ label: "Connect a Git repository…", icon: "cloud_sync", action: () => app.openSettings("vaults") }]),
     {
       label: "Rebuild index",
       icon: "refresh",

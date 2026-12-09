@@ -41,6 +41,8 @@ CREATE TABLE IF NOT EXISTS accounts (
 """
 
 FLOW_TTL = 600
+REFRESH_RECENT = 60  # seconds: a forced refresh skips tokens refreshed this recently (app start + window shown)
+REFRESH_MARGIN = 300  # seconds: an unforced refresh renews tokens that expire within this window
 DONE_PAGE = """<!doctype html><meta charset="utf-8"><title>BRAIN2</title>
 <body style="font-family:-apple-system,system-ui,sans-serif;background:#161616;color:#ddd;display:grid;place-items:center;height:100vh;margin:0">
 <div style="text-align:center"><h2>{title}</h2><p>{text}</p><p style="color:#888">You can close this tab and return to BRAIN2.</p></div>"""
@@ -63,6 +65,8 @@ class AccountService:
         self.http = http or (lambda: httpx.Client(timeout=P.TIMEOUT, follow_redirects=True))
         self._flows: dict[str, dict[str, Any]] = {}
         self._lock = threading.Lock()
+        self._token_lock = threading.RLock()  # one token refresh at a time (startup refresh vs. calendar sync)
+        self._refreshed: dict[str, float] = {}
         with db._lock:  # noqa: SLF001
             db._conn.executescript(SCHEMA)  # noqa: SLF001
 
@@ -139,7 +143,11 @@ class AccountService:
 
     @staticmethod
     def _public(row: dict) -> dict[str, Any]:
-        return {k: row[k] for k in ("id", "provider", "kind", "nickname", "email", "status", "error", "created_at")}
+        out = {k: row[k] for k in ("id", "provider", "kind", "nickname", "email", "status", "error", "created_at")}
+        # A browser sign-in that can't be renewed: the UI offers "Sign-in expired — reconnect".
+        out["reconnect"] = bool(row["status"] == "error" and (row["provider"] in P.OAUTH or row["provider"] == "notion")
+                                and "reconnect" in (row["error"] or "").lower())
+        return out
 
     def list_accounts(self) -> list[dict[str, Any]]:
         return [self._public(dict(r)) for r in self.db.query("SELECT * FROM accounts ORDER BY kind, provider, nickname")]
@@ -350,14 +358,91 @@ class AccountService:
     # ---------------------------------------------------------------- credentials for providers
     def access_token(self, account_id: str, client: httpx.Client) -> str:
         row = self._row(account_id)
-        tokens = self.secrets.get_json(f"account:{account_id}") or {}
-        if not tokens.get("access_token"):
-            raise P.ProviderError("Missing credentials — reconnect this account")
-        if tokens.get("expires_at", 0) <= time.time():
-            fresh = P.refresh(row["provider"], self.provider_config(row["provider"]), tokens, client)
-            self.secrets.set_json(f"account:{account_id}", fresh)
-            tokens = fresh
+        with self._token_lock:
+            tokens = self.secrets.get_json(f"account:{account_id}") or {}
+            if not tokens.get("access_token"):
+                raise P.ProviderError("Missing credentials — reconnect this account")
+            if tokens.get("expires_at", 0) <= time.time():
+                tokens = self._refresh_tokens(row, tokens, client)
         return tokens["access_token"]
+
+    def _refresh_tokens(self, row: dict, tokens: dict, client: httpx.Client) -> dict:
+        """Renew an OAuth access token and save it (the old refresh token is kept when none is returned)."""
+        fresh = P.refresh(row["provider"], self.provider_config(row["provider"]), tokens, client)
+        merged = {**tokens, **{k: v for k, v in fresh.items() if v is not None}}
+        self.secrets.set_json(f"account:{row['id']}", merged)
+        self._refreshed[row["id"]] = time.time()
+        return merged
+
+    def refresh_all(self, force: bool = True) -> dict[str, Any]:
+        """Renew every browser sign-in (Google, Microsoft) so calendars work right away.
+
+        Run when the app opens and when a window comes back from the background. ``force`` renews every
+        token (except ones renewed in the last minute); otherwise only tokens that are about to expire.
+        A sign-in that can't be renewed marks its account as an error ("reconnect"); a network failure
+        leaves the status alone. Accounts are never deleted.
+        """
+        results: list[dict[str, Any]] = []
+        changed = False
+        rows = [dict(r) for r in self.db.query("SELECT * FROM accounts WHERE provider IN (%s) ORDER BY created_at"
+                                               % ",".join("?" * len(P.OAUTH)), tuple(P.OAUTH))]
+        if not rows:
+            return {"refreshed": 0, "errors": 0, "accounts": results}
+        with self.http() as client:
+            for row in rows:
+                aid = row["id"]
+                out: dict[str, Any] = {"id": aid, "provider": row["provider"]}
+                with self._token_lock:
+                    tokens = self.secrets.get_json(f"account:{aid}") or {}
+                    now = time.time()
+                    recent = now - self._refreshed.get(aid, 0) < REFRESH_RECENT
+                    fresh_enough = tokens.get("expires_at", 0) > now + REFRESH_MARGIN
+                    if tokens.get("access_token") and fresh_enough and (recent or not force):
+                        out["state"] = "skipped"
+                        results.append(out)
+                        continue
+                    try:
+                        if not tokens.get("access_token") and not tokens.get("refresh_token"):
+                            raise P.ProviderError("Missing credentials — reconnect this account")
+                        if not self.provider_config(row["provider"]).get("client_id"):
+                            name = (P.BY_ID.get(row["provider"]) or {}).get("name") or row["provider"]
+                            raise P.ProviderError(f"{name} is not configured — reconnect this account")
+                        tokens = self._refresh_tokens(row, tokens, client)
+                        out.update(state="ok", expires_at=tokens.get("expires_at"))
+                        error: str | None = None
+                    except (P.TransientProviderError, httpx.HTTPError, OSError) as e:
+                        # Offline or the provider is briefly down: try again later, keep the account as it is.
+                        out.update(state="offline", error=str(e) or type(e).__name__)
+                        results.append(out)
+                        continue
+                    except P.ProviderError as e:
+                        error = str(e) or "Sign-in failed — reconnect this account"
+                        out.update(state="error", error=error)
+                    except Exception as e:  # noqa: BLE001 - one broken account must not stop the others
+                        error = f"Sign-in renewal failed ({type(e).__name__}) — reconnect this account"
+                        out.update(state="error", error=error)
+                if (row["status"], row["error"]) != ("error" if error else "ok", error):
+                    self.set_status(aid, error)
+                    changed = True
+                results.append(out)
+        if changed or any(r["state"] == "ok" for r in results):
+            self.publish({"type": "accounts.changed"})
+        return {"refreshed": sum(r["state"] == "ok" for r in results),
+                "errors": sum(r["state"] == "error" for r in results), "accounts": results}
+
+    def start_refresh(self, delay: float = 0.5) -> threading.Thread:
+        """``refresh_all`` in a background thread, shortly after startup."""
+        def run() -> None:
+            if delay:
+                time.sleep(delay)
+            try:
+                self.refresh_all(force=True)
+            except Exception:  # noqa: BLE001 - never take the app down for a refresh
+                pass
+
+        t = threading.Thread(target=run, name="accounts-refresh", daemon=True)
+        t.start()
+        return t
 
     def caldav_auth(self, account_id: str) -> tuple[tuple[str, str], dict]:
         row = self._row(account_id)

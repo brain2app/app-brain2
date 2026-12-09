@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { exportToPdf } from "../export/pdfExport";
 import { absolutePath, copyText, deletePath, movePath, openLink, revealInOS, saveAttachments, sendToTerminalItem } from "../actions";
 import { markdownCompletions } from "../editor/completions";
+import { refreshTags, tagsFor } from "../lib/tagCache";
 import { listKeymap } from "../editor/lists";
 import { insertMarkdown, plainToMarkdown, smartPaste } from "../editor/paste";
 import { emojiPicker } from "../editor/emojiPicker";
@@ -324,7 +325,7 @@ function TextDocumentView({ tab, file, active }: { tab: Tab; file: FileEntry; ac
           override: [
             markdownCompletions({
               files: () => ws().files,
-              tags: () => tagCache,
+              tags: () => tagsFor(vaultId),
             }),
           ],
           icons: false,
@@ -454,7 +455,7 @@ function TextDocumentView({ tab, file, active }: { tab: Tab; file: FileEntry; ac
   // Tag cache for autocompletion.
   const revision = useWorkspace((s) => s.revision);
   useEffect(() => {
-    if (isMarkdown) api.tags(vaultId).then((t) => (tagCache = t.map((x) => x.tag))).catch(() => undefined);
+    if (isMarkdown) void refreshTags(vaultId);
   }, [vaultId, revision, isMarkdown]);
 
   // Focus/scroll requests (search results, backlinks, outline, heading links).
@@ -530,7 +531,7 @@ function TextDocumentView({ tab, file, active }: { tab: Tab; file: FileEntry; ac
         tab={tab}
         actions={
           board ? (
-            <button className="icon-button" onClick={() => setMode("source")} title="Edit as markdown">
+            <button className="icon-button" onClick={() => setMode("source")} title="Edit as Markdown">
               <Icon name="code" size={18} />
             </button>
           ) : kanbanSource ? (
@@ -611,8 +612,6 @@ function TextDocumentView({ tab, file, active }: { tab: Tab; file: FileEntry; ac
     </div>
   );
 }
-
-let tagCache: string[] = [];
 
 async function insertAttachments(view: EditorView, files: File[], pos: number) {
   const paths = await saveAttachments(files);
@@ -715,7 +714,7 @@ function DrawingView({ tab, file }: { tab: Tab; file: FileEntry }) {
       <ViewHeader
         tab={tab}
         actions={
-          <button className="icon-button" onClick={() => setMode("source")} title={/\.md$/i.test(file.path) ? "Edit as markdown" : "Edit as JSON"}>
+          <button className="icon-button" onClick={() => setMode("source")} title={/\.md$/i.test(file.path) ? "Edit as Markdown" : "Edit as JSON"}>
             <Icon name="code" size={18} />
           </button>
         }

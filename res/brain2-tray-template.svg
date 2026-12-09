@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="114 72 358 358" width="358" height="358" role="img" aria-label="BRAIN2">
+  <!-- BRAIN2 menu bar icon: the b2 monogram as a macOS template image (black + transparency only; the OS tints it
+       for light and dark menu bars). Rendered to app/build/tray/ by scripts/make-tray-icons.cjs. -->
+  <g fill="none" stroke="#000" stroke-linecap="round" stroke-linejoin="round">
+    <line x1="168" y1="136" x2="168" y2="300" stroke-width="56"/>
+    <circle cx="262" cy="300" r="94" stroke-width="56"/>
+    <path d="M362 122 C362 92 422 90 422 124 C422 150 384 164 362 192 L426 192" stroke-width="40"/>
+  </g>
+</svg>
