@@ -370,7 +370,7 @@ def real(tmp_path, monkeypatch):
         c.app_ = app
         c.wf = app.state.workflows
         c.terms = app.state.terminals
-        c.terms.shell = ["/bin/sh"]
+        c.terms.shell = [os.environ.get("B2_TEST_SH", "/bin/sh")]
         c.vault = c.post("/api/vaults", json={"name": "Notes", "path": str(root)}).json()
         c.repo = app.state.repos.register(str(repo))
         c.root = root

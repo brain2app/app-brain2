@@ -1,6 +1,7 @@
 """SET VARIABLE operator: run / global variables, exported into later terminal steps and new terminals."""
 
 import json
+import re
 import shutil
 import subprocess
 
@@ -125,7 +126,8 @@ def test_cleared_globals_are_removed_from_reused_terminals(monkeypatch, shell, e
     assert not any("GONE" in w for w in t._pty.written[1:])  # still global: nothing removed
     del store["GONE"]
     t.run("echo hi", env={"RUN": "1"})
-    assert t._pty.written[-1].lstrip("\x05\x15").startswith(expected)
+    line = re.sub(r"^b2done [0-9a-f]{8} start; ", "", t._pty.written[-1].lstrip("\x05\x15"))  # start marker
+    assert line.startswith(expected)
     t.run("echo hi")  # removed once
     assert "GONE" not in t._pty.written[-1]
     m.env_provider = lambda: 1 / 0  # unreadable store: nothing is removed

@@ -309,6 +309,9 @@ class Job:
     command: str
     start: int  # buffer offset when the job was submitted
     future: Future = field(default_factory=Future)
+    # Buffer offset where the command itself started running (its "start" marker): the output begins
+    # here, after the echoed command line and whatever prompt the shell printed (dash prints it late).
+    begin: int | None = None
 
 
 class TerminalError(Exception):
@@ -417,6 +420,12 @@ class Terminal:
                 pass
 
     def _finish(self, job_id: str, code: str) -> None:
+        if code == "start":
+            job = self._jobs.get(job_id)
+            if job and job.begin is None:
+                with self._lock:
+                    job.begin = self._dropped + len(self._buffer)
+            return
         job = self._jobs.pop(job_id, None)
         if not job or job.future.done():
             return
@@ -425,7 +434,7 @@ class Terminal:
         except ValueError:
             exit_code = 1
         with self._lock:
-            start = max(0, job.start - self._dropped)
+            start = max(0, (job.start if job.begin is None else job.begin) - self._dropped)
             raw = bytes(self._buffer[start:])
         output = strip_ansi(raw.decode("utf-8", "replace"))
         job.future.set_result({"code": exit_code, "output": output})
@@ -434,7 +443,7 @@ class Terminal:
     def output_since(self, job: Job) -> str:
         """What the terminal printed since ``job`` was typed (so far, ANSI stripped): a running job's output."""
         with self._lock:
-            start = max(0, job.start - self._dropped)
+            start = max(0, (job.start if job.begin is None else job.begin) - self._dropped)
             raw = bytes(self._buffer[start:])
         return strip_ansi(raw.decode("utf-8", "replace"))
 
@@ -484,6 +493,9 @@ class Terminal:
         if stale:
             cmd = f"{unset_line(stale, self.flavor)}; {cmd}"
         job_id = uuid.uuid4().hex[:8]
+        if self.flavor in ("posix", "fish"):
+            # Invisible marker printed when the command starts running (see Job.begin).
+            cmd = f"b2done {job_id} start; {cmd}"
         with self._lock:
             job = Job(job_id, cmd, self._dropped + len(self._buffer))
             self._jobs[job_id] = job
