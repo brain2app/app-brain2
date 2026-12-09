@@ -19,7 +19,16 @@ const edit = (rel, re, replacement) => {
   console.log(`${rel} -> ${version}`);
 };
 edit("app/package.json", /"version":\s*"[^"]+"/, `"version": "${version}"`);
-edit("backend/pyproject.toml", /^version = "[^"]+"/m, `version = "${version}"`);
+// Python packaging needs PEP 440: 1.2.3-beta.1 -> 1.2.3b1, 1.2.3-rc.2 -> 1.2.3rc2, other suffixes
+// (test and pull-request builds, e.g. 1.2.3-pr.62) -> 1.2.3.dev<number>.
+export function pep440(v) {
+  const [core, pre] = v.split(/-(.*)/s);
+  if (!pre) return core;
+  const m = /^(alpha|a|beta|b|rc)[.-]?(\d*)$/i.exec(pre);
+  if (m) return `${core}${{ alpha: "a", a: "a", beta: "b", b: "b", rc: "rc" }[m[1].toLowerCase()]}${m[2] || 0}`;
+  return `${core}.dev${(pre.match(/\d+/) || ["0"])[0]}`;
+}
+edit("backend/pyproject.toml", /^version = "[^"]+"/m, `version = "${pep440(version)}"`);
 edit("backend/brain2/__init__.py", /__version__ = "[^"]+"/, `__version__ = "${version}"`);
 // Android: versionName is the version, versionCode must be a growing integer.
 const [maj, min, pat] = version.split(/[.-]/).map(Number);
