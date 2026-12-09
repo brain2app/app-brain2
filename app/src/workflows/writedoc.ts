@@ -38,7 +38,7 @@ export const IF_EXISTS_OPTIONS: { id: IfExists; label: string; icon: string; hin
   { id: "overwrite", label: "Overwrite", icon: "edit_document", hint: "Replaces the existing note with the new content." },
   { id: "fail", label: "Stop", icon: "block", hint: "The step fails and the run stops; nothing is written." },
 ];
-export const APPEND_OPTION = { id: "append" as const, label: "Append", icon: "playlist_add", hint: "Older behaviour: adds the content below the existing text." };
+export const APPEND_OPTION = { id: "append" as const, label: "Append", icon: "playlist_add", hint: "Older behavior: adds the content below the existing text." };
 
 /** Text extensions a note keeps (mirrors WRITABLE_EXTS in the backend); anything else gets ".md". */
 const KNOWN = new Set(["md", "markdown", "txt", "json", "yaml", "yml"]);

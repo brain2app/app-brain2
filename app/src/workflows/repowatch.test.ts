@@ -101,7 +101,7 @@ describe("Repo changed helpers", () => {
     expect(repoIssueTitle("unable to access 'https://x/': Could not resolve host: x", "remote")).toBe("Can't reach the host");
     expect(repoIssueTitle("could not read Username for 'https://github.com': terminal prompts disabled", "remote")).toBe("Git couldn't sign in to this repo");
     expect(repoIssueTitle("git didn't answer within 20 s", "remote")).toBe("The repo took too long to answer");
-    expect(repoIssueTitle("This repo isn't registered in BRAIN2 any more: pick it again", "local")).toBe("This repo isn't in your repos any more");
+    expect(repoIssueTitle("This repo isn't registered in BRAIN2 anymore: pick it again", "local")).toBe("This repo isn't in your repos anymore");
     expect(repoIssueTitle("something odd", "local")).toBe("Can't read this repo");
   });
 });

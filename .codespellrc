@@ -1,6 +1,6 @@
 # Spelling check for user-facing text: `uvx codespell` from the repo root (run in CI-free reviews, see W4-45).
 # The ignore list holds code identifiers that look like typos: OpenIn (open_in type), FitH (PDF viewer flag),
-# dows (CRON day-of-week sets) and nd (node data).
+# dows (CRON day-of-week sets), nd (node data) and conditionsOf (workflow conditions reader).
 [codespell]
 skip = ./app/node_modules,./app/dist,./app/dist-electron,./backend/.venv,./.git,*.lock,package-lock.json,*.min.js,./res,./BRAIN2.app
-ignore-words-list = openin,fith,dows,nd
+ignore-words-list = openin,fith,dows,nd,conditionsof

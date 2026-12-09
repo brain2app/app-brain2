@@ -170,7 +170,7 @@ class VaultGitSync:
             # Two local vaults on one branch of one repository would merge into each other.
             taken = self.taken_branches(v, url)
             if branch and branch in taken:
-                raise SyncError(f"{branch} is already used by the vault '{taken[branch]}' on this computer. "
+                raise SyncError(f"{branch} is already used by the vault “{taken[branch]}” on this computer. "
                                 "Each vault needs its own branch.")
             result = self.validate(vault_id, url)
             connections["git"] = [url]

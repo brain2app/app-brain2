@@ -248,7 +248,7 @@ def test_picking_another_local_vaults_branch_is_refused(terms, remote, tmp_path)
     b = svc.create_vault("Work", str(tmp_path / "b"))
     gs = VaultGitSync(svc, terms)
     gs.attach(a["id"], url)
-    with pytest.raises(SyncError, match="already used by the vault 'Notes'"):
+    with pytest.raises(SyncError, match="already used by the vault “Notes”"):
         gs.attach(b["id"], url, branch="brain2-vaults/notes/main")
     assert "git" not in (svc.get_vault(b["id"]).get("connections") or {})  # nothing saved
     res = gs.attach(b["id"], url)

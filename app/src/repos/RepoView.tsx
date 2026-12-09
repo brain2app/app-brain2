@@ -268,7 +268,7 @@ export function RepoView({ repoId, page, arg }: { repoId: string; page: RepoPage
       </header>
       <div className="repo-view-body">
         {!repo.is_git ? (
-          <div className="empty">This folder is not a Git repository any more ({repo.path}).</div>
+          <div className="empty">This folder is not a Git repository anymore ({repo.path}).</div>
         ) : page === "files" ? (
           <FilesPage repo={repo} initialPath={arg} />
         ) : page === "commits" ? (

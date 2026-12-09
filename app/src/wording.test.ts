@@ -58,6 +58,13 @@ describe("wording", () => {
       /Write in markdown/,
       /as markdown"/,
       /Sync cancelled/,
+      // Merged-track review: US spelling, "the Monitor" as a name, "in" a vault / note.
+      /\bany more\b/,
+      /\bbehaviour\b/,
+      /Go to monitor/,
+      /In the monitor\b/,
+      /Replace this node by\b/,
+      /of a vault"/,
     ];
     const hits: string[] = [];
     expect(Object.keys(SOURCES).length).toBeGreaterThan(50);

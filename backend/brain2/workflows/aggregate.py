@@ -34,7 +34,7 @@ HEADER = "## {name}"
 
 # The label a node goes by when the user didn't name it (mirrors the frontend catalog labels).
 KIND_LABELS: dict[str, str] = {
-    "trigger.manual": "Run manually", "trigger.schedule": "On Schedule", "trigger.always": "Always on",
+    "trigger.manual": "Run manually", "trigger.schedule": "On schedule", "trigger.always": "Always on",
     "trigger.file": "File changed", "trigger.repo": "Repo changed", "trigger.calendar": "Calendar event",
     "trigger.vault": "Note changed", "op.if": "IF", "op.case": "CASE", "op.aggregate": "AGGREGATE TEXT",
     "filter": "Only if…", "agent": "Ask an echo", "vault.write": "Write a doc", "doc.update": "Update a doc",

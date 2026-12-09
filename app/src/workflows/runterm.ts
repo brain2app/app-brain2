@@ -99,7 +99,7 @@ const baseName = (p: string) => p.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ||
 /** What is wrong with the node, or null. `exists` tells whether the picked vault / repo is still there. */
 export function runTermError(v: RunTermData, exists: boolean): string | null {
   if (!v.command.trim()) return "Type the command to run";
-  if (v.folder && v.folder.kind !== "path" && !exists) return `The ${v.folder.kind} picked as the folder doesn't exist any more`;
+  if (v.folder && v.folder.kind !== "path" && !exists) return `The ${v.folder.kind} picked as the folder doesn't exist anymore`;
   if (v.folder?.kind === "path" && !/^(~|\/|[A-Za-z]:[\\/]|\\\\|\{\{)/.test(v.folder.path.trim())) return "Type a full folder path (start it with / or ~)";
   return null;
 }

@@ -82,7 +82,7 @@ def normalize(d: dict[str, Any]) -> dict[str, Any]:
     d["vault_id"] = vault_id
     path = _text(d, "path", "", MAX_PATH, "note path").replace("\\", "/").strip().strip("/")
     if any(p.strip() == ".." for p in path.split("/")):
-        raise UpdateDocError("The note path can't go above the vault (no '..')")
+        raise UpdateDocError("The note path can't go above the vault (no “..”)")
     d["path"] = path
     d["action"] = _choice(d, "action", ACTIONS, DEFAULT_ACTION,
                           "Pick what to do: append, prepend, replace all, replace a section or insert below a heading")

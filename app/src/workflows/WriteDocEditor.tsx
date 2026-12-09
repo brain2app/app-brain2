@@ -154,7 +154,7 @@ export function WriteDocEditor({ nodeId, data, onChange, nodes, edges, step }: {
           <input ref={folderInput} className="input" value={v.folder} placeholder="Vault root" aria-labelledby={`${nodeId}-folder`}
             onChange={(e) => (set({ folder: e.target.value }), rememberFolder())} onSelect={rememberFolder} onKeyUp={rememberFolder}
             onClick={rememberFolder} onBlur={rememberFolder} />
-          <button type="button" className="icon-button" aria-haspopup="menu" title="Pick a folder of the vault" aria-label="Pick a folder"
+          <button type="button" className="icon-button" aria-haspopup="menu" title="Pick a folder in the vault" aria-label="Pick a folder"
             onMouseDown={(e) => e.preventDefault()} onClick={pickFolder}>
             <Icon name="folder_open" size={18} />
           </button>

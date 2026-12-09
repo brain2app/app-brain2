@@ -349,7 +349,7 @@ def test_non_zero_exit_is_an_error_with_the_tail_of_the_output(env):
 
 def test_missing_echo_and_bad_settings(env):
     run = env.wf.start(ask_flow(env, "gone")["id"], payload="x", wait=True)
-    assert run["status"] == "error" and "doesn't exist any more" in run["steps"][-1]["error"]
+    assert run["status"] == "error" and "doesn't exist anymore" in run["steps"][-1]["error"]
     bad = env.post("/api/workflows", json={"name": "Bad", "nodes": [
         {"id": "t1", "type": "trigger.manual"}, {"id": "a1", "type": "agent", "data": {"timeout_min": 0}}]})
     assert bad.status_code == 400 and "timeout" in bad.json()["detail"]

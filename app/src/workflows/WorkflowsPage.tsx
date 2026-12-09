@@ -742,7 +742,7 @@ function Inspector({ node, step, onChange, onRemove, onRun, workflowId, enabled,
         <>
           <div className="wf-convert">
             <span className="muted tiny">“Only if…” is an older node. An IF does the same and more: TRUE and FALSE exits, any condition.</span>
-            <button className="btn btn-small" onClick={onConvert} title="Replace this node by an IF that behaves the same; its connections leave from TRUE">
+            <button className="btn btn-small" onClick={onConvert} title="Replace this node with an IF that behaves the same; its connections leave from TRUE">
               <Icon name="call_split" size={16} /> Convert to IF
             </button>
           </div>

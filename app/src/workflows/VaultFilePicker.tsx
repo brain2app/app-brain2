@@ -204,7 +204,7 @@ export function VaultFilePicker({ value, onChange, placeholder = "Search the fil
       )}
       {missing && (
         <span className="wf-sched-warn tiny">
-          <Icon name="warning" size={14} /> {chosenVault ? "This file isn't in the vault (any more)." : "This vault doesn't exist any more."}
+          <Icon name="warning" size={14} /> {chosenVault ? "This file isn't in the vault (anymore)." : "This vault doesn't exist anymore."}
         </span>
       )}
     </div>

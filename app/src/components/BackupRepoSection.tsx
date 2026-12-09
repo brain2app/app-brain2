@@ -44,7 +44,7 @@ function ModuleRow({ m, repo, busy, locked, onToggle, onSync, onRefresh }: {
         aria-label={`Sync ${m.label}`}
         disabled={!m.available}
         onClick={() => onToggle(!m.enabled)}
-        title={m.available ? (m.enabled ? "On: included in Sync all now" : "Off: skipped by Sync all now") : "Coming in a later version of BRAIN2"}
+        title={m.available ? (m.enabled ? "On: included in “Sync all now”" : "Off: skipped by “Sync all now”") : "Coming in a later version of BRAIN2"}
       >
         <span className={`toggle small${m.available && m.enabled ? " on" : ""}`}><span /></span>
       </button>

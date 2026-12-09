@@ -132,9 +132,9 @@ class MonitorModule:
         clocks = (doc.get("clocks") or {}) if isinstance(doc, dict) else None
         if not isinstance(doc, dict) or doc.get("format") != FORMAT or not isinstance(schedules, dict) \
                 or not isinstance(clocks, dict):
-            raise ModuleImportError(f"{FILE} in the backup is not a BRAIN2 monitor file")
+            raise ModuleImportError(f"{FILE} in the backup is not a BRAIN2 Monitor file")
         if isinstance(doc.get("version"), int) and doc["version"] > VERSION:
-            raise ModuleImportError(f"{FILE} was written by a newer BRAIN2: update this one to sync the monitor")
+            raise ModuleImportError(f"{FILE} was written by a newer BRAIN2: update this one to sync the Monitor")
         for sid, e in schedules.items():
             if (not isinstance(e, dict) or e.get("kind") not in KINDS
                     or not WF_ID_RE.fullmatch(str(e.get("workflow_id") or "")) or not e.get("node_id")

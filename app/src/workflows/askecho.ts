@@ -75,7 +75,7 @@ export function timeoutLabel(min: number): string {
 /** What is wrong with the node, or null. */
 export function askEchoError(v: AskEchoData, echoExists: boolean): string | null {
   if (!v.echo_id) return "Pick the echo for this step";
-  if (!echoExists) return "The echo picked for this step doesn't exist any more";
+  if (!echoExists) return "The echo picked for this step doesn't exist anymore";
   return null;
 }
 

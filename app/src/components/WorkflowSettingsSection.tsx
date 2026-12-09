@@ -47,8 +47,8 @@ export function WorkflowSettingsSection() {
     <>
       <h2>Workflow</h2>
       <p className="muted small">
-        Your workflows and the monitor that runs them. Each WHEN node that runs on time (On schedule, Always on, File
-        changed, Repo changed, Calendar event) is one schedule of the monitor.
+        Your workflows and the Monitor that runs them. Each WHEN node that starts runs on its own (On schedule, Always on,
+        File changed, Repo changed, Calendar event) is one schedule of the Monitor.
       </p>
       <WorkflowBackgroundSetting />
       <div className="connector-group" data-testid="workflow-settings-list">
@@ -77,7 +77,7 @@ export function WorkflowSettingsSection() {
             {list.map((wf) => {
               const run = live[wf.id] ?? wf.last_run;
               const count = wf.schedule_count ?? 0;
-              const tip = names[wf.id]?.length ? `In the monitor: ${names[wf.id].join(", ")}` : count ? undefined : "No WHEN node of this workflow runs on time";
+              const tip = names[wf.id]?.length ? `In the Monitor: ${names[wf.id].join(", ")}` : count ? undefined : "No WHEN node of this workflow starts runs on its own";
               return (
                 <div key={wf.id} className={`wf-set-row${wf.enabled ? "" : " is-off"}`} data-workflow={wf.id}>
                   <Icon name="conversion_path" size={20} className="wf-set-icon" />
@@ -96,7 +96,7 @@ export function WorkflowSettingsSection() {
                       onClick={() => goToWorkflow(wf.id)}>
                       <Icon name="open_in_new" size={15} /> Open
                     </button>
-                    <button className="btn btn-small" data-action="monitor" title="Go to monitor" aria-label={`Go to monitor (${wf.name})`}
+                    <button className="btn btn-small" data-action="monitor" title="Go to the Monitor" aria-label={`Go to the Monitor (${wf.name})`}
                       onClick={goToMonitor}>
                       <Icon name="monitor_heart" size={15} /> Monitor
                     </button>

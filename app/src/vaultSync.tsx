@@ -279,7 +279,7 @@ function VaultGitRow({ vault }: { vault: Vault }) {
       const ok = await confirmDialog(
         `Change ${vault.name}'s repository?`,
         owner
-          ? `The vault "${owner.name}" on this computer already syncs ${branch} to ${value.trim()}, so ${vault.name} moves to a new branch of its own there. Nothing is deleted from the old repository.`
+          ? `The vault “${owner.name}” on this computer already syncs ${branch} to ${value.trim()}, so ${vault.name} moves to a new branch of its own there. Nothing is deleted from the old repository.`
           : `The next sync pushes ${branch ?? "the vault's branch"} to ${value.trim()}. Nothing is deleted from the old repository.`,
         { okLabel: "Change repository" },
       );

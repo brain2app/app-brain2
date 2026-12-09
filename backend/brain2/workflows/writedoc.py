@@ -101,7 +101,7 @@ def normalize(d: dict[str, Any]) -> dict[str, Any]:
     d["vault_id"] = vault_id
     folder = _text(d, "folder", "", MAX_FOLDER, "folder").replace("\\", "/").strip().strip("/")
     if any(p == ".." for p in folder.split("/")):
-        raise WriteDocError("The folder can't go above the vault (no '..')")
+        raise WriteDocError("The folder can't go above the vault (no “..”)")
     d["folder"] = folder
     d["name"] = _text(d, "name", DEFAULT_NAME, MAX_NAME, "file name")
     d["content"] = _text(d, "content", DEFAULT_CONTENT, MAX_CONTENT, "content")
@@ -145,7 +145,7 @@ def folder_path(rendered: str) -> str:
     parts = []
     for raw in rendered.replace("\\", "/").split("/"):
         if raw.strip() == "..":
-            raise WriteDocError("The folder can't go above the vault (no '..')")
+            raise WriteDocError("The folder can't go above the vault (no “..”)")
         p = clean_part(raw)
         if p:
             parts.append(p)

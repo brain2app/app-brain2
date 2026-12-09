@@ -59,7 +59,7 @@ def check_name(name: Any, *, allow_empty: bool = False) -> str:
     if len(name) > MAX_NAME:
         raise VarError(f"The variable name can have at most {MAX_NAME} characters")
     if not NAME_RE.fullmatch(name):
-        raise VarError(f"“{name}” isn't a valid variable name: use capital letters, digits and _ (not first a digit)")
+        raise VarError(f"“{name}” isn't a valid variable name: use capital letters, digits and _ (not starting with a digit)")
     if name in PROTECTED or name.startswith("BRAIN2_"):
         raise VarError(f"{name} is used by the system: pick another name")
     return name

@@ -68,7 +68,7 @@ export function CalendarEventEditor({ nodeId, data, onChange }: { nodeId: string
           {calendars.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
           {missingCalendar && <option value={calendarId}>Missing calendar</option>}
         </select>
-        {missingCalendar && <span className="wf-sched-warn tiny"><Icon name="warning" size={14} /> This calendar doesn't exist any more: nothing triggers.</span>}
+        {missingCalendar && <span className="wf-sched-warn tiny"><Icon name="warning" size={14} /> This calendar doesn't exist anymore: nothing triggers.</span>}
       </label>
 
       <label className="wf-field">

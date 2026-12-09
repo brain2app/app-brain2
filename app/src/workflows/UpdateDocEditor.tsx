@@ -134,7 +134,7 @@ export function UpdateDocEditor({ nodeId, data, onChange, nodes, edges, step }: 
         <div className="wf-writedoc-label">
           <span className="field-label" id={`${nodeId}-note`}>Note</span>
           <button type="button" className="btn btn-small" onClick={() => setTyped(!typed)}
-            title={typed ? "Pick an existing note of a vault" : "Type the path, with references such as {{date}} (e.g. a daily note)"}>
+            title={typed ? "Pick an existing note in a vault" : "Type the path, with references such as {{date}} (e.g. a daily note)"}>
             <Icon name={typed ? "search" : "data_object"} size={16} /> {typed ? "Pick a note" : "Path template"}
           </button>
         </div>
@@ -176,7 +176,7 @@ export function UpdateDocEditor({ nodeId, data, onChange, nodes, edges, step }: 
           <span className="field-label">Heading</span>
           <div className="wf-updatedoc-heading">
             <ValueInput value={v.heading} onChange={(heading) => set({ heading })} refs={refs} placeholder="## Log" label="Heading" />
-            <button type="button" className="icon-button" aria-haspopup="menu" title="Pick a heading of the note" aria-label="Pick a heading"
+            <button type="button" className="icon-button" aria-haspopup="menu" title="Pick a heading in the note" aria-label="Pick a heading"
               onMouseDown={(e) => e.preventDefault()} onClick={pickHeading}>
               <Icon name="format_list_bulleted" size={18} />
             </button>

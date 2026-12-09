@@ -147,7 +147,7 @@ export function repoIssueTitle(error: string, source: RepoSource): string {
   if (/^the branch /.test(e)) return "This branch doesn't exist";
   if (/the url must/.test(e)) return "That isn't a repo address";
   if (/^pick a repo|^type the repo/.test(e)) return source === "local" ? "Pick a repo" : "Type the repo's URL";
-  if (/registered in brain2|aren't available/.test(e)) return "This repo isn't in your repos any more";
+  if (/registered in brain2|aren't available/.test(e)) return "This repo isn't in your repos anymore";
   if (/didn't answer|timed out/.test(e)) return "The repo took too long to answer";
   if (/could not resolve host|connection refused|network is unreachable|failed to connect|unable to access/.test(e)) return "Can't reach the host";
   if (/permission denied|authentication|could not read username|terminal prompts disabled|access denied/.test(e)) return "Git couldn't sign in to this repo";

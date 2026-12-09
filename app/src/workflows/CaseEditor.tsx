@@ -102,7 +102,7 @@ export function CaseEditor({ nodeId, workflowId, data, onChange, nodes, edges }:
               : "Every case is checked; the labels of all that hold are listed, joined by “, ”."}
           </span>
         )}
-        {!cases.length && <span className="wf-field-error small"><Icon name="error" size={16} /> No case yet: add one, a CASE without a case fails when it runs.</span>}
+        {!cases.length && <span className="wf-field-error small"><Icon name="error" size={16} /> No case yet: add one. A CASE without cases fails when it runs.</span>}
         {cases.map((c, i) => {
           const res = fresh?.[i];
           const open = !closed[i];
