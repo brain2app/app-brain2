@@ -113,6 +113,67 @@ def test_overlap_push_failure_then_recovers(terms, remote, tmp_path, monkeypatch
     assert sh(remote, "git", "show", f"{b}:x") == "MINE\n"
 
 
+class _FrozenClock:
+    """datetime stand-in whose now() never moves: every sync stamp falls in the same second."""
+    from datetime import datetime as _dt
+    @classmethod
+    def now(cls):
+        return cls._dt(2026, 12, 9, 1, 46, 53)
+
+
+def test_overlap_failure_then_retry_same_second(terms, remote, tmp_path, monkeypatch):
+    """Regression: a retry within the same second as a failed sync must not collide on the work branch."""
+    import brain2.sync.branchsync as core
+    monkeypatch.setattr(core, "datetime", _FrozenClock)
+    url = f"file://{remote}"
+    b = "brain2-boards/main"
+    a_wd = module_workdir(tmp_path / "ha", b)
+    A = make(terms, a_wd, url, branch=b)
+    (a_wd / "x").write_text("base\n"); A.sync()
+    other = tmp_path / "other"
+    sh(tmp_path, "git", "clone", "-b", b, str(remote), str(other))
+    real = core.BranchSync._finish
+    calls = []
+    def racing(self, term, work, user, stamp):
+        if not calls:
+            calls.append(1)
+            (other / "x").write_text("OTHER\n"); sh(other, "git", "commit", "-qam", "o"); sh(other, "git", "push", "-q", "origin", b)
+        return real(self, term, work, user, stamp)
+    monkeypatch.setattr(core.BranchSync, "_finish", racing)
+    (a_wd / "x").write_text("MINE\n")
+    with pytest.raises(SyncError, match="overlap"):
+        A.sync()
+    # the failed sync leaves no stale work branch behind
+    assert not [h for h in sh(a_wd, "git", "branch", "--format=%(refname:short)").split() if h.startswith("sync/")]
+    assert (a_wd / "x").read_text() == "MINE\n"
+    r = A.sync()
+    assert r["state"] == "conflicts"
+    assert A.resolve({"x": "mine"})["state"] == "synced"
+    assert sh(remote, "git", "show", f"{b}:x") == "MINE\n"
+
+
+def test_work_branch_name_is_unique(terms, remote, tmp_path, monkeypatch):
+    """A leftover sync/<user>-<stamp> branch with the same stamp gets a numbered sibling, not a git error."""
+    import brain2.sync.branchsync as core
+    monkeypatch.setattr(core, "datetime", _FrozenClock)
+    url = f"file://{remote}"
+    b = "brain2-boards/main"
+    wd = module_workdir(tmp_path / "h", b)
+    s = make(terms, wd, url, branch=b)
+    (wd / "a").write_text("a"); s.sync()
+    user = core.slug(s._identity() or core.getpass.getuser())
+    stale = f"sync/{user}-20261209-014653"
+    sh(wd, "git", "branch", stale)
+    sh(wd, "git", "branch", f"{stale}-2")
+    assert s._new_work_branch(stale) == f"{stale}-3"
+    (wd / "a").write_text("b")
+    assert s.sync()["pushed"]
+    assert sh(remote, "git", "show", f"{b}:a") == "b"
+    # the leftovers are untouched (never delete what we did not create)
+    names = sh(wd, "git", "branch", "--format=%(refname:short)").split()
+    assert stale in names and f"{stale}-2" in names and f"{stale}-3" not in names
+
+
 def test_vault_on_custom_branch(terms, remote, tmp_path, monkeypatch):
     """Simulate W4-35: vault wrapper pointing at its own branch keeps main untouched, conflicts work."""
     url = f"file://{remote}"

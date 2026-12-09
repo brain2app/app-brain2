@@ -13,16 +13,7 @@ import { useTerminals } from "../terminal/store";
 import { canSync, startVaultSync } from "../vaultSync";
 import { Icon, UserIcon } from "./Icon";
 import { Resizer } from "./Resizer";
-
-export const MODULES = [
-  { id: "vaults", label: "Vaults", icon: "inventory_2", unit: "vaults" },
-  { id: "repos", label: "Repos", icon: "account_tree", unit: "repos" },
-  { id: "messages", label: "Message queues", icon: "forum", unit: "queues" },
-  { id: "calendars", label: "Calendars", icon: "calendar_month", unit: "calendars" },
-  { id: "boards", label: "Boards", icon: "view_kanban", unit: "boards" },
-  { id: "echoes", label: "Echoes", icon: "graphic_eq", unit: "echoes" },
-  { id: "workflows", label: "Workflow", icon: "conversion_path", unit: "workflows" },
-] as const;
+import { MODULES } from "./modules";
 
 export function Sidebar() {
   const sidebar = useApp((s) => s.sidebar);

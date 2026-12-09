@@ -5,6 +5,7 @@
 //   so numbered lists nest correctly (2 spaces under "1. " is NOT a child in CommonMark).
 // - Enter on an empty item outdents it, or ends the list at the top level (no stray blank lines).
 // - Numbered lists are renumbered after items move between levels.
+// - Enter on an empty "> " line at the end of a quote leaves the quote (one level per Enter), like Obsidian.
 // - All of this also works inside "> " blockquotes (nested quotes too): the quote prefix is kept on
 //   every line and indentation is added/removed after it ("> - a" -> ">   - a" or "> \t- a").
 import { ensureSyntaxTree } from "@codemirror/language";
@@ -259,6 +260,39 @@ export function enterOnEmptyItem(view: EditorView): boolean {
   return true;
 }
 
+/** A line made only of quote markers ("> ", ">", "> > "): its depth, else 0. */
+export function emptyQuoteDepth(text: string): number {
+  return /^(?:[ \t]*>)+[ \t]*$/.test(text) ? quoteDepth(text) : 0;
+}
+
+/** Depth of the quote a line belongs to (0 when it isn't quoted). */
+const lineQuoteDepth = (text: string) => quoteDepth(/^(?:[ \t]*>[ ]?)*/.exec(text)![0]);
+
+/** Enter on an empty quote line ("> |") at the end of a quote leaves the quote, like Obsidian: the line becomes the
+ *  blank separator after the quote (one level up in nested quotes: "> > |" -> ">" + "> |") and the cursor goes to a
+ *  new line below it, so the text typed next is no longer quoted, nor a lazy continuation of the quote. An empty
+ *  line in the middle of a quote, or inside a quoted code block, keeps CodeMirror's own Enter. */
+export function exitEmptyQuote(view: EditorView): boolean {
+  const { state } = view;
+  const sel = state.selection;
+  if (sel.ranges.length !== 1 || !sel.main.empty) return false;
+  const line = state.doc.lineAt(sel.main.head);
+  const depth = emptyQuoteDepth(line.text);
+  if (!depth) return false;
+  if (line.number < state.doc.lines && lineQuoteDepth(state.doc.line(line.number + 1).text) >= depth) return false;
+  for (let n: SyntaxNode | null = ensureSyntaxTree(state, line.to, 50)?.resolveInner(line.from, 1) ?? null; n; n = n.parent) {
+    if (n.name === "FencedCode" || n.name === "CodeBlock") return false;
+  }
+  const outer = line.text.slice(0, quoteEnd(line.text, depth - 1));
+  const prev = line.number > 1 ? state.doc.line(line.number - 1).text : "";
+  // A separator is needed only after quoted text (it would otherwise run on lazily into the next line); after an
+  // empty quote line, or on a lone "> " line, the line just loses a level.
+  const separate = line.number > 1 && lineQuoteDepth(prev) >= depth && !emptyQuoteDepth(prev);
+  const insert = separate ? `${outer.trimEnd()}\n${outer}` : outer;
+  view.dispatch({ changes: { from: line.from, to: line.to, insert }, selection: { anchor: line.from + insert.length }, userEvent: "input" });
+  return true;
+}
+
 /**
  * Enter inside a list item: a new item with exactly the same indentation (tabs stay tabs) and marker,
  * the next number for numbered lists (later items renumbered) and an empty box for tasks.
@@ -320,7 +354,7 @@ export function yieldingToPopups(cmd: (view: EditorView) => boolean) {
   };
 }
 
-const enterInList = (view: EditorView) => enterOnEmptyItem(view) || continueListItem(view);
+const enterInList = (view: EditorView) => enterOnEmptyItem(view) || exitEmptyQuote(view) || continueListItem(view);
 
 /** Highest precedence so it runs before the markdown language's own Enter and the generic Tab indent.
  *  Enter/Tab defer to an open completion or emoji popup (see ``yieldingToPopups``). */

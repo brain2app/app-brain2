@@ -1,5 +1,7 @@
 /** The Settings navigation: groups, sections, labels and icons, in the order the spec asks for. */
 
+import { moduleIcon } from "./modules";
+
 export type SettingsGroupId = "system" | "visuals";
 
 export interface SettingsSection {
@@ -21,13 +23,13 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
   { id: "files", label: "Files & Links", icon: "link", group: "system" },
   { id: "sync", label: "Sync & Backup", icon: "cloud_sync", group: "system" },
   { id: "connectors", label: "Account connectors", icon: "hub", group: "system" },
-  { id: "vaults", label: "Vaults", icon: "inventory_2", group: "system" },
-  { id: "repos", label: "Repos", icon: "source", group: "system" },
-  { id: "queues", label: "Queues", icon: "queue", group: "system" },
-  { id: "calendars", label: "Calendars", icon: "calendar_month", group: "system" },
-  { id: "boards", label: "Boards", icon: "view_kanban", group: "system" },
-  { id: "echoes", label: "Echoes", icon: "smart_toy", group: "system" },
-  { id: "workflow", label: "Workflow", icon: "account_tree", group: "system" },
+  { id: "vaults", label: "Vaults", icon: moduleIcon("vaults"), group: "system" },
+  { id: "repos", label: "Repos", icon: moduleIcon("repos"), group: "system" },
+  { id: "queues", label: "Queues", icon: moduleIcon("messages"), group: "system" },
+  { id: "calendars", label: "Calendars", icon: moduleIcon("calendars"), group: "system" },
+  { id: "boards", label: "Boards", icon: moduleIcon("boards"), group: "system" },
+  { id: "echoes", label: "Echoes", icon: moduleIcon("echoes"), group: "system" },
+  { id: "workflow", label: "Workflow", icon: moduleIcon("workflows"), group: "system" },
   { id: "clocks", label: "Clocks", icon: "schedule", group: "system" },
   { id: "general", label: "Appearance", icon: "palette", group: "visuals" },
   { id: "terminal", label: "Terminal", icon: "terminal", group: "visuals" },

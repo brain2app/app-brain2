@@ -103,6 +103,9 @@ export interface MonItem {
   /** Finished runs of one workflow drawn on top of each other on the time grid, folded into one block
    * (``runs`` oldest first; the item's ``run`` is the latest, ``status`` the worst). */
   group?: { count: number; failed: number; runs: WfRunSummary[] };
+  /** Bands of several schedules that overlap, drawn as one block in a multi-day view (``stackBands``): too
+   * narrow side by side, so they are listed in one band instead (each band, in start order). */
+  stack?: MonItem[];
   /** Short detail for chips and blocks. */
   detail: string;
 }
@@ -241,12 +244,28 @@ export interface Placed {
   col: number;
   cols: number;
   inset: number;
-  /** A band with items drawn over its right side: only its left ``BAND_INSET`` share stays visible. */
+  /** Where to draw it, as shares (0..1) of the day column's width. */
+  left: number;
+  width: number;
+  /** A band with items drawn over its label: only its own strip of the band lane stays visible. */
   covered?: boolean;
+  /** For a covered band: the share of its own width left visible (its label stays inside it). */
+  free?: number;
+  /** For a band: hours from its top to its label, moved below short items that sit on its top. */
+  labelTop?: number;
 }
 
-/** The share of the column a band keeps visible beside the items drawn over it. */
+/** The share of the column each band keeps visible beside the items drawn over it. */
 export const BAND_INSET = 0.3;
+/** The most of the column the band lane takes when several bands overlap, so items over them stay readable. */
+export const BAND_LANE_MAX = 0.6;
+
+/** How much of a band's top holds its label (name, span, count) on the time grid, in hours. */
+export const BAND_LABEL_HOURS = 1;
+
+/** The width of the band lane for ``cols`` bands side by side: one ``BAND_INSET`` strip each, at most
+ * ``BAND_LANE_MAX`` in all. */
+export const bandLane = (cols: number) => Math.min(BAND_LANE_MAX, BAND_INSET * Math.max(1, cols));
 
 function layoutLane(mine: MonItem[], d0: number, d1: number): Placed[] {
   const out: Placed[] = [];
@@ -268,7 +287,7 @@ function layoutLane(mine: MonItem[], d0: number, d1: number): Placed[] {
       colsEnd.push(0);
     }
     colsEnd[col] = e;
-    const p: Placed = { item: it, top: (s - d0) / 3_600_000, height: (e - s) / 3_600_000, col, cols: 1, inset: 0 };
+    const p: Placed = { item: it, top: (s - d0) / 3_600_000, height: (e - s) / 3_600_000, col, cols: 1, inset: 0, left: 0, width: 1 };
     out.push(p);
     cluster.push(p);
     clusterEnd = Math.max(clusterEnd, e);
@@ -321,18 +340,87 @@ export function foldRuns(mine: MonItem[], d0: number, d1: number): MonItem[] {
   return out.sort(byStart);
 }
 
+/** Overlapping bands become one band that lists them (``stack``), spanning all of them; a band that overlaps no
+ * other is kept as it is. For multi-day views, where a day column is too narrow for bands side by side. */
+export function stackBands(bands: MonItem[]): MonItem[] {
+  const out: MonItem[] = [];
+  let cluster: MonItem[] = [];
+  let end = -Infinity;
+  const flush = () => {
+    if (cluster.length === 1) out.push(cluster[0]);
+    else if (cluster.length > 1) {
+      const first = cluster[0];
+      out.push({
+        ...first, key: `s:${cluster.map((b) => b.key).join("+")}`, workflow: cluster.map((b) => b.workflow).join(", "),
+        start: first.start, end: Math.max(...cluster.map((b) => b.end)), visualEnd: end, detail: "",
+        band: { every: Math.min(...cluster.map((b) => b.band!.every)), count: cluster.reduce((n, b) => n + b.band!.count, 0) },
+        stack: cluster,
+      });
+    }
+    cluster = [];
+    end = -Infinity;
+  };
+  for (const b of [...bands].sort(byStart)) {
+    if (cluster.length && b.start >= end) flush();
+    cluster.push(b);
+    end = Math.max(end, b.visualEnd);
+  }
+  flush();
+  return out;
+}
+
 /** Lays out one day's column. Bands (a long run of dense planned runs) form their own lane under the other items;
- * an item that overlaps a band gets ``inset`` = ``BAND_INSET`` and is drawn over the band's right side. */
-export function layoutDayColumn(items: MonItem[], k: string): Placed[] {
+ * an item that overlaps a band gets ``inset`` = the band lane's width (``bandLane``) and is drawn over the bands'
+ * right side. Bands over each other with items on them cascade: each keeps its own ``BAND_INSET`` strip of the
+ * lane (its label stays there) and reaches under the items to the right edge, so no band is split into a sliver.
+ * ``stack`` (multi-day views): overlapping bands are first merged into one band listing them (``stackBands``). */
+export function layoutDayColumn(items: MonItem[], k: string, opts: { stack?: boolean } = {}): Placed[] {
   const d0 = parseDay(k).getTime();
   const d1 = parseDay(shiftDay(k, 1)).getTime();
   const mine = foldRuns(items.filter((it) => onDay(it, k)), d0, d1);
-  const bands = layoutLane(mine.filter((it) => it.band), d0, d1);
+  const own = mine.filter((it) => it.band);
+  const bands = layoutLane(opts.stack ? stackBands(own) : own, d0, d1);
   const rest = layoutLane(mine.filter((it) => !it.band), d0, d1);
   for (const p of rest) {
     const under = bands.filter((b) => p.top < b.top + b.height && b.top < p.top + p.height);
-    if (under.length) p.inset = BAND_INSET;
-    for (const b of under) b.covered = true;
+    if (under.length) p.inset = Math.max(...under.map((b) => bandLane(b.cols)));
+  }
+  // A band's label (BAND_LABEL_HOURS tall) keeps the band's width: it moves down below the items that sit on the
+  // band's top (runs just before now, say). Only when the band has no free room left for it is the band squeezed
+  // into its strip of the lane (``covered``), with the items drawn over the rest.
+  for (const b of bands) {
+    const over = rest.filter((p) => p.top < b.top + b.height && b.top < p.top + p.height);
+    if (!over.length) continue;
+    let at = b.top;
+    for (let moved = true; moved; ) {
+      moved = false;
+      for (const p of over) {
+        const end = p.top + p.height;
+        if (p.top < at + BAND_LABEL_HOURS && end > at) {
+          at = end;
+          moved = true;
+        }
+      }
+    }
+    if (at + BAND_LABEL_HOURS <= b.top + b.height) {
+      if (at > b.top) b.labelTop = at - b.top;
+    } else b.covered = true;
+  }
+  for (const p of rest) {
+    const share = (1 - p.inset) / p.cols;
+    p.left = p.inset + p.col * share;
+    p.width = share;
+  }
+  for (const b of bands) {
+    if (b.covered) {
+      const strip = bandLane(b.cols) / b.cols;
+      b.left = b.col * strip;
+      b.width = 1 - b.left;
+      b.free = strip / b.width;
+    } else {
+      b.left = b.col / b.cols;
+      b.width = 1 / b.cols;
+    }
   }
   return [...bands, ...rest];
 }

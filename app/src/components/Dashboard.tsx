@@ -6,7 +6,7 @@ import { useRepos } from "../repos/store";
 import { useCalendars } from "../calendars/store";
 import { canSync, startVaultSync } from "../vaultSync";
 import { Icon, UserIcon } from "./Icon";
-import { MODULES } from "./Sidebar";
+import { MODULES } from "./modules";
 
 const BUILT: Record<string, Route> = {
   vaults: { module: "vaults" },

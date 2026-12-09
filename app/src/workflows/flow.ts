@@ -31,3 +31,18 @@ export const fromFlowEdge = (e: Edge): WfEdge => ({ id: e.id, source: e.source, 
 /** A new edge from a node's exit to another node. */
 export const newFlowEdge = (id: string, source: string, exit: string | null | undefined, target: string): Edge =>
   toFlowEdge({ id, source, target, source_handle: exit || DEFAULT_EXIT });
+
+export interface Rect { x: number; y: number; width: number; height: number }
+export interface Viewport { x: number; y: number; zoom: number }
+
+/** True when ``bounds`` (the nodes' box, in flow coordinates) is wholly on screen in a canvas of ``size`` pixels at
+ * ``vp``. A saved viewport is restored only then: one saved in a wider window (or panned to one end of a long
+ * workflow) would open with nodes cut off, so the editor fits the workflow instead. */
+export function viewportShowsAll(vp: Viewport, bounds: Rect, size: { width: number; height: number }, margin = 8): boolean {
+  if (!(bounds.width > 0 && bounds.height > 0) || !(size.width > 0 && size.height > 0)) return true;
+  const left = bounds.x * vp.zoom + vp.x;
+  const top = bounds.y * vp.zoom + vp.y;
+  const right = (bounds.x + bounds.width) * vp.zoom + vp.x;
+  const bottom = (bounds.y + bounds.height) * vp.zoom + vp.y;
+  return left >= -margin && top >= -margin && right <= size.width + margin && bottom <= size.height + margin;
+}

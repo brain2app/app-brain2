@@ -13,7 +13,6 @@ import { watchStatusText } from "./filewatch";
 import {
   type MonItem,
   type MonitorView,
-  BAND_INSET,
   MONITOR_VIEWS,
   bucketByDay,
   dayKey,
@@ -68,6 +67,7 @@ const plannedIcon = (p: WfPlanned) => (p.kind === "calendar" ? "event" : p.repea
 const itemIcon = (it: MonItem) => (it.kind === "run" ? STATUS[it.status!].icon : plannedIcon(it.plan!));
 const itemClass = (it: MonItem) => (it.kind === "run" ? `run-${it.status}` : `planned${it.band ? " band" : ""}`);
 function itemWhen(it: MonItem): string {
+  if (it.stack) return `${short(it.start)} – ${short(it.end)} · ${it.band!.count} runs`;
   if (it.group) return `${short(it.start)} – ${short(it.end)} · ${it.group.count} runs`;
   if (it.band) return `${short(it.start)} – ${short(it.end)} · every ${it.band.every} min · ${it.band.count} runs`;
   if (it.kind === "planned") return short(it.start);
@@ -75,6 +75,7 @@ function itemWhen(it: MonItem): string {
   return it.end - it.start >= 60_000 ? `${short(it.start)} – ${short(it.end)}` : short(it.start);
 }
 function itemTitle(it: MonItem): string {
+  if (it.stack) return `${it.stack.map((b) => `${b.workflow}\nPlanned · ${itemWhen(b)}`).join("\n")}\nClick to see the day`;
   if (it.kind === "planned") {
     const p = it.plan!;
     const how = [p.node, p.label, p.clock && p.clock !== "OS clock" ? p.clock : ""].filter(Boolean).join(" · ");
@@ -363,24 +364,33 @@ function TimeGrid({ days, items, today, now, onOpen, onPickDay }: {
           </div>
           {days.map((k) => (
             <div key={k} className={`cal-tg-col${k < today ? " past" : ""}${k === today ? " today" : ""}`} data-day={k}>
-              {layoutDayColumn(items, k).map(({ item: it, top, height, col, cols: n, inset, covered }) => {
+              {layoutDayColumn(items, k, { stack: days.length > 1 }).map(({ item: it, top, height, left, width, inset, covered, free, labelTop }) => {
                 const h = Math.max(18, height * HOUR - 2);
-                const share = (1 - inset) / n;
-                // A folded group of runs: the week opens its day (the list shows each run); the day view opens the latest.
-                const pickDay = it.group && days.length > 1;
+                // A folded group of runs or a stack of bands: the week opens its day (which shows each of them); the
+                // day view opens the latest run.
+                const pickDay = (it.group || it.stack) && days.length > 1;
                 return (
                   <button
                     key={it.key}
                     className={`cal-tg-event wf-cal-ev ${itemClass(it)}${it.group ? " group" : ""}${h < 36 ? " short" : ""}${inset ? " over-band" : ""}${covered ? " covered" : ""}`}
-                    style={{ top: top * HOUR, height: h, left: `calc(${(inset + col * share) * 100}% + 2px)`, width: `calc(${share * 100}% - 4px)`,
-                      ...(covered ? { "--band-free": `${BAND_INSET * 100}%` } : {}) } as React.CSSProperties}
+                    style={{ top: top * HOUR, height: h, left: `calc(${left * 100}% + 2px)`, width: `calc(${width * 100}% - 4px)`,
+                      ...(covered && free ? { "--band-free": `${free * 100}%` } : {}),
+                      ...(labelTop ? { "--label-top": `${labelTop * HOUR}px` } : {}) } as React.CSSProperties}
                     title={`${itemTitle(it)}${it.group ? (pickDay ? "\nClick to see the day" : "\nClick to see the latest run") : ""}`}
                     onClick={() => (pickDay ? onPickDay(k) : onOpen(it))}
                   >
-                    <span className="cal-tg-title">
-                      <Icon name={itemIcon(it)} size={13} /> <span className="wf-cal-name">{it.workflow}</span>
-                      {it.group && <span className="wf-cal-count">×{it.group.count}</span>}
-                    </span>
+                    {it.stack ? (
+                      it.stack.map((b) => (
+                        <span key={b.key} className="cal-tg-title">
+                          <Icon name={itemIcon(b)} size={13} /> <span className="wf-cal-name">{b.workflow}</span>
+                        </span>
+                      ))
+                    ) : (
+                      <span className="cal-tg-title">
+                        <Icon name={itemIcon(it)} size={13} /> <span className="wf-cal-name">{it.workflow}</span>
+                        {it.group && <span className="wf-cal-count">×{it.group.count}</span>}
+                      </span>
+                    )}
                     <span className="cal-tg-time">{itemWhen(it)}</span>
                     {h >= 54 && it.detail && <span className="cal-tg-loc">{it.detail}</span>}
                   </button>

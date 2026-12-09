@@ -5,7 +5,7 @@ import MarkdownIt from "markdown-it";
 import { insertMarkdown } from "./paste";
 import { describe, expect, it } from "vitest";
 import { MARKER } from "./lineBoundary";
-import { backspaceMarker, continueListItem, enterOnEmptyItem, indentListItem, outdentListItem, parseListLine } from "./lists";
+import { backspaceMarker, continueListItem, enterOnEmptyItem, exitEmptyQuote, indentListItem, outdentListItem, parseListLine } from "./lists";
 
 // The list commands only use view.state and view.dispatch, so a tiny stand-in view is enough.
 // "|" in the document marks the cursor.
@@ -229,5 +229,73 @@ describe("Home and paste keep the quote prefix", () => {
     const e = editor("\t- |");
     insertMarkdown(e.view, "- x\n- y");
     expect(e.text()).toBe("\t- x\n\t- y");
+  });
+});
+
+describe("Enter on an empty quote line leaves the quote (like Obsidian)", () => {
+  // The editor's Enter: the list/quote keymap first, then CodeMirror markdown's own continuation (here: a quoted
+  // line that isn't empty continues with "> ", which is what insertNewlineContinueMarkup does).
+  function quoteEditor(text: string) {
+    const e = editor(text);
+    const enter = () => {
+      if (e.enter() || exitEmptyQuote(e.view)) return;
+      const line = e.view.state.doc.lineAt(e.view.state.selection.main.head);
+      const q = /^(?:[ \t]*>[ ]?)*/.exec(line.text)![0];
+      e.type(`\n${q}`);
+    };
+    return { ...e, enter };
+  }
+  it("'> plain quote', Enter, Enter, type: the text is after the quote", () => {
+    const e = quoteEditor("> plain quote|");
+    e.enter();
+    expect(e.show()).toBe("> plain quote\n> |");
+    e.enter();
+    expect(e.show()).toBe("> plain quote\n\n|");
+    e.type("after plain");
+    expect(html(e.text())).toBe("<blockquote><p>plain quote</p></blockquote><p>after plain</p>");
+  });
+  it("ending a quoted list leaves no stray '>' lines", () => {
+    const e = quoteEditor("> - a\n> \t- b\n> - back to parent level|");
+    e.enter();
+    e.enter();
+    e.enter();
+    e.type("after list");
+    expect(e.text()).toBe("> - a\n> \t- b\n> - back to parent level\n\nafter list");
+    expect(html(e.text())).toBe("<blockquote><ul><li>a<ul><li>b</li></ul></li><li>back to parent level</li></ul></blockquote><p>after list</p>");
+  });
+  it("nested quotes leave one level per Enter", () => {
+    const e = quoteEditor("> > inner|");
+    e.enter();
+    e.enter();
+    expect(e.show()).toBe("> > inner\n>\n> |");
+    e.type("outer");
+    expect(html(e.text())).toBe("<blockquote><blockquote><p>inner</p></blockquote><p>outer</p></blockquote>");
+    e.enter();
+    e.enter();
+    e.type("out");
+    expect(html(e.text())).toBe("<blockquote><blockquote><p>inner</p></blockquote><p>outer</p></blockquote><p>out</p>");
+  });
+  it("a lone '> ' line just loses its marker", () => {
+    const e = quoteEditor("> |");
+    expect(exitEmptyQuote(e.view)).toBe(true);
+    expect(e.show()).toBe("|");
+  });
+  it("after an empty '>' line no extra separator is added", () => {
+    const e = quoteEditor("> a\n>\n> |");
+    expect(exitEmptyQuote(e.view)).toBe(true);
+    expect(e.show()).toBe("> a\n>\n|");
+  });
+  it("an empty line in the middle of a quote, or in a quoted code block, is left to CodeMirror", () => {
+    expect(exitEmptyQuote(editor("> a\n> |\n> b").view)).toBe(false);
+    expect(exitEmptyQuote(editor("> ```\n> code\n> |").view)).toBe(false);
+    expect(exitEmptyQuote(editor("> a|").view)).toBe(false);
+    expect(exitEmptyQuote(editor("plain|").view)).toBe(false);
+  });
+  it("callouts end the same way", () => {
+    const e = quoteEditor("> [!note] Title\n> body|");
+    e.enter();
+    e.enter();
+    e.type("after");
+    expect(e.text()).toBe("> [!note] Title\n> body\n\nafter");
   });
 });

@@ -16,6 +16,7 @@ import {
   applyNodeChanges,
   type EdgeChange,
   type NodeChange,
+  useNodesInitialized,
   useReactFlow,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
@@ -29,7 +30,7 @@ import type { WfNodeType, WfRun, WfRunSummary, WfStep, Workflow } from "../lib/w
 import { useRepos } from "../repos/store";
 import { type MenuItem, confirmDialog, promptDialog, reportError, useApp } from "../store";
 import { CATEGORIES, type Names, type PaletteItem, exitLabel, exitsOf, isWhen, kindOf, nodeTitle, paletteSections, summary } from "./catalog";
-import { type FlowNode, fromFlow, fromFlowEdge, newFlowEdge, toFlow, toFlowEdge } from "./flow";
+import { type FlowNode, fromFlow, fromFlowEdge, newFlowEdge, toFlow, toFlowEdge, viewportShowsAll } from "./flow";
 import { WorkflowMonitor } from "./Monitor";
 import { PausedBanner } from "./PauseControls";
 import { useWorkflowTabEvent } from "./pause";
@@ -338,6 +339,9 @@ function WfNodeView({ id, data, selected }: NodeProps<FlowNode>) {
 }
 
 const NODE_TYPES = { wf: WfNodeView };
+/** Zoomed out enough that a long workflow (a dozen nodes or more in a row) fits the canvas. */
+const MIN_ZOOM = 0.2;
+const FIT_OPEN = { maxZoom: 1, minZoom: MIN_ZOOM, padding: 0.12 };
 
 function Editor({ initial, openRun, openSummary }: { initial: Workflow; openRun?: string; openSummary?: WfRunSummary }) {
   const navigate = useApp((s) => s.navigate);
@@ -401,6 +405,19 @@ function Editor({ initial, openRun, openSummary }: { initial: Workflow; openRun?
     },
     [save],
   );
+
+  // On open, the saved viewport is kept only if the whole workflow is on screen with it (it was saved for another
+  // window size, or panned to one end); otherwise the workflow is fitted, as a workflow without a viewport is.
+  const nodesReady = useNodesInitialized();
+  const opened = useRef(false);
+  useEffect(() => {
+    if (!nodesReady || opened.current) return;
+    opened.current = true;
+    const box = wrap.current?.getBoundingClientRect();
+    const all = flow.getNodes();
+    if (!box || !all.length) return;
+    if (!initial.viewport || !viewportShowsAll(flow.getViewport(), flow.getNodesBounds(all), box)) void flow.fitView(FIT_OPEN);
+  }, [nodesReady, flow, initial.viewport]);
 
   const steps = useMemo(() => {
     const map: Record<string, WfStep> = {};
@@ -566,8 +583,7 @@ function Editor({ initial, openRun, openSummary }: { initial: Workflow; openRun?
               }}
               onMoveEnd={(_, vp) => vp && dirty()}
               defaultViewport={initial.viewport ?? { x: 40, y: 40, zoom: 1 }}
-              fitView={!initial.viewport}
-              fitViewOptions={{ maxZoom: 1, padding: 0.3 }}
+              minZoom={MIN_ZOOM}
               deleteKeyCode={["Backspace", "Delete"]}
               colorMode={document.documentElement.dataset.theme === "light" ? "light" : "dark"}
               defaultEdgeOptions={{ type: "smoothstep", animated: live?.status === "running" }}

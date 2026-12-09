@@ -156,6 +156,8 @@
 .wf-cal-ev.over-band { z-index: 1; box-shadow: 0 0 0 2px var(--bg-primary); }
 /* A band with items over its right side: its text stays in the strip left free (BAND_INSET), wrapping. */
 .wf-cal-ev.band.covered > span { max-width: calc(var(--band-free, 30%) - 6px); }
+/* A band whose top is under other items: its label starts below them (--label-top, set by the layout). */
+.wf-cal-ev.band { padding-top: calc(2px + var(--label-top, 0px)); }
 /* One wide day column: the times wrap in the free strip instead of being cut. */
 .wf-mon-tg.one-day .wf-cal-ev.band.covered:not(.short) > .cal-tg-time { white-space: normal; text-overflow: clip; }
 .wf-cal-ev .wf-cal-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -236,11 +236,21 @@ describe("time grid folds runs drawn over each other", () => {
     expect(keys).toEqual(["g:r:t8:2", "r:o:1", "r:t10:1", "r:t50:1"]);
     expect(Math.max(...placed.map((p) => p.cols))).toBe(3); // the grouped runs, the running one, the other workflow
   });
-  it("marks a band with items over it as covered", () => {
+  it("moves a band's label below the runs on its top, keeping the band's width", () => {
     const band = plan(at(day, "01:00"), { repeat: { minutes: 1, every: 1, count: 600, until: at(day, "10:59") } });
     const placed = layoutDayColumn(monitorItems([tick(8), tick(9)], [band], 0), day);
-    expect(placed.find((p) => p.item.band)?.covered).toBe(true);
-    expect(placed.find((p) => p.item.group)?.inset).toBeGreaterThan(0);
-    expect(layoutDayColumn(monitorItems([], [band], 0), day)[0].covered).toBeFalsy();
+    const b = placed.find((p) => p.item.band)!;
+    const g = placed.find((p) => p.item.group)!;
+    expect(b.covered).toBeFalsy();
+    expect(b.labelTop).toBeCloseTo(g.top + g.height - b.top);
+    expect(g.inset).toBeGreaterThan(0);
+    expect(layoutDayColumn(monitorItems([], [band], 0), day)[0].labelTop).toBeUndefined();
+  });
+  it("squeezes a band into its strip when items leave no room for its label", () => {
+    const band = plan(at(day, "01:00"), { repeat: { minutes: 1, every: 1, count: 50, until: at(day, "01:49") } });
+    const placed = layoutDayColumn(monitorItems([tick(8), tick(9)], [band], 0), day);
+    const b = placed.find((p) => p.item.band)!;
+    expect(b.covered).toBe(true);
+    expect(b.labelTop).toBeUndefined();
   });
 });

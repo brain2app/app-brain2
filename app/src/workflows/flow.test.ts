@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { WfEdge, WfNode } from "../lib/workflowTypes";
 import { DEFAULT_EXIT, exitLabel, exitsOf } from "./catalog";
-import { fromFlow, fromFlowEdge, newFlowEdge, toFlow, toFlowEdge } from "./flow";
+import { fromFlow, fromFlowEdge, newFlowEdge, toFlow, toFlowEdge, viewportShowsAll } from "./flow";
 
 describe("exits", () => {
   it("gives every node the default exit unless its type declares others", () => {
@@ -52,5 +52,26 @@ describe("flow conversions", () => {
     const edges = ["a", "b", "c"].map((t, i) => newFlowEdge(`e${i}`, "t", "out", t));
     expect(edges.map(fromFlowEdge)).toEqual(["a", "b", "c"].map((t, i) => ({ id: `e${i}`, source: "t", target: t, source_handle: "out" })));
     expect(newFlowEdge("x", "t", null, "a").sourceHandle).toBe("out");
+  });
+});
+
+describe("viewportShowsAll", () => {
+  const size = { width: 1600, height: 900 };
+  const wide = { x: 0, y: 0, width: 2400, height: 300 };
+  it("keeps a saved viewport that shows every node", () => {
+    expect(viewportShowsAll({ x: 40, y: 40, zoom: 0.6 }, wide, size)).toBe(true);
+  });
+  it("rejects one that cuts the first nodes off on the left", () => {
+    expect(viewportShowsAll({ x: -900, y: 40, zoom: 1 }, wide, size)).toBe(false);
+  });
+  it("rejects one that is too zoomed in for the canvas", () => {
+    expect(viewportShowsAll({ x: 0, y: 0, zoom: 1 }, wide, size)).toBe(false);
+  });
+  it("rejects one that cuts nodes off at the bottom", () => {
+    expect(viewportShowsAll({ x: 0, y: 800, zoom: 0.5 }, wide, size)).toBe(false);
+  });
+  it("has nothing to judge before the nodes or the canvas are measured", () => {
+    expect(viewportShowsAll({ x: -5000, y: 0, zoom: 1 }, { x: 0, y: 0, width: 0, height: 0 }, size)).toBe(true);
+    expect(viewportShowsAll({ x: -5000, y: 0, zoom: 1 }, wide, { width: 0, height: 0 })).toBe(true);
   });
 });

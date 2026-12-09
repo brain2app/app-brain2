@@ -272,10 +272,10 @@ class BranchSync:
             current = b
 
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        work = f"sync/{slug(user or getpass.getuser())}-{stamp}"
         if current.startswith("sync/"):
             work = current  # resume an interrupted sync
         else:
+            work = self._new_work_branch(f"sync/{slug(user or getpass.getuser())}-{stamp}")
             self._step(term, ["git", "checkout", "-q", "-b", work])
         self._step(term, ["git", "add", "-A"])
         if self._git("status", "--porcelain"):
@@ -298,6 +298,14 @@ class BranchSync:
             raise SyncError("Merging the remote changes failed — see the terminal.")
         return self._finish(term, work, user, stamp)
 
+    def _new_work_branch(self, name: str) -> str:
+        """A work branch name that does not exist yet (two syncs can start within the same second)."""
+        candidate, n = name, 1
+        while self._has_ref(f"refs/heads/{candidate}"):
+            n += 1
+            candidate = f"{name}-{n}"
+        return candidate
+
     def _finish(self, term, work: str, user: str, stamp: str) -> dict[str, Any]:
         b = self.branch
         # The work branch already contains origin/B (merged) and every local commit, so B restarts from
@@ -315,6 +323,9 @@ class BranchSync:
                 merge = self._run(term, ["git", "rebase", f"origin/{b}"])
                 if merge["code"] != 0:
                     term.run_wait(["git", "rebase", "--abort"])
+                    # B now holds the squashed commit (same tree as the work branch), so the work
+                    # branch is redundant: drop it so the next sync starts clean.
+                    term.run_wait(["git", "branch", "-D", work])
                     raise SyncError("The remote changed while syncing and the changes overlap. Sync again.")
                 self._step(term, ["git", "push", "origin", f"{b}:refs/heads/{b}"])
             pushed = True
