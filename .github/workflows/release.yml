@@ -1,12 +1,15 @@
 # Build and publish BRAIN2 for macOS (.app), Windows (.exe) and Linux (.AppImage).
 #
-# Release: merge to main, then push a version tag that points at a commit on main:
-#     git fetch origin && git tag v0.1.1 origin/main && git push origin v0.1.1
-# The workflow checks the tag is on main, stamps that version into every app, builds all
-# platforms and publishes them as a GitHub Release.
+# Release: merge develop into main, then push a version tag (with or without a leading "v")
+# that points at a commit on main:
+#     git fetch origin && git tag 0.1.1 origin/main && git push origin 0.1.1
+# Only a tag publishes. The workflow checks the tag is on main, stamps that version into every
+# app, builds all platforms, smoke-tests the bundled backend and publishes a GitHub Release.
 #
-# "Run workflow" (manual) builds everything from the chosen branch without publishing:
-# the installers are attached to the run as artifacts so you can try them first.
+# Dry runs (everything is built, nothing is published; installers are attached to the run):
+#   - every pull request into main;
+#   - pull requests into develop that change the release pipeline or packaging;
+#   - "Run workflow" (manual), once this file is on the default branch.
 #
 # Optional repository secrets (builds still work without them, just unsigned):
 #   macOS signing + notarization: MAC_CERTIFICATE_P12 (base64), MAC_CERTIFICATE_PASSWORD,
@@ -19,7 +22,9 @@ name: Release
 
 on:
   push:
-    tags: ["v*.*.*"]
+    tags: ["v[0-9]+.[0-9]+.[0-9]+*", "[0-9]+.[0-9]+.[0-9]+*"]
+  pull_request:
+    branches: [develop, main]
   workflow_dispatch:
     inputs:
       version:
@@ -41,6 +46,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       publish: ${{ steps.version.outputs.publish }}
+      build: ${{ steps.version.outputs.build }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -49,6 +55,7 @@ jobs:
         name: Resolve version
         shell: bash
         run: |
+          BUILD=true
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
             VERSION="${GITHUB_REF_NAME#v}"
             git fetch --no-tags origin main
@@ -56,11 +63,28 @@ jobs:
               echo "::error::Tag ${GITHUB_REF_NAME} is not on main. Merge to main first, then tag the merge commit."
               exit 1
             fi
+            COMMITTED="$(node -p 'require("./app/package.json").version')"
+            if [ "$COMMITTED" != "$VERSION" ]; then
+              echo "::warning::Tag ${GITHUB_REF_NAME} differs from the committed version ${COMMITTED}; the build is stamped ${VERSION}."
+            fi
             echo "publish=true" >> "$GITHUB_OUTPUT"
+          elif [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
+            VERSION="$(node -p 'require("./app/package.json").version')-pr.${PR_NUMBER}"
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            if [ "${BASE_REF}" != "main" ]; then
+              # Into develop: only when the pipeline or the packaging changed.
+              git fetch --no-tags origin "${BASE_REF}"
+              CHANGED="$(git diff --name-only "origin/${BASE_REF}...${HEAD_SHA}")"
+              if ! grep -qE '^(\.github/workflows/release\.yml|scripts/|backend/packaging/|backend/pyproject\.toml|app/package(-lock)?\.json|app/build/|app/electron/|res/)' <<<"$CHANGED"; then
+                BUILD=false
+                echo "No pipeline or packaging change: installers are not built for this pull request."
+              fi
+            fi
           else
             VERSION="${INPUT_VERSION:-0.0.0-test}"
             echo "publish=false" >> "$GITHUB_OUTPUT"
           fi
+          echo "build=$BUILD" >> "$GITHUB_OUTPUT"
           if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
             echo "::error::'$VERSION' is not a version like 1.2.3 or 1.2.3-beta.1"
             exit 1
@@ -69,10 +93,15 @@ jobs:
           echo "Building BRAIN2 $VERSION"
         env:
           INPUT_VERSION: ${{ inputs.version }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
 
   test:
     name: Tests
     needs: prepare
+    # Pull requests are already tested by ci.yml.
+    if: github.event_name != 'pull_request' && needs.prepare.outputs.build == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -99,6 +128,7 @@ jobs:
   desktop:
     name: Desktop (${{ matrix.name }})
     needs: [prepare, test]
+    if: ${{ !cancelled() && needs.prepare.outputs.build == 'true' && (needs.test.result == 'success' || needs.test.result == 'skipped') }}
     strategy:
       fail-fast: false
       matrix:
@@ -146,6 +176,7 @@ jobs:
         run: |
           python -m pip install . pyinstaller
           python packaging/build_backend.py
+          python packaging/smoke_test.py
 
       - name: Build the UI
         working-directory: app
@@ -194,6 +225,12 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: .github/release-notes.md
+          sparse-checkout-cone-mode: false
+      - name: Release notes
+        run: sed "s/{{VERSION}}/${{ needs.prepare.outputs.version }}/g" .github/release-notes.md > release-notes.md
       - uses: actions/download-artifact@v5
         with:
           path: artifacts
@@ -207,6 +244,7 @@ jobs:
         with:
           tag_name: ${{ github.ref_name }}
           name: BRAIN2 ${{ needs.prepare.outputs.version }}
+          body_path: release-notes.md
           generate_release_notes: true
           prerelease: ${{ contains(needs.prepare.outputs.version, '-') }}
           files: artifacts/*

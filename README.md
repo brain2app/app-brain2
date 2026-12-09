@@ -122,12 +122,12 @@ events over WebSocket (`/api/events`), and as MCP tools (`list_vaults`, `read_fi
 
 Flow: `feature/*` → PR into `develop` → PR into `main` → version tag on `main`.
 Every PR and push to `develop` / `main` runs the checks in `.github/workflows/ci.yml`.
-Pushing a version tag on `main` builds and publishes every platform as a GitHub Release
-(`.github/workflows/release.yml`):
+Only a version tag on `main` publishes a release: it builds every platform and publishes them as a
+GitHub Release (`.github/workflows/release.yml`). The tag may be `0.1.1` or `v0.1.1`:
 
 ```bash
 git checkout main && git pull
-git tag v0.1.1 && git push origin v0.1.1
+git tag 0.1.1 && git push origin 0.1.1
 ```
 
 | Platform | File | Notes |
@@ -138,12 +138,15 @@ git tag v0.1.1 && git push origin v0.1.1
 
 Android isn't part of the release; build it locally (below).
 
-- **Test builds without releasing:** GitHub → Actions → *Release* → *Run workflow*. The installers
-  are attached to the run.
+- **Test builds without releasing:** every PR into `main` (and PRs into `develop` that change the
+  pipeline or packaging) builds all installers without publishing; they are attached to the run.
+  Once the workflow is on `main`, GitHub → Actions → *Release* → *Run workflow* does the same.
+- **Smoke test:** each build starts the bundled backend on scratch data and checks it answers
+  (`backend/packaging/smoke_test.py`) before packaging.
 - **Tags must be on `main`:** the workflow refuses a tag that isn't, and stamps the tag's version into
   the desktop app and the backend.
-- **Signing:** builds work unsigned. Without signing secrets, macOS asks users to right-click →
-  *Open* the first time and Windows shows SmartScreen. Add the secrets listed at the top of the
+- **Signing:** builds work unsigned. Without signing secrets, macOS blocks the first launch (users
+  click *Open Anyway* in *System Settings → Privacy & Security*) and Windows shows SmartScreen. Add the secrets listed at the top of the
   workflow to sign and notarize.
 - **Local builds:**
   - Backend binary: `python backend/packaging/build_backend.py`.
