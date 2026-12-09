@@ -133,7 +133,9 @@ def test_monitor_past_runs_and_planned(env):
     env.patch(f"/api/workflows/{wf['id']}", json={"enabled": True})
     run = env.wf.start(wf["id"], wait=True)
     assert run["status"] == "done"
-    today = datetime.now().astimezone().strftime("%Y-%m-%d")
+    now = datetime.now().astimezone()
+    today = now.strftime("%Y-%m-%d")
+    env.wf.clock = lambda: now.replace(hour=12, minute=0)  # midday: the 30 min schedule still runs today
     m = env.get("/api/workflows/monitor", params={"day": today}).json()
     assert m["today"] == today
     assert [r["id"] for r in m["runs"]] == [run["id"]] and m["runs"][0]["workflow"] == "Daily"

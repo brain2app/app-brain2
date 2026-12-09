@@ -972,8 +972,10 @@ def create_app(
         return {"ok": True}
 
     @app.get("/api/workflows/monitor", dependencies=[api])
-    def workflows_monitor(day: str):
-        return workflows.monitor(day)
+    def workflows_monitor(day: str | None = None, start: str | None = None, end: str | None = None):
+        """One day (``?day=``, the day view) or a range of at most 42 days (``?start=&end=``, both included).
+        Declared before ``/api/workflows/{wid}`` so "monitor" isn't read as a workflow id."""
+        return workflows.monitor(day=day, start=start, end=end)
 
     @app.get("/api/workflows/planned", dependencies=[api])
     def workflows_planned(start: str, end: str):

@@ -216,6 +216,8 @@ WF_ID_RE = re.compile(r"[0-9a-f]{6,32}")
 STATE_FILE = "state.json"  # scheduler state (last fired minute per schedule node); machine-local, never synced
 SCHEDULE_GRACE = timedelta(minutes=5)  # a scheduled minute later than this is skipped, not run late
 PLANNED_LIMIT = 5000  # most planned runs listed per schedule node and range
+MONITOR_MAX_DAYS = 42  # the monitor's longest range (a month view of six weeks)
+DENSE_PER_DAY = 24  # in the week / month monitor, a node with more runs than this in a day is one "repeat" entry
 
 
 class WorkflowError(Exception):
@@ -929,100 +931,149 @@ class WorkflowService:
         except (OSError, ValueError):
             pass  # the monitor is a convenience; the run itself is stored
 
-    def monitor(self, day: str) -> dict[str, Any]:
-        """One local day: the runs that happened (or are running) and what is planned to run.
-        Vault and repo triggers can't be predicted: they're listed as "listening"."""
+    def monitor(self, day: str | None = None, start: str | None = None, end: str | None = None) -> dict[str, Any]:
+        """The monitor for one local day (``day``, the day view) or a range of days (``start`` .. ``end``, both
+        ``YYYY-MM-DD`` and included, at most ``MONITOR_MAX_DAYS``: the week and month views).
+
+        Returns ``{start, end, today, runs, planned, listening, always}`` (plus ``day`` and ``ongoing``, the
+        older names, for the day view). ``runs`` are the runs that happened (or are running) in the range;
+        ``planned`` the coming scheduled runs, each computed on its schedule's clock and given on the computer's
+        timezone. Vault and repo triggers can't be predicted: they're listed as ``listening``; Always on loops
+        run all the time, so they're in ``always``, not ``planned``.
+
+        The day view folds a node's runs at a fixed spacing (3 or more) into one entry with ``repeat``; ranges
+        fold a node's runs of a day only when there are more than ``DENSE_PER_DAY`` of them."""
+        legacy = day is not None and start is None and end is None
+        if legacy:
+            start = end = day
+        if not start:
+            raise WorkflowError("Give a day, or a start (and an end) day, as YYYY-MM-DD")
+        end = end or start
         try:
-            d0 = datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=self.clock().tzinfo)
+            first_day = datetime.strptime(start, "%Y-%m-%d").date()
+            last_day = datetime.strptime(end, "%Y-%m-%d").date()
         except ValueError as e:
-            raise WorkflowError("day must be YYYY-MM-DD") from e
-        d1 = d0 + timedelta(days=1)
+            raise WorkflowError("Days must be YYYY-MM-DD") from e
+        if last_day < first_day:
+            raise WorkflowError("The end day must be the start day or later")
+        if (last_day - first_day).days + 1 > MONITOR_MAX_DAYS:
+            raise WorkflowError(f"Ask for at most {MONITOR_MAX_DAYS} days at a time")
         now = self.clock()
+        z = self._os_zone(now)
+        d0 = datetime.combine(first_day, datetime.min.time(), tzinfo=z)
+        d1 = datetime.combine(last_day + timedelta(days=1), datetime.min.time(), tzinfo=z)
         wfs = self.list()
-        names = {w["id"]: w["name"] for w in wfs}
+        by_id = {w["id"]: w for w in wfs}
         runs: dict[str, dict[str, Any]] = {}
-        try:
-            for ln in self._history_file(day).read_text(encoding="utf-8").splitlines():
+        for i in range((last_day - first_day).days + 1):
+            try:
+                lines = self._history_file((first_day + timedelta(days=i)).isoformat()).read_text(encoding="utf-8").splitlines()
+            except OSError:
+                continue
+            for ln in lines:
                 try:
                     r = json.loads(ln)
                     r["origin"] = origin_of(r)  # lines written before origins existed
                     r.setdefault("trigger_node", None)
                     runs[r["id"]] = r
-                except (ValueError, KeyError):
+                except (ValueError, KeyError, TypeError):
                     continue
-        except OSError:
-            pass
         # Runs still going (or from before the history existed) come from the per-workflow run lists.
         for w in wfs:
             for r in self.runs(w["id"]):
                 try:
                     started = self._local(r["started_at"])
-                except (KeyError, ValueError):
+                except (KeyError, ValueError, TypeError):
                     continue
                 if d0 <= started < d1 and (r["id"] not in runs or r["status"] == "running"):
                     runs[r["id"]] = self._summary(w["name"], r)
         for r in runs.values():
-            r["workflow"] = names.get(r["workflow_id"], r.get("workflow"))
+            w = by_id.get(r.get("workflow_id"))
+            r["workflow"] = w["name"] if w else r.get("workflow")
+            node = next((n for n in (w or {}).get("nodes") or [] if n.get("id") == r.get("trigger_node")), None)
+            r["trigger_node_name"] = (node_name(node) or None) if node else None
+            r["duration_seconds"] = self._duration(r)
         planned: list[dict[str, Any]] = []
         listening: list[dict[str, Any]] = []
-        ongoing: list[dict[str, Any]] = []  # Always on loops: they run all the time, so they aren't "planned"
+        ongoing: list[dict[str, Any]] = []
         if d1 > now:
-            start = max(d0, now)
-            for w in wfs:
-                if not w.get("enabled"):
-                    continue
-                if any(n.get("type") == "trigger.always" for n in w["nodes"]):
-                    try:
-                        for st in self.always_status(w["id"]):
-                            node = next((n for n in w["nodes"] if n["id"] == st["node_id"]), {})
-                            ongoing.append({"workflow_id": w["id"], "workflow": w["name"], "node": node_name(node) or None,
-                                            **st})
-                    except WorkflowError:
-                        pass
-                watches: dict[str, list[dict[str, Any]]] = {}
-                if any(n.get("type") == "trigger.file" for n in w["nodes"]):
-                    try:
-                        watches[w["id"]] = self.watch_status(w["id"])
-                    except WorkflowError:
-                        pass
-                repo_watches: list[dict[str, Any]] = []
-                if any(n.get("type") == "trigger.repo" for n in w["nodes"]):
-                    try:
-                        repo_watches = self.repo_watch_status(w["id"])
-                    except WorkflowError:
-                        pass
-                for n in w["nodes"]:
-                    nd = n.get("data") or {}
-                    base = {"workflow_id": w["id"], "workflow": w["name"], "node_id": n["id"]}
-                    if n["type"] == "trigger.schedule":
-                        continue  # below, from planned()
-                    if n["type"] == "trigger.vault":
-                        listening.append({**base, "label": "When a note changes"})
-                    elif n["type"] == "trigger.repo":
-                        st = next((x for x in repo_watches if x["node_id"] == n["id"]), None)
-                        item = {**base, "kind": "repo", "node": node_name(n) or None,
-                                "label": repolib.describe(nd, st and st.get("repo")), "watch_seconds": repolib.watch_of(nd)}
-                        if st:
-                            item["state"] = st["state"]
-                            for k in ("warning", "last_checked_at", "next_check_at", "changed_at"):
-                                if st.get(k):
-                                    item[k] = st[k]
-                        listening.append(item)
-                    elif n["type"] == "trigger.file":
-                        st = next((x for x in watches.get(w["id"], []) if x["node_id"] == n["id"]), None)
-                        item = {**base, "kind": "file", "node": node_name(n) or None, "label": filelib.describe(nd, st and st["vault"]),
-                                "watch_seconds": filelib.watch_of(nd)}
-                        if st:
-                            item["state"] = st["state"]
-                            for k in ("warning", "last_checked_at", "next_check_at", "changed_at"):
-                                if st.get(k):
-                                    item[k] = st[k]
-                        listening.append(item)
-            planned.extend(self._compress(self.planned(start, d1, workflows=wfs)))
+            listening, ongoing = self._monitor_waiting(wfs)
+            items = self.planned(max(d0, now), d1, workflows=wfs, limit=PLANNED_LIMIT if legacy else None)
+            for p in items:
+                p["day"] = datetime.fromisoformat(p["at"]).astimezone(z).date().isoformat()
+            planned = self._compress(items) if legacy else self._collapse_dense(items)
         planned.sort(key=lambda p: p["at"])
-        return {"day": day, "today": now.strftime("%Y-%m-%d"),
-                "runs": sorted(runs.values(), key=lambda r: r["started_at"], reverse=True),
-                "planned": planned, "listening": listening, "ongoing": ongoing}
+        out = {"start": first_day.isoformat(), "end": last_day.isoformat(), "today": now.astimezone(z).strftime("%Y-%m-%d"),
+               "runs": sorted(runs.values(), key=lambda r: r["started_at"], reverse=True),
+               "planned": planned, "listening": listening, "always": ongoing}
+        if legacy:
+            out["today"] = now.strftime("%Y-%m-%d")
+            out["day"] = day
+            out["ongoing"] = ongoing
+        return out
+
+    @staticmethod
+    def _duration(run: dict[str, Any]) -> float | None:
+        """Seconds from start to finish; None while the run is going (or when a time can't be read)."""
+        try:
+            a = datetime.fromisoformat(run["started_at"])
+            b = datetime.fromisoformat(run["finished_at"]) if run.get("finished_at") else None
+        except (KeyError, TypeError, ValueError):
+            return None
+        if b is None:
+            return None
+        return round(max(0.0, (b - a).total_seconds()), 3)
+
+    def _monitor_waiting(self, wfs: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """``(listening, always)`` for the monitor: WHEN nodes that wait for a change, and Always on loops."""
+        listening: list[dict[str, Any]] = []
+        ongoing: list[dict[str, Any]] = []
+        for w in wfs:
+            if not w.get("enabled"):
+                continue
+            if any(n.get("type") == "trigger.always" for n in w["nodes"]):
+                try:
+                    for st in self.always_status(w["id"]):
+                        node = next((n for n in w["nodes"] if n["id"] == st["node_id"]), {})
+                        ongoing.append({"workflow_id": w["id"], "workflow": w["name"], "node": node_name(node) or None,
+                                        **st})
+                except WorkflowError:
+                    pass
+            watches: list[dict[str, Any]] = []
+            if any(n.get("type") == "trigger.file" for n in w["nodes"]):
+                try:
+                    watches = self.watch_status(w["id"])
+                except WorkflowError:
+                    pass
+            repo_watches: list[dict[str, Any]] = []
+            if any(n.get("type") == "trigger.repo" for n in w["nodes"]):
+                try:
+                    repo_watches = self.repo_watch_status(w["id"])
+                except WorkflowError:
+                    pass
+            for n in w["nodes"]:
+                nd = n.get("data") or {}
+                base = {"workflow_id": w["id"], "workflow": w["name"], "node_id": n["id"]}
+                if n["type"] == "trigger.vault":
+                    listening.append({**base, "label": "When a note changes"})
+                    continue
+                if n["type"] == "trigger.repo":
+                    st = next((x for x in repo_watches if x["node_id"] == n["id"]), None)
+                    item = {**base, "kind": "repo", "node": node_name(n) or None,
+                            "label": repolib.describe(nd, st and st.get("repo")), "watch_seconds": repolib.watch_of(nd)}
+                elif n["type"] == "trigger.file":
+                    st = next((x for x in watches if x["node_id"] == n["id"]), None)
+                    item = {**base, "kind": "file", "node": node_name(n) or None, "label": filelib.describe(nd, st and st["vault"]),
+                            "watch_seconds": filelib.watch_of(nd)}
+                else:
+                    continue
+                if st:
+                    item["state"] = st["state"]
+                    for k in ("warning", "last_checked_at", "next_check_at", "changed_at"):
+                        if st.get(k):
+                            item[k] = st[k]
+                listening.append(item)
+        return listening, ongoing
 
     @staticmethod
     def _step(node: dict, data: str, output: str, status: str) -> dict[str, Any]:
@@ -1700,9 +1751,11 @@ class WorkflowService:
             if gone:
                 self._write_state()
 
-    def planned(self, start: datetime, end: datetime, workflows: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    def planned(self, start: datetime, end: datetime, workflows: list[dict[str, Any]] | None = None,
+                limit: int | None = PLANNED_LIMIT) -> list[dict[str, Any]]:
         """Every scheduled run of the enabled workflows in ``[start, end)``, sorted by time. ``at`` is on the
-        computer's timezone; ``clock_id`` / ``cron`` / ``interval`` say where it comes from."""
+        computer's timezone; ``clock_id`` / ``clock`` / ``cron`` / ``interval`` say where it comes from.
+        ``limit`` = most runs per node (None: all of them, for the monitor's ranges of at most 42 days)."""
         if start.tzinfo is None or end.tzinfo is None:
             raise WorkflowError("start and end need a timezone")
         osz = self._os_zone()
@@ -1719,7 +1772,7 @@ class WorkflowService:
             if a >= end:
                 continue
             if spec.cron:
-                times = cronlib.occurrences(spec.cron, a, end, tz=z, limit=PLANNED_LIMIT)
+                times = cronlib.occurrences(spec.cron, a, end, tz=z, limit=limit)
             else:
                 step = timedelta(minutes=spec.interval or 60)
                 t = self._last_fired(f"{w['id']}:{n['id']}") or self.clock()
@@ -1727,14 +1780,14 @@ class WorkflowService:
                 if t < a:
                     t += step * -(-(a - t) // step)
                 times = []
-                while t < end and len(times) < PLANNED_LIMIT:
+                while t < end and (limit is None or len(times) < limit):
                     times.append(t)
                     t += step
             label = spec.label + (f" ({clock_name})" if clock_name else "")
             for t in times:
                 item = {"workflow_id": w["id"], "workflow": w.get("name"), "node_id": n["id"], "node": node_name(n),
                         "at": t.astimezone(osz).isoformat(), "label": label, "clock_id": spec.clock_id,
-                        "cron": spec.cron, "interval": spec.interval}
+                        "clock": clock_name or "OS clock", "cron": spec.cron, "interval": spec.interval}
                 if warning:
                     item["warning"] = warning
                 out.append(item)
@@ -1745,13 +1798,13 @@ class WorkflowService:
             if spec is None:
                 continue
             z, warning, clock_name = self._schedule_zone(spec.clock_id)
-            for at, ev, _key in self._calendar_fires(spec, z, start, end, limit=PLANNED_LIMIT):
+            for at, ev, _key in self._calendar_fires(spec, z, start, end, limit=limit):
                 label = calevlib.run_label(spec, ev.get("title"))
                 if spec.run_at == calevlib.CUSTOM and clock_name:
                     label += f" ({clock_name})"
                 item = {"workflow_id": w["id"], "workflow": w.get("name"), "node_id": n["id"], "node": node_name(n),
                         "at": at.astimezone(osz).isoformat(), "label": label, "kind": "calendar",
-                        "clock_id": spec.clock_id, "cron": spec.cron, "interval": None,
+                        "clock_id": spec.clock_id, "clock": clock_name or "OS clock", "cron": spec.cron, "interval": None,
                         "event_id": ev.get("id"), "event_title": ev.get("title") or "", "event_start": ev.get("start")}
                 if warning and spec.run_at == calevlib.CUSTOM:
                     item["warning"] = warning
@@ -1817,6 +1870,29 @@ class WorkflowService:
                 out.append({**g[0], "repeat": {"minutes": int(gaps.pop().total_seconds() // 60), "count": len(g)}})
             else:
                 out.extend(g)
+        return out
+
+    @staticmethod
+    def _collapse_dense(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """For the week / month monitor: a node's runs of one day become one entry when there are more than
+        ``DENSE_PER_DAY`` of them. ``repeat`` = ``{every, minutes, count, until}``: ``every`` (and ``minutes``,
+        its older name) is the usual spacing in minutes, ``count`` the runs that day, ``until`` the last one."""
+        groups: dict[tuple[str, str, Any, str], list[dict[str, Any]]] = {}
+        for p in items:
+            groups.setdefault((p["workflow_id"], p["node_id"], p.get("event_id"), p["day"]), []).append(p)
+        out: list[dict[str, Any]] = []
+        for g in groups.values():
+            if len(g) <= DENSE_PER_DAY:
+                out.extend(g)
+                continue
+            g.sort(key=lambda p: datetime.fromisoformat(p["at"]))
+            ts = [datetime.fromisoformat(p["at"]) for p in g]
+            gaps: dict[int, int] = {}
+            for x, y in zip(ts, ts[1:]):
+                m = max(1, round((y - x).total_seconds() / 60))
+                gaps[m] = gaps.get(m, 0) + 1
+            every = max(gaps.items(), key=lambda kv: (kv[1], -kv[0]))[0]  # the most common spacing (smallest on a tie)
+            out.append({**g[0], "repeat": {"every": every, "minutes": every, "count": len(g), "until": g[-1]["at"]}})
         return out
 
     def _scheduled_nodes(self, kinds: tuple[str, ...], workflows: list[dict[str, Any]] | None = None

@@ -116,6 +116,10 @@ export interface WfRunSummary {
   finished_at: string | null;
   steps: number;
   error: string | null;
+  /** Monitor ranges: the WHEN node's name (null when it has none or no longer exists). */
+  trigger_node_name?: string | null;
+  /** Seconds from start to finish; null while the run is going. */
+  duration_seconds?: number | null;
 }
 
 export interface WfPlanned {
@@ -124,7 +128,13 @@ export interface WfPlanned {
   node_id: string;
   at: string;
   label: string;
-  repeat?: { minutes: number; count: number };
+  /** Several runs folded into one entry. The day view folds 3+ runs at a fixed spacing; week / month ranges fold
+   * a node's runs of a day when there are more than 24 (``every`` = usual spacing in minutes, ``until`` = last run). */
+  repeat?: { minutes: number; count: number; every?: number; until?: string };
+  /** The local day (YYYY-MM-DD) of ``at``. */
+  day?: string;
+  /** The schedule's clock name ("OS clock" for the computer's own). */
+  clock?: string;
   /** Node name, clock and what the time comes from (a CRON expression, or a legacy interval in minutes). */
   node?: string;
   clock_id?: string;
@@ -156,6 +166,8 @@ export interface CronPreview {
 
 export interface WfMonitorDay {
   day: string;
+  start?: string;
+  end?: string;
   today: string;
   runs: WfRunSummary[];
   planned: WfPlanned[];
@@ -176,6 +188,15 @@ export interface WfMonitorDay {
   }[];
   /** Always on loops of the enabled workflows (only for today and later days). */
   ongoing?: (AlwaysStatus & { workflow_id: string; workflow: string; node: string | null })[];
+  /** Same as ``ongoing`` (its name in range answers). */
+  always?: (AlwaysStatus & { workflow_id: string; workflow: string; node: string | null })[];
+}
+
+/** GET /api/workflows/monitor?start=&end=: a range of days (both included, at most 42) for the week / month views. */
+export interface WfMonitorRange extends Omit<WfMonitorDay, "day" | "ongoing" | "start" | "end" | "always"> {
+  start: string;
+  end: string;
+  always: NonNullable<WfMonitorDay["always"]>;
 }
 
 /** Where an Always on loop is: off (workflow inactive), running, waiting the pause, backing off after errors,
