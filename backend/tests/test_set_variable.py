@@ -385,3 +385,39 @@ def test_api_echo_gets_variables_in_its_extra_context(tmp_path):
     assert out == "Step of X.\n\n" + V.context_text({"A": "1", "B": "2"})
     assert out.endswith("A=1\nB=2")
     assert es.run("e", "hi", extra="Step of X.")["output"] == "Step of X."
+
+
+# ---------------------------------------------------------------- inspector previews read variables
+def var_if_flow(scope):
+    nodes = [{"id": "t1", "type": "trigger.manual"},
+             {"id": "sv", "type": "op.set_var", "data": {"name": "GREETING", "value": "hello", "scope": scope}},
+             {"id": "if1", "type": "op.if", "data": {"conditions": [
+                 {"left": "{{var.GREETING}}", "op": "contains", "right": "hell"}]}}]
+    return {"nodes": nodes, "edges": [{"source": "t1", "target": "sv"}, {"source": "sv", "target": "if1"}]}
+
+
+@pytest.mark.parametrize("scope", ["global", "run"])
+def test_condition_preview_reads_the_runs_variables(env, scope):
+    wf = env.post("/api/workflows", json={"name": "Greet", **var_if_flow(scope)}).json()
+    run = env.wf.start(wf["id"], wait=True)
+    assert next(s for s in run["steps"] if s["node_id"] == "if1")["exit"] == "true"
+    url = f"/api/workflows/{wf['id']}/conditions/preview"
+    for body in ({"node_id": "if1"},
+                 {"node_id": "if1", "data": {"conditions": [{"left": "{{var.GREETING}}", "op": "contains", "right": "hell"}]}}):
+        res = env.post(url, json=body).json()
+        assert res["result"] is True, res
+        assert res["conditions"][0]["left"] == "hello" and "missing" not in res["conditions"][0]
+
+
+def test_condition_preview_reads_global_variables_of_other_workflows(env):
+    env.wf.variables.set("GREETING", "hello there")
+    g = var_if_flow("run")
+    g["nodes"].pop(1)
+    g["edges"] = [{"source": "t1", "target": "if1"}]
+    wf = env.post("/api/workflows", json={"name": "Reader", **g}).json()
+    res = env.post(f"/api/workflows/{wf['id']}/conditions/preview", json={"node_id": "if1"}).json()
+    assert res["result"] is True and res["conditions"][0]["left"] == "hello there"
+    # a CASE reads them too
+    data = {"cases": [{"label": "Hi", "conditions": [{"left": "{{var.GREETING}}", "op": "starts_with", "right": "hello"}]}]}
+    res = env.post(f"/api/workflows/{wf['id']}/conditions/preview", json={"node_id": "if1", "data": data}).json()
+    assert res["result"] is True and res["case"] == "Hi", res

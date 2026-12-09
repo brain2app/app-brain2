@@ -177,6 +177,8 @@ export interface CronPreview {
   valid: boolean;
   error?: string;
   cron?: string;
+  /** Minutes between runs of an older "every N minutes" schedule (no ``cron`` then). */
+  interval?: number;
   label?: string;
   clock_id?: string;
   clock?: string;

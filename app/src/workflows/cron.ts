@@ -237,6 +237,13 @@ export function legacyToCron(d: Record<string, unknown>): string | null {
   return `${t[1]} ${t[0]} * * ${every === "weekdays" ? "1-5" : "*"}`;
 }
 
+/** Minutes between runs of an older "every N minutes" node that no CRON expression can say (it keeps running as
+ * an interval from its last run), else null. */
+export function legacyIntervalMinutes(d: Record<string, unknown>): number | null {
+  if ((typeof d.cron === "string" && d.cron.trim()) || d.every !== "minutes" || legacyToCron(d)) return null;
+  return Math.max(1, Math.floor(Number(d.minutes) || 60));
+}
+
 /** The CRON expression a node runs (its own, else its converted older data); "" when there is none. */
 export function nodeCron(d: Record<string, unknown>): string {
   if (typeof d.cron === "string" && d.cron.trim()) return d.cron.trim().split(/\s+/).join(" ");

@@ -262,6 +262,10 @@ class CronPreviewBody(BaseModel):
     clock_id: str = "os"
     count: int = 5
     start: str | None = None
+    # an older "every N minutes" schedule (no CRON): its runs are counted from the node's last run
+    interval: int | None = None
+    workflow_id: str | None = None
+    node_id: str | None = None
 
 
 class ConditionPreviewBody(BaseModel):
@@ -1035,7 +1039,11 @@ def create_app(
 
     @app.post("/api/workflows/cron/preview", dependencies=[api])
     def workflows_cron_preview(body: CronPreviewBody):
-        """Validate a CRON expression (schedule editor) and list its next runs on a clock, or the error."""
+        """Validate a CRON expression (schedule editor) and list its next runs on a clock, or the error. Without
+        a CRON, ``interval`` lists the runs of an older "every N minutes" schedule."""
+        if not body.cron.strip() and body.interval is not None:
+            return workflows.interval_preview(body.interval, body.clock_id or "os", body.count, body.start,
+                                              body.workflow_id, body.node_id)
         return workflows.cron_preview(body.cron, body.clock_id or "os", body.count, body.start)
 
     @app.post("/api/workflows", dependencies=[api], status_code=201)

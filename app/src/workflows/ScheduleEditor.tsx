@@ -20,7 +20,7 @@ import {
   defaultRecurrence,
   describeRecurrence,
   formatRun,
-  legacyToCron,
+  legacyIntervalMinutes,
   nodeCron,
   nodeRecurrence,
   recurrenceNote,
@@ -35,8 +35,10 @@ const CHIP_LETTER = ["S", "M", "T", "W", "T", "F", "S"];
 
 /** ``variant="calendar"``: the custom time of a Calendar event node, evaluated during each matching event's day
  * (no start date, no list of next runs). */
-export function ScheduleEditor({ nodeId, data, onChange, variant = "schedule" }: {
+export function ScheduleEditor({ nodeId, workflowId, data, onChange, variant = "schedule" }: {
   nodeId: string;
+  /** The saved workflow: an older "every N minutes" schedule counts its next runs from the node's last run. */
+  workflowId?: string;
   data: Data;
   onChange: (patch: Data) => void;
   variant?: "schedule" | "calendar";
@@ -52,7 +54,8 @@ export function ScheduleEditor({ nodeId, data, onChange, variant = "schedule" }:
   const start = typeof data.start === "string" ? data.start : "";
   const savedCron = typeof data.cron === "string" ? data.cron : "";
   // An older "every N minutes" that CRON can't express keeps running as an interval until the user changes it.
-  const legacyInterval = !savedCron && data.every === "minutes" && !legacyToCron(data);
+  const legacyMinutes = legacyIntervalMinutes(data) ?? 0;
+  const legacyInterval = legacyMinutes > 0;
 
   const [manual, setManual] = useState(() => !!data.cron_manual || (!!nodeCron(data) && !nodeRecurrence(data)));
   const [rec, setRec] = useState<Recurrence>(() => nodeRecurrence(data) ?? defaultRecurrence());
@@ -67,8 +70,26 @@ export function ScheduleEditor({ nodeId, data, onChange, variant = "schedule" }:
   const built: CronResult = manual ? (text.trim() ? { cron: text.trim() } : { error: "Type a CRON expression" }) : recurrenceToCron(rec, start);
   const candidate = built.cron ?? "";
   const recKey = JSON.stringify(rec);
+  // Until the first edit, an older interval is shown as it runs (every N minutes from its last run): its next
+  // runs come from the scheduler's own count, not from the widget's nearest CRON (which would be other times).
+  const legacyMode = legacyInterval && !touched.current;
 
   useEffect(() => {
+    if (!legacyMode) return;
+    let live = true;
+    setChecking(true);
+    workflowApi
+      .intervalPreview(legacyMinutes, clockId, start || null, { workflowId, nodeId })
+      .then((p) => live && setPreview(p))
+      .catch((e) => live && setPreview({ valid: false, error: e instanceof Error ? e.message : String(e), next: [] }))
+      .finally(() => live && setChecking(false));
+    return () => {
+      live = false;
+    };
+  }, [legacyMode, legacyMinutes, clockId, start, workflowId, nodeId]);
+
+  useEffect(() => {
+    if (legacyMode) return;
     if (!candidate) {
       setPreview(null);
       setChecking(false);
@@ -99,7 +120,7 @@ export function ScheduleEditor({ nodeId, data, onChange, variant = "schedule" }:
       window.clearTimeout(t);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [candidate, clockId, start, manual, recKey]);
+  }, [candidate, clockId, start, manual, recKey, legacyMode]);
 
   const edit = (patch: Partial<Recurrence>) => {
     touched.current = true;
@@ -140,8 +161,9 @@ export function ScheduleEditor({ nodeId, data, onChange, variant = "schedule" }:
   const missingClock = clocksLoaded && !clock;
   const tz = clock && !clock.builtin && isKnownTimezone(clock.tz) ? clock.tz : undefined;
   const clockLabel = clock ? (clock.builtin ? "the OS clock" : clock.name) : "the OS clock";
-  const error = built.error ?? (preview && !preview.valid ? preview.error : undefined);
-  const note = !manual ? recurrenceNote(rec) : null;
+  const error = legacyMode ? (preview && !preview.valid ? preview.error : undefined)
+    : built.error ?? (preview && !preview.valid ? preview.error : undefined);
+  const note = !manual && !legacyMode ? recurrenceNote(rec) : null;
 
   return (
     <div className="wf-sched" data-node={nodeId}>
@@ -203,6 +225,8 @@ export function ScheduleEditor({ nodeId, data, onChange, variant = "schedule" }:
               {savedCron && <span className="wf-sched-kept muted">Not saved: the schedule keeps <code>{savedCron}</code>.</span>}
             </span>
           </div>
+        ) : legacyMode ? (
+          <strong>Every {legacyMinutes} {legacyMinutes === 1 ? "minute" : "minutes"}</strong>
         ) : (
           <>
             <strong>{manual ? (cronToRecurrence(candidate) ? describeRecurrence(cronToRecurrence(candidate)!) : "Custom CRON") : describeRecurrence(rec)}</strong>
@@ -212,7 +236,7 @@ export function ScheduleEditor({ nodeId, data, onChange, variant = "schedule" }:
           </>
         )}
         {note && !error && <span className="muted tiny">{note}</span>}
-        {legacyInterval && !touched.current && (
+        {legacyMode && (
           <span className="muted tiny">Saved by an older BRAIN2: runs every {String(data.minutes)} minutes from its last run until you change it.</span>
         )}
         {preview?.warning && <span className="wf-sched-warn tiny"><Icon name="warning" size={14} /> {preview.warning}</span>}

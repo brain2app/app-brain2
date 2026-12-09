@@ -100,6 +100,9 @@ export interface MonItem {
   plan?: WfPlanned;
   /** Planned runs folded into one band (every ``every`` minutes, ``count`` runs). */
   band?: { every: number; count: number };
+  /** Finished runs of one workflow drawn on top of each other on the time grid, folded into one block
+   * (``runs`` oldest first; the item's ``run`` is the latest, ``status`` the worst). */
+  group?: { count: number; failed: number; runs: WfRunSummary[] };
   /** Short detail for chips and blocks. */
   detail: string;
 }
@@ -238,6 +241,8 @@ export interface Placed {
   col: number;
   cols: number;
   inset: number;
+  /** A band with items drawn over its right side: only its left ``BAND_INSET`` share stays visible. */
+  covered?: boolean;
 }
 
 /** The share of the column a band keeps visible beside the items drawn over it. */
@@ -272,17 +277,62 @@ function layoutLane(mine: MonItem[], d0: number, d1: number): Placed[] {
   return out;
 }
 
+const WORST: WfRunSummary["status"][] = ["error", "stopped", "done"];
+
+/** Short finished runs of one workflow that would be drawn over each other in one day's column (a run shorter than
+ * ``MIN_VISUAL_MS`` is drawn that long, so a run every minute makes dozens of slivers) become one item with a
+ * count, as the month view groups them. Runs as long as their block, a running run and runs that don't touch keep
+ * their own block. */
+export function foldRuns(mine: MonItem[], d0: number, d1: number): MonItem[] {
+  const out: MonItem[] = [];
+  const lanes = new Map<string, MonItem[]>();
+  for (const it of mine) {
+    if (it.kind !== "run" || it.status === "running" || it.group || it.end - it.start >= MIN_VISUAL_MS) out.push(it);
+    else lanes.set(it.workflowId, [...(lanes.get(it.workflowId) ?? []), it]);
+  }
+  const fold = (chain: MonItem[]) => {
+    if (chain.length < 2) return void out.push(...chain);
+    const runs = chain.map((c) => c.run!);
+    const latest = chain.reduce((a, b) => (b.start >= a.start ? b : a));
+    const status = WORST.find((s) => chain.some((c) => c.status === s)) ?? latest.status;
+    const start = Math.min(...chain.map((c) => c.start));
+    const end = Math.max(...chain.map((c) => c.end));
+    out.push({
+      ...latest, key: `g:${chain[0].key}`, start, end, visualEnd: Math.max(...chain.map((c) => c.visualEnd)), status,
+      group: { count: chain.length, failed: chain.filter((c) => c.status === "error").length, runs },
+    });
+  };
+  for (const list of lanes.values()) {
+    list.sort(byStart);
+    let chain: MonItem[] = [];
+    let chainEnd = -Infinity;
+    for (const it of list) {
+      const s = Math.max(it.start, d0);
+      if (chain.length && s >= chainEnd) {
+        fold(chain);
+        chain = [];
+        chainEnd = -Infinity;
+      }
+      chain.push(it);
+      chainEnd = Math.max(chainEnd, Math.min(Math.max(it.visualEnd, s + MIN_MS), d1));
+    }
+    fold(chain);
+  }
+  return out.sort(byStart);
+}
+
 /** Lays out one day's column. Bands (a long run of dense planned runs) form their own lane under the other items;
  * an item that overlaps a band gets ``inset`` = ``BAND_INSET`` and is drawn over the band's right side. */
 export function layoutDayColumn(items: MonItem[], k: string): Placed[] {
   const d0 = parseDay(k).getTime();
   const d1 = parseDay(shiftDay(k, 1)).getTime();
-  const mine = items.filter((it) => onDay(it, k)).sort(byStart);
+  const mine = foldRuns(items.filter((it) => onDay(it, k)), d0, d1);
   const bands = layoutLane(mine.filter((it) => it.band), d0, d1);
   const rest = layoutLane(mine.filter((it) => !it.band), d0, d1);
   for (const p of rest) {
-    const over = bands.some((b) => p.top < b.top + b.height && b.top < p.top + p.height);
-    if (over) p.inset = BAND_INSET;
+    const under = bands.filter((b) => p.top < b.top + b.height && b.top < p.top + p.height);
+    if (under.length) p.inset = BAND_INSET;
+    for (const b of under) b.covered = true;
   }
   return [...bands, ...rest];
 }

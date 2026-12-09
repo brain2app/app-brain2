@@ -213,3 +213,34 @@ describe("month entries", () => {
     expect(g.kind === "group" && g.count).toBe(288);
   });
 });
+
+describe("time grid folds runs drawn over each other", () => {
+  const day = "2026-12-09";
+  const tick = (m: number, status: WfRunSummary["status"] = "done") => {
+    const hm = (x: number) => `01:${String(x).padStart(2, "0")}`;
+    return { ...run(`t${m}`, at(day, hm(m)), at(day, hm(m)).replace(":00.000Z", ":02.000Z"), status), workflow_id: "w7", workflow: "Auto tick" };
+  };
+  it("a run every minute is one block with a count, the worst status and the latest run", () => {
+    const runs = Array.from({ length: 18 }, (_, i) => tick(i + 8, i === 5 ? "error" : "done"));
+    const placed = layoutDayColumn(monitorItems(runs, [], 0), day);
+    expect(placed).toHaveLength(1);
+    const [p] = placed;
+    expect([p.cols, p.item.group?.count, p.item.group?.failed, p.item.status, p.item.run?.id]).toEqual([1, 18, 1, "error", "t25"]);
+    expect(p.item.start).toBe(new Date(at(day, "01:08")).getTime());
+    expect(p.item.group?.runs.map((r) => r.id)).toEqual(runs.map((r) => r.id));
+  });
+  it("keeps other workflows, a running run and runs far apart on their own", () => {
+    const other = run("o", at(day, "01:10"), at(day, "01:11"));
+    const placed = layoutDayColumn(monitorItems([tick(8), tick(9), tick(10, "running"), other, tick(50)], [], 0), day);
+    const keys = placed.map((p) => `${p.item.key}:${p.item.group?.count ?? 1}`).sort();
+    expect(keys).toEqual(["g:r:t8:2", "r:o:1", "r:t10:1", "r:t50:1"]);
+    expect(Math.max(...placed.map((p) => p.cols))).toBe(3); // the grouped runs, the running one, the other workflow
+  });
+  it("marks a band with items over it as covered", () => {
+    const band = plan(at(day, "01:00"), { repeat: { minutes: 1, every: 1, count: 600, until: at(day, "10:59") } });
+    const placed = layoutDayColumn(monitorItems([tick(8), tick(9)], [band], 0), day);
+    expect(placed.find((p) => p.item.band)?.covered).toBe(true);
+    expect(placed.find((p) => p.item.group)?.inset).toBeGreaterThan(0);
+    expect(layoutDayColumn(monitorItems([], [band], 0), day)[0].covered).toBeFalsy();
+  });
+});

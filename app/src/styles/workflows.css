@@ -154,6 +154,12 @@
 .wf-cal-count { flex-shrink: 0; margin-left: auto; padding: 0 5px; border-radius: 8px; font-size: 10.5px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text-muted); background: color-mix(in srgb, var(--ev) 16%, transparent); }
 /* An item drawn over a band of planned runs: above it, with a gap so the band shows around it. */
 .wf-cal-ev.over-band { z-index: 1; box-shadow: 0 0 0 2px var(--bg-primary); }
+/* A band with items over its right side: its text stays in the strip left free (BAND_INSET), wrapping. */
+.wf-cal-ev.band.covered > span { max-width: calc(var(--band-free, 30%) - 6px); }
+/* One wide day column: the times wrap in the free strip instead of being cut. */
+.wf-mon-tg.one-day .wf-cal-ev.band.covered:not(.short) > .cal-tg-time { white-space: normal; text-overflow: clip; }
+.wf-cal-ev .wf-cal-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wf-cal-ev.group .wf-cal-count { margin-left: 2px; }
 .wf-cal-ev.short .cal-tg-title { flex: 0 1 auto; min-width: 2.5em; }
 .wf-cal-ev.short .cal-tg-time { flex: 0 100 auto; min-width: 0; }
 .wf-cal-chip.planned .cal-chip-dot { background: transparent; border: 1.5px dashed var(--ev); }

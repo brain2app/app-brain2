@@ -6,6 +6,7 @@ import {
   defaultRecurrence,
   describeRecurrence,
   formatRun,
+  legacyIntervalMinutes,
   legacyToCron,
   nodeCron,
   nodeRecurrence,
@@ -103,6 +104,15 @@ describe("On Schedule node data", () => {
     expect(scheduleSummary({ every: "daily", time: "09:00", minutes: 60 })).toBe("Every day at 09:00");
     expect(scheduleSummary({ every: "minutes", minutes: 45 })).toBe("Every 45 minutes");
     expect(nodeRecurrence({ every: "minutes", minutes: 45 })).toMatchObject({ freq: "minute", interval: 45 });
+  });
+
+  it("keeps an older interval CRON can't say as an interval", () => {
+    expect(legacyIntervalMinutes({ every: "minutes", minutes: 45 })).toBe(45);
+    expect(legacyIntervalMinutes({ every: "minutes", minutes: 90 })).toBe(90);
+    expect(legacyIntervalMinutes({ every: "minutes", minutes: 20 })).toBeNull(); // */20 says it
+    expect(legacyIntervalMinutes({ every: "minutes", minutes: 45, cron: "*/5 * * * *" })).toBeNull(); // edited since
+    expect(legacyIntervalMinutes({ every: "daily", time: "09:00" })).toBeNull();
+    expect(legacyIntervalMinutes({})).toBeNull();
   });
 
   it("prefers the saved widget while it still gives the node's CRON", () => {

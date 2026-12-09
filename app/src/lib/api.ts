@@ -261,6 +261,12 @@ export const workflowApi = {
   /** Validate a CRON expression for the schedule editor: its next runs on a clock (from the start day), or the error. */
   cronPreview: (cron: string, clockId = "os", start?: string | null, count = 5) =>
     request<CronPreview>("POST", "/api/workflows/cron/preview", { cron, clock_id: clockId, count, start: start || null }),
+  /** The next runs of an older "every N minutes" schedule (no CRON), counted from the node's last run. */
+  intervalPreview: (minutes: number, clockId = "os", start?: string | null, at?: { workflowId?: string; nodeId?: string }, count = 5) =>
+    request<CronPreview>("POST", "/api/workflows/cron/preview", {
+      cron: "", interval: minutes, clock_id: clockId, count, start: start || null,
+      workflow_id: at?.workflowId ?? null, node_id: at?.nodeId ?? null,
+    }),
 };
 
 export const monitorApi = {

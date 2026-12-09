@@ -128,3 +128,32 @@ def test_cron_preview_post_with_start_and_errors(env):
     assert bad_start["valid"] is False and "start date" in bad_start["error"]
     unknown = env.post("/api/workflows/cron/preview", json={"cron": "0 9 * * *", "clock_id": "gone"}).json()
     assert unknown["valid"] and unknown.get("warning")
+
+
+def test_interval_preview_matches_the_scheduler_and_the_monitor(env):
+    """An older "every 45 minutes" (no CRON can say it): the editor's next runs are the interval from the last run,
+    the same times the monitor plans, never the CRON */45 (:00 and :45 of each hour)."""
+    t0 = datetime(2026, 6, 1, 1, 1, tzinfo=UTC)
+    env.svc.clock = Clock(t0)
+    wf = sched_wf(env, {"every": "minutes", "minutes": 45}).json()
+    body = {"interval": 45, "workflow_id": wf["id"], "node_id": "s1", "count": 3}
+    # never ran: counted from now
+    r = env.post("/api/workflows/cron/preview", json=body).json()
+    assert r["valid"] and r["interval"] == 45 and r["label"] == "Every 45 min" and "cron" not in r
+    assert [datetime.fromisoformat(x) for x in r["next"]] == [datetime(2026, 6, 1, h, m, tzinfo=UTC)
+                                                             for h, m in ((1, 46), (2, 31), (3, 16))]
+    env.svc.start = lambda *a, **k: None
+    env.svc.tick()  # the first tick anchors the interval at now
+    env.svc.clock = Clock(datetime(2026, 6, 1, 1, 50, tzinfo=UTC))
+    env.svc.tick()  # 01:46 fires
+    r = env.post("/api/workflows/cron/preview", json=body).json()
+    nxt = [datetime.fromisoformat(x) for x in r["next"]]
+    assert nxt == [datetime(2026, 6, 1, h, m, tzinfo=UTC) for h, m in ((2, 31), (3, 16), (4, 1))]
+    plan = env.get("/api/workflows/planned", params={"start": "2026-06-01T01:50:00+00:00",
+                                                     "end": "2026-06-01T04:30:00+00:00"}).json()
+    assert [datetime.fromisoformat(p["at"]) for p in plan if p["workflow_id"] == wf["id"]] == nxt
+    # a start day holds the first run back; errors are reported
+    r = env.post("/api/workflows/cron/preview", json={**body, "start": "2026-06-03"}).json()
+    assert r["start"] == "2026-06-03" and datetime.fromisoformat(r["next"][0]) >= datetime(2026, 6, 3, tzinfo=UTC)
+    assert env.post("/api/workflows/cron/preview", json={"interval": 0}).json()["valid"] is False
+    assert env.post("/api/workflows/cron/preview", json={"interval": 45, "start": "soon"}).json()["valid"] is False

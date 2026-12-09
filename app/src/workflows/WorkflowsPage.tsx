@@ -710,7 +710,7 @@ function Inspector({ node, step, onChange, onRemove, onRun, workflowId, enabled,
           )}
         </>
       )}
-      {node.data.wtype === "trigger.schedule" && <ScheduleEditor nodeId={node.id} data={d} onChange={onChange} />}
+      {node.data.wtype === "trigger.schedule" && <ScheduleEditor nodeId={node.id} workflowId={workflowId} data={d} onChange={onChange} />}
       {node.data.wtype === "trigger.always" && <AlwaysEditor nodeId={node.id} workflowId={workflowId} enabled={enabled} data={d} onChange={onChange} />}
       {node.data.wtype === "trigger.file" && <FileWatchEditor nodeId={node.id} workflowId={workflowId} enabled={enabled} data={d} onChange={onChange} />}
       {node.data.wtype === "trigger.vault" && (

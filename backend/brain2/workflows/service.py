@@ -1567,6 +1567,20 @@ class WorkflowService:
             return text
         return render(d["template"], {**vars, "inputs": text, "count": str(count)}, ctx)
 
+    def _preview_context(self, payload: str, trigger_data: dict[str, Any] | None) -> RunContext:
+        """A RunContext for an inspector preview: like a real run's, ``{{var.NAME}}`` falls back to the global
+        variable store (the run's own SET VARIABLE values are replayed into it with ``_replay_var``)."""
+        ctx = RunContext(payload, self._clock_value, trigger_data)
+        ctx.global_vars = self.variables.values
+        return ctx
+
+    @staticmethod
+    def _replay_var(ctx: RunContext, step: dict[str, Any]) -> None:
+        """A finished SET VARIABLE step of a stored run: its value is the run's, as when the run went through it."""
+        name = step.get("variable")
+        if step.get("status") == "done" and isinstance(name, str) and name and "value" in step:
+            ctx.vars[name] = str(step.get("value") or "")
+
     def aggregate_preview(self, wid: str, node_id: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
         """AGGREGATE TEXT inspector preview: the text the node would build from the latest run. Each connected node
         gives its latest output in that run (``sample: false``), or a placeholder when it didn't run (``sample:
@@ -1585,13 +1599,14 @@ class WorkflowService:
         incoming = self._incoming(wf, node_id)
         run = next((r for r in runs if any(s.get("node_id") in incoming for s in r["steps"])), None)
         payload = str(run["steps"][0].get("output") or "") if run else ""
-        ctx = RunContext(payload, self._clock_value, dict(run.get("trigger_data") or {}) if run else None)
+        ctx = self._preview_context(payload, dict(run.get("trigger_data") or {}) if run else None)
         got: dict[str, tuple[int, str]] = {}  # source -> (finish position, latest output)
         for i, st in enumerate(run["steps"] if run else []):
             if st.get("status") != "done":
                 continue
             n = nodes.get(st.get("node_id")) or {"id": st.get("node_id"), "data": {}}
             ctx.record(n, str(st.get("output") or ""), st.get("exit") or DEFAULT_EXIT)
+            self._replay_var(ctx, st)
             if st.get("node_id") in incoming:
                 got[st["node_id"]] = (i, str(st.get("output") or ""))
         parts: list[dict[str, Any]] = []
@@ -1634,7 +1649,7 @@ class WorkflowService:
         tdata = dict(run.get("trigger_data") or {}) if run else {}
         if tdata:
             tdata.setdefault("content", payload)
-        ctx = RunContext(payload, self._clock_value, tdata)
+        ctx = self._preview_context(payload, tdata)
         incoming = {e["source"] for e in wf["edges"] if e["target"] == node_id}
         got_input: str | None = None
         fallback: str | None = None
@@ -1646,6 +1661,7 @@ class WorkflowService:
             n = nodes.get(st.get("node_id")) or {"id": st.get("node_id"), "data": {}}
             ctx.record(n, str(st.get("output") or ""), st.get("exit") or DEFAULT_EXIT,
                        {"case": str(st["case"])} if "case" in st else None)
+            self._replay_var(ctx, st)
             if st.get("node_id") == node_id:
                 got_input = str(st.get("input") or "")
             elif st.get("node_id") in incoming:
@@ -1932,15 +1948,7 @@ class WorkflowService:
             if spec.cron:
                 times = cronlib.occurrences(spec.cron, a, end, tz=z, limit=limit)
             else:
-                step = timedelta(minutes=spec.interval or 60)
-                t = self._last_fired(f"{w['id']}:{n['id']}") or self.clock()
-                t = t + step
-                if t < a:
-                    t += step * -(-(a - t) // step)
-                times = []
-                while t < end and (limit is None or len(times) < limit):
-                    times.append(t)
-                    t += step
+                times = self._interval_times(f"{w['id']}:{n['id']}", spec.interval or 60, a, end, limit)
             label = spec.label + (f" ({clock_name})" if clock_name else "")
             for t in times:
                 item = {"workflow_id": w["id"], "workflow": w.get("name"), "node_id": n["id"], "node": node_name(n),
@@ -1984,6 +1992,49 @@ class WorkflowService:
         if b - a > timedelta(days=62):
             raise WorkflowError("Ask for at most 62 days at a time")
         return self.planned(a, b)
+
+    def _interval_times(self, key: str, minutes: int, a: datetime, end: datetime,
+                        limit: int | None) -> list[datetime]:
+        """The runs in ``[a, end)`` of a legacy "every N minutes" schedule: every ``minutes`` from its last run
+        (from now when it never ran), as the scheduler fires them."""
+        step = timedelta(minutes=minutes)
+        t = (self._last_fired(key) or self.clock()) + step
+        if t < a:
+            t += step * -(-(a - t) // step)
+        times: list[datetime] = []
+        while t < end and (limit is None or len(times) < limit):
+            times.append(t)
+            t += step
+        return times
+
+    def interval_preview(self, minutes: int, clock_id: str | None = None, count: int = 5, start: str | None = None,
+                         workflow_id: str | None = None, node_id: str | None = None) -> dict[str, Any]:
+        """The next runs of an older "every N minutes" schedule that CRON can't express (schedule editor), counted
+        like the scheduler and the monitor: from the node's last run (``workflow_id`` / ``node_id``), else now."""
+        try:
+            minutes = int(minutes)
+        except (TypeError, ValueError):
+            minutes = 0
+        if minutes < 1:
+            return {"valid": False, "error": "The interval must be at least 1 minute", "next": []}
+        first_day = cronlib.start_of({"start": start}) if start else None
+        if start and first_day is None:
+            return {"valid": False, "error": f"The start date must be a day like 2026-01-31 (got {start!r})", "next": []}
+        z, warning, clock_name = self._schedule_zone(clock_id or cronlib.OS_CLOCK)
+        now = self.clock()
+        first = cronlib.start_instant(first_day, z)
+        a = max(now, first) if first is not None else now
+        n = max(1, min(int(count or 5), 50))
+        key = f"{workflow_id}:{node_id}" if workflow_id and node_id else ""
+        times = self._interval_times(key, minutes, a, a + timedelta(minutes=minutes * (n + 1)), n)
+        spec = cronlib.ScheduleSpec(clock_id=clock_id or cronlib.OS_CLOCK, interval=minutes, legacy=True)
+        out: dict[str, Any] = {"valid": True, "interval": minutes, "label": spec.label, "clock_id": clock_id or "os",
+                               "clock": clock_name or "OS clock", "next": [t.astimezone(z).isoformat() for t in times]}
+        if first_day:
+            out["start"] = first_day.isoformat()
+        if warning:
+            out["warning"] = warning
+        return out
 
     def cron_preview(self, expr: str, clock_id: str | None = None, count: int = 5,
                      start: str | None = None) -> dict[str, Any]:
