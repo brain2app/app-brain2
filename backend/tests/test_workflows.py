@@ -14,8 +14,8 @@ class FakeEchoes:
     def __init__(self):
         self.calls = []
 
-    def run(self, echo_id, prompt, cwd=None, extra=None, wait=False, timeout=None):
-        self.calls.append({"echo": echo_id, "prompt": prompt, "cwd": cwd, "extra": extra})
+    def run(self, echo_id, prompt, cwd=None, extra=None, wait=False, timeout=None, env=None):
+        self.calls.append({"echo": echo_id, "prompt": prompt, "cwd": cwd, "extra": extra, "env": env})
         return {"kind": "api", "output": f"[{echo_id}] {prompt.splitlines()[0]}"}
 
 
@@ -133,7 +133,9 @@ def test_monitor_past_runs_and_planned(env):
     env.patch(f"/api/workflows/{wf['id']}", json={"enabled": True})
     run = env.wf.start(wf["id"], wait=True)
     assert run["status"] == "done"
-    today = datetime.now().astimezone().strftime("%Y-%m-%d")
+    now = datetime.now().astimezone()
+    today = now.strftime("%Y-%m-%d")
+    env.wf.clock = lambda: now.replace(hour=12, minute=0)  # midday: the 30 min schedule still runs today
     m = env.get("/api/workflows/monitor", params={"day": today}).json()
     assert m["today"] == today
     assert [r["id"] for r in m["runs"]] == [run["id"]] and m["runs"][0]["workflow"] == "Daily"
@@ -255,7 +257,8 @@ def test_exit_registry():
 def test_node_types_endpoint_lists_exits(env):
     res = env.get("/api/workflows/node-types").json()
     assert set(res["exits"]) == set(W.NODE_TYPES)
-    assert all(v == ["out"] for v in res["exits"].values())
+    assert res["exits"]["op.if"] == ["true", "false"]
+    assert all(v == ["out"] for t, v in res["exits"].items() if t not in W.NODE_EXITS)
 
 
 def test_fan_out_from_one_exit_runs_every_target(env):
@@ -412,27 +415,21 @@ def test_render_node_var_and_clock_refs():
     assert W.render("{{node.a1}}", {}) == "{{node.a1}}"  # no run context
 
 
-def test_node_and_var_refs_render_in_steps(env, monkeypatch):
+def test_node_and_var_refs_render_in_steps(env):
     vid = env.vault["id"]
-    real = W.WorkflowService._run_node
-
-    def run_node(self, wf, node, data, payload, ctx=None):
-        if node["type"] == "agent":  # stands in for SET VARIABLE until that node exists
-            ctx.vars["WHO"] = "team"
-        return real(self, wf, node, data, payload, ctx)
-
-    monkeypatch.setattr(W.WorkflowService, "_run_node", run_node)
     wf = env.post("/api/workflows", json={"name": "Refs", "nodes": [
         {"id": "t1", "type": "trigger.manual", "data": {"title": "Start"}},
+        {"id": "sv", "type": "op.set_var", "data": {"name": "WHO", "value": "team", "scope": "run"}},
         {"id": "a1", "type": "agent", "data": {"echo_id": "e1", "prompt": "Write {{input}}", "title": "Writer"}},
         {"id": "w1", "type": "vault.write", "data": {
             "vault_id": vid, "path": "Refs-{{var.WHO}}.md", "mode": "overwrite",
             "content": "trigger={{node.t1}} start={{node.\"Start\"}} writer={{node.\"Writer\"}} input={{input}} who={{var.WHO}}"}}],
-        "edges": [{"source": "t1", "target": "a1"}, {"source": "a1", "target": "w1"}]}).json()
+        "edges": [{"source": "t1", "target": "sv"}, {"source": "sv", "target": "a1"}, {"source": "a1", "target": "w1"}]}).json()
     run = env.wf.start(wf["id"], payload="notes", wait=True)
     assert run["status"] == "done"
     assert (env.root / "Refs-team.md").read_text() == \
         "trigger=notes start=notes writer=[e1] Write notes input=[e1] Write notes who=team"
+    assert env.wf.echoes.calls[-1]["env"] == {"WHO": "team"}
 
 
 @pytest.fixture

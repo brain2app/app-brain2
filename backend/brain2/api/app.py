@@ -264,6 +264,12 @@ class CronPreviewBody(BaseModel):
     start: str | None = None
 
 
+class ConditionPreviewBody(BaseModel):
+    node_id: str | None = None
+    data: dict[str, Any] | None = None
+    input: str | None = None
+
+
 class ClockCreate(BaseModel):
     name: str
     tz: str
@@ -396,7 +402,9 @@ def create_app(
     calendars = CalendarService(db, accounts, bus.publish)
     boards = BoardService(db, config.home, bus.publish, gh)
     echoes = EchoService(config.home, terminals, keychain, bus.publish, http)
-    workflows = WorkflowService(config.home, bus.publish, vaults=vaults, repos=repos, echoes=echoes, calendars=calendars)
+    workflows = WorkflowService(config.home, bus.publish, vaults=vaults, repos=repos, echoes=echoes, calendars=calendars,
+                                terminals=terminals)
+    terminals.env_provider = workflows.variables.values  # terminals opened from now on get the global variables
     bus.subscribe(workflows.on_event)
     clocks = ClockService(db, bus.publish, usage=workflows.clock_usage)
     workflows.clocks = clocks
@@ -985,9 +993,28 @@ def create_app(
         return {"categories": list(WORKFLOW_CATEGORIES), "types": WORKFLOW_NODE_TYPES,
                 "exits": {t: workflow_exits(t) for t in WORKFLOW_NODE_TYPES}}
 
+    @app.get("/api/workflows/vars", dependencies=[api])
+    def workflow_vars():
+        """Global variables set by SET VARIABLE nodes (every later terminal gets them)."""
+        return workflows.variables_list()
+
+    @app.delete("/api/workflows/vars/{name}", dependencies=[api])
+    def delete_workflow_var(name: str):
+        workflows.variable_delete(name)
+        return {"ok": True}
+
     @app.get("/api/workflows/monitor", dependencies=[api])
-    def workflows_monitor(day: str):
-        return workflows.monitor(day)
+    def workflows_monitor(day: str | None = None, start: str | None = None, end: str | None = None):
+        """One day (``?day=``, the day view) or a range of at most 42 days (``?start=&end=``, both included).
+        Declared before ``/api/workflows/{wid}`` so "monitor" isn't read as a workflow id."""
+        return workflows.monitor(day=day, start=start, end=end)
+
+    @app.get("/api/workflows/history", dependencies=[api])
+    def workflows_history(start: str, end: str | None = None, workflow_id: str | None = None, origin: str | None = None,
+                          status: str | None = None, offset: int = 0, limit: int = 50):
+        """The execution log: runs of the local days start .. end, newest first, filtered and paginated.
+        Declared before ``/api/workflows/{wid}`` so "history" isn't read as a workflow id."""
+        return workflows.history(start, end, workflow_id=workflow_id, origin=origin, status=status, offset=offset, limit=limit)
 
     @app.get("/api/workflows/planned", dependencies=[api])
     def workflows_planned(start: str, end: str):
@@ -1035,6 +1062,16 @@ def create_app(
     @app.post("/api/workflows/{wid}/run", dependencies=[api])
     def run_workflow(wid: str, body: WorkflowRun):
         return workflows.start(wid, body.trigger_id, body.input, origin="manual")
+
+    @app.post("/api/workflows/{wid}/conditions/preview", dependencies=[api])
+    def workflow_condition_preview(wid: str, body: ConditionPreviewBody):
+        """IF condition builder: evaluates the conditions against the workflow's latest run (nothing is stored)."""
+        return workflows.condition_preview(wid, body.node_id, body.data, body.input)
+
+    @app.post("/api/workflows/{wid}/aggregate/preview", dependencies=[api])
+    def workflow_aggregate_preview(wid: str, body: ConditionPreviewBody):
+        """AGGREGATE TEXT inspector: the combined text from the latest run's outputs (nothing is stored)."""
+        return workflows.aggregate_preview(wid, body.node_id or "", body.data)
 
     @app.get("/api/workflows/{wid}/runs", dependencies=[api])
     def workflow_runs(wid: str):

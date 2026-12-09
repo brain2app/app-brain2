@@ -3,10 +3,11 @@ export type NodeCategory = "when" | "operator" | "do";
 
 /** WHEN node types (they start a run; nothing connects into them). trigger.vault is legacy. */
 export type TriggerType = "trigger.manual" | "trigger.schedule" | "trigger.always" | "trigger.file" | "trigger.vault" | "trigger.repo" | "trigger.calendar";
-/** OPERATOR node types. filter is legacy. */
-export type OperatorType = "filter";
-/** DO node types (stored type strings never change: agent = Ask an echo, vault.write = Write a doc, repo.command = Run in terminal). */
-export type DoType = "agent" | "vault.write" | "repo.command" | "do.beep" | "do.open_file";
+/** OPERATOR node types. filter is legacy (superseded by op.if = IF). */
+export type OperatorType = "op.if" | "op.case" | "op.aggregate" | "op.set_var" | "filter";
+/** DO node types (stored type strings never change: agent = Ask an echo, vault.write = Write a doc). repo.command is the
+ * older Run in terminal (superseded by terminal.run). */
+export type DoType = "agent" | "vault.write" | "doc.update" | "terminal.run" | "repo.command" | "do.beep" | "do.open_file";
 export type WfNodeType = TriggerType | OperatorType | DoType;
 
 export interface WfNode {
@@ -34,6 +35,12 @@ export interface WfStep {
   error?: string;
   /** The exit the step left from, for nodes with several exits. */
   exit?: string;
+  /** CASE: the matched case label(s), empty when none matched. */
+  case?: string;
+  /** Write / Update a doc: the vault-relative path written, its vault and what happened (created, replaced, copy, appended). */
+  path?: string;
+  vault_id?: string;
+  written?: string;
   started_at: string;
   finished_at: string | null;
 }
@@ -109,6 +116,33 @@ export interface WfRunSummary {
   finished_at: string | null;
   steps: number;
   error: string | null;
+  /** Monitor ranges: the WHEN node's name (null when it has none or no longer exists). */
+  trigger_node_name?: string | null;
+  /** Seconds from start to finish; null while the run is going. */
+  duration_seconds?: number | null;
+}
+
+/** GET /api/workflows/history: one page of the Monitor's execution log (newest first). */
+export interface WfHistoryPage {
+  start: string;
+  end: string;
+  /** Runs matching every filter. */
+  total: number;
+  offset: number;
+  limit: number;
+  runs: WfRunSummary[];
+  /** Runs per origin for the workflow and status filters (the origin filter left out). */
+  counts: { all: number; manual: number; automatic: number };
+}
+
+export interface WfHistoryQuery {
+  start: string;
+  end: string;
+  workflow_id?: string;
+  origin?: WfRunOrigin;
+  status?: WfRun["status"];
+  offset?: number;
+  limit?: number;
 }
 
 export interface WfPlanned {
@@ -117,7 +151,13 @@ export interface WfPlanned {
   node_id: string;
   at: string;
   label: string;
-  repeat?: { minutes: number; count: number };
+  /** Several runs folded into one entry. The day view folds 3+ runs at a fixed spacing; week / month ranges fold
+   * a node's runs of a day when there are more than 24 (``every`` = usual spacing in minutes, ``until`` = last run). */
+  repeat?: { minutes: number; count: number; every?: number; until?: string };
+  /** The local day (YYYY-MM-DD) of ``at``. */
+  day?: string;
+  /** The schedule's clock name ("OS clock" for the computer's own). */
+  clock?: string;
   /** Node name, clock and what the time comes from (a CRON expression, or a legacy interval in minutes). */
   node?: string;
   clock_id?: string;
@@ -149,6 +189,8 @@ export interface CronPreview {
 
 export interface WfMonitorDay {
   day: string;
+  start?: string;
+  end?: string;
   today: string;
   runs: WfRunSummary[];
   planned: WfPlanned[];
@@ -169,6 +211,15 @@ export interface WfMonitorDay {
   }[];
   /** Always on loops of the enabled workflows (only for today and later days). */
   ongoing?: (AlwaysStatus & { workflow_id: string; workflow: string; node: string | null })[];
+  /** Same as ``ongoing`` (its name in range answers). */
+  always?: (AlwaysStatus & { workflow_id: string; workflow: string; node: string | null })[];
+}
+
+/** GET /api/workflows/monitor?start=&end=: a range of days (both included, at most 42) for the week / month views. */
+export interface WfMonitorRange extends Omit<WfMonitorDay, "day" | "ongoing" | "start" | "end" | "always"> {
+  start: string;
+  end: string;
+  always: NonNullable<WfMonitorDay["always"]>;
 }
 
 /** Where an Always on loop is: off (workflow inactive), running, waiting the pause, backing off after errors,
@@ -275,4 +326,50 @@ export interface RepoValidation {
   warning?: string;
   /** The repo registered from a picked folder. */
   repo?: { id: string; name: string; path: string };
+}
+
+/** POST /api/workflows/{id}/conditions/preview: IF conditions evaluated against the latest run. */
+export interface ConditionPreview {
+  run_id: string | null;
+  run_started_at: string | null;
+  /** What {{input}} was (the node's input in that run, or the output of the node connected into it). */
+  input: string;
+  /** null when it can't be decided (no condition, a bad pattern). */
+  result: boolean | null;
+  error: string | null;
+  match?: "all" | "any";
+  conditions: { left: string; op: string; right: string; result: boolean | null; error?: string; missing?: string[] }[];
+}
+
+/** The same endpoint for a CASE node: every case evaluated, the matched labels and the overall result. */
+export interface CasePreview extends Omit<ConditionPreview, "match"> {
+  match?: "all" | "any" | "first";
+  cases?: (Omit<ConditionPreview, "run_id" | "run_started_at" | "input" | "match"> & {
+    label: string;
+    mode: "all" | "any";
+    /** Not reached: an earlier case already matched ("first"). */
+    skipped?: boolean;
+  })[];
+  matched?: string[];
+  /** What {{node.<id>.case}} would be. */
+  case?: string;
+}
+
+/** AGGREGATE TEXT inspector preview: the combined text built from the latest run (placeholders where a node didn't run). */
+export interface AggregatePreview {
+  run_id: string | null;
+  run_started_at?: string | null;
+  text: string;
+  parts: { node_id: string; name: string; text: string; sample: boolean }[];
+  error: string | null;
+}
+
+/** A global workflow variable (SET VARIABLE with the global scope), from GET /api/workflows/vars. */
+export interface GlobalVar {
+  name: string;
+  value: string;
+  set_at?: string;
+  workflow_id?: string;
+  workflow?: string;
+  node_id?: string;
 }

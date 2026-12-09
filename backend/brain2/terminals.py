@@ -26,7 +26,7 @@ import uuid
 from concurrent.futures import Future
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 IS_WINDOWS = sys.platform == "win32"
 MAX_BUFFER = 512 * 1024  # scrollback kept for (re)attaching clients
@@ -97,6 +97,104 @@ def command_line(argv: list[str], flavor: str) -> str:
     return " ".join(parts)
 
 
+# --------------------------------------------------------------------------- environment variables
+_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]+")
+
+
+def env_value(value: str, flavor: str) -> str:
+    """``value`` as one shell word for ``flavor``. Control characters (line breaks, tabs...) are written as
+    escapes so the command stays on one line: posix ``$'\\n'``, fish ``\\n`` (outside quotes), PowerShell
+    ``[char]10``."""
+    value = value.replace("\x00", "")
+    if flavor == "cmd":
+        return value.replace("\r", "").replace("\n", " ")
+    parts: list[str] = []
+    pos = 0
+    for m in _CONTROL_RE.finditer(value):
+        if m.start() > pos:
+            parts.append(_quote_text(value[pos:m.start()], flavor))
+        parts.extend(_control(c, flavor) for c in m.group(0))
+        pos = m.end()
+    if pos < len(value) or not parts:
+        parts.append(_quote_text(value[pos:], flavor))
+    if flavor == "powershell":
+        if len(parts) == 1:
+            return parts[0]
+        if parts[0].startswith("[char]"):
+            parts.insert(0, "''")  # a string first, so + joins text (char + string would not)
+        return "(" + " + ".join(parts) + ")"
+    return "".join(parts)
+
+
+def _quote_text(text: str, flavor: str) -> str:
+    if flavor == "fish":  # inside fish single quotes only \\ and \' are escapes
+        return "'" + text.replace("\\", "\\\\").replace("'", "\\'") + "'"
+    if flavor == "posix":
+        return "'" + text.replace("'", "'\"'\"'") + "'"
+    return quote(text, flavor)
+
+
+def _control(c: str, flavor: str) -> str:
+    named = {"\n": "n", "\t": "t", "\r": "r"}
+    if flavor == "powershell":
+        return f"[char]{ord(c)}"
+    if flavor == "fish":
+        return "\\" + named[c] if c in named else f"\\x{ord(c):02x}"
+    return "$'\\" + named[c] + "'" if c in named else f"$'\\x{ord(c):02x}'"  # posix: ANSI-C quoting
+
+
+def export_line(name: str, value: str, flavor: str) -> str:
+    """One statement that sets ``name`` for the shell and the programs it starts."""
+    if flavor == "powershell":
+        return f"$env:{name} = {env_value(value, flavor)}"
+    if flavor == "fish":
+        return f"set -x {name} {env_value(value, flavor)}"
+    if flavor == "cmd":
+        return f'set "{name}={env_value(value, flavor)}"'
+    return f"export {name}={env_value(value, flavor)}"
+
+
+def with_env(cmd: str, env: dict[str, str] | None, flavor: str) -> str:
+    """``cmd`` with ``env`` set for this command only, so a reused terminal's own shell is left as it was:
+    posix runs it in a subshell, fish in a ``begin`` block with local exports, PowerShell saves the old values,
+    sets them, runs the command and puts the old values back (removing the ones that weren't set), keeping the
+    command's status in ``$__b2ok`` / ``$__b2code`` (``Terminal.run`` reports those: see ``PS_ENV_SUFFIX``)."""
+    if not env:
+        return cmd
+    items = sorted(env.items())
+    if flavor == "fish":
+        sets = "; ".join(f"set -lx {k} {env_value(v, flavor)}" for k, v in items)
+        return f"begin; {sets}; {cmd}; end"
+    if flavor == "powershell":
+        names = ", ".join(quote(k, flavor) for k, _ in items)
+        sets = "; ".join(export_line(k, v, flavor) for k, v in items)
+        return ("$__b2ok = $false; $__b2code = 1; $__b2env = @{}; "
+                f"foreach ($__b2k in @({names})) {{ $__b2env[$__b2k] = [Environment]::GetEnvironmentVariable($__b2k) }}; "
+                f"try {{ {sets}; {cmd}; $__b2ok = $?; $__b2code = $LASTEXITCODE }} "
+                "catch { $__b2ok = $false; $__b2code = 1; $Host.UI.WriteErrorLine(\"$_\") } "
+                "finally { foreach ($__b2k in $__b2env.Keys) "
+                "{ [Environment]::SetEnvironmentVariable($__b2k, $__b2env[$__b2k]) } }; "
+                "$global:LASTEXITCODE = $__b2code")
+    if flavor == "cmd":
+        return " & ".join(export_line(k, v, flavor) for k, v in items) + f" & {cmd}"
+    return "(" + "; ".join(export_line(k, v, flavor) for k, v in items) + f"; {cmd})"
+
+
+def unset_line(names: Iterable[str], flavor: str) -> str:
+    """One statement that removes ``names`` from the shell for good (global variables that were cleared or
+    replaced after the terminal started with them), or "" when there are none."""
+    names = sorted(set(names))
+    if not names:
+        return ""
+    if flavor == "powershell":
+        return "; ".join(f"Remove-Item Env:{n} -ErrorAction SilentlyContinue" for n in names)
+    if flavor == "fish":
+        return "; ".join(f"set -e {n} 2>/dev/null" for n in names)
+    if flavor == "cmd":
+        return " & ".join(f'set "{n}="' for n in names)
+    return "unset " + " ".join(names)
+
+
 # Startup script typed into every new shell. Everything echoed before the "ready" marker is
 # dropped from the stream, so the user never sees it: we define the ``b2done`` helper, move to
 # the requested folder (rc files may have changed directory), leave any Python virtual env the
@@ -143,6 +241,8 @@ SUFFIX = {
     "fish": " ; b2done {id} $status",
     "powershell": " ; b2done {id} $? $LASTEXITCODE",
 }
+# PowerShell after ``with_env``: the command's status was kept before the old variables were put back.
+PS_ENV_SUFFIX = " ; b2done {id} $__b2ok $__b2code"
 
 
 def terminal_env() -> dict[str, str]:
@@ -235,7 +335,11 @@ class Terminal:
         self._jobs: dict[str, Job] = {}
         self._ready = threading.Event()
         self._pre: bytearray = bytearray()  # output swallowed until the helper is installed
-        self._pty = _Pty(shell, cwd, terminal_env(), cols, rows)
+        self._manager = manager
+        spawn = manager.spawn_env()
+        # Global variables this shell started with: removed again once they are cleared (``run``).
+        self._spawned: set[str] = set(spawn)
+        self._pty = _Pty(shell, cwd, {**terminal_env(), **spawn}, cols, rows)
         threading.Thread(target=self._reader, name=f"term-{tid}", daemon=True).start()
         if self.flavor in INIT:
             self._pty.write(init_script(self.flavor, cwd))
@@ -288,12 +392,13 @@ class Terminal:
                 self._ready.set()
             # Everything before "ready" was the startup noise + helper definition echo: drop it.
             data = data[ready.end():]
-        marks = MARK_RE.findall(data)
-        if marks:
-            data = MARK_RE.sub(b"", data)
-        self._emit(data)
-        for job_id, code in marks:
-            self._finish(job_id.decode(errors="replace"), code.decode(errors="replace"))
+        # A job's output ends at its marker: what follows (the next prompt) belongs to no job.
+        pos = 0
+        for m in MARK_RE.finditer(data):
+            self._emit(data[pos:m.start()])
+            self._finish(m.group(1).decode(errors="replace"), m.group(2).decode(errors="replace"))
+            pos = m.end()
+        self._emit(data[pos:])
 
     def _emit(self, data: bytes) -> None:
         if not data:
@@ -326,6 +431,13 @@ class Terminal:
         job.future.set_result({"code": exit_code, "output": output})
         self.manager.publish({"type": "terminal.job", "terminal_id": self.id, "job_id": job_id, "code": exit_code})
 
+    def output_since(self, job: Job) -> str:
+        """What the terminal printed since ``job`` was typed (so far, ANSI stripped): a running job's output."""
+        with self._lock:
+            start = max(0, job.start - self._dropped)
+            raw = bytes(self._buffer[start:])
+        return strip_ansi(raw.decode("utf-8", "replace"))
+
     def snapshot(self) -> bytes:
         with self._lock:
             return bytes(self._buffer)
@@ -353,27 +465,48 @@ class Terminal:
                 pass
 
     # ------------------------------------------------------------ jobs
-    def run(self, argv: list[str] | str, cwd: str | None = None) -> Job:
-        """Type a command into the terminal; the returned job resolves with its exit code + output."""
+    def run(self, argv: list[str] | str, cwd: str | None = None, env: dict[str, str] | None = None) -> Job:
+        """Type a command into the terminal; the returned job resolves with its exit code + output. ``env``:
+        variables exported for this command only (``with_env``)."""
         if self.exit_code is not None:
             raise TerminalError("This terminal has exited")
         if self.flavor not in SUFFIX:
             raise TerminalError("Commands can only be run in bash/zsh/fish/PowerShell terminals")
         self._ready.wait(5)
         cmd = argv if isinstance(argv, str) else command_line(argv, self.flavor)
+        wrapped = with_env(cmd, env, self.flavor)
+        suffix = PS_ENV_SUFFIX if self.flavor == "powershell" and wrapped != cmd else SUFFIX[self.flavor]
+        cmd = wrapped
         if cwd:
             cmd = f"cd {quote(cwd, self.flavor)} && {cmd}" if self.flavor != "powershell" else \
                 f"Set-Location -LiteralPath {quote(cwd, self.flavor)}; {cmd}"
+        stale = self._stale_globals()
+        if stale:
+            cmd = f"{unset_line(stale, self.flavor)}; {cmd}"
         job_id = uuid.uuid4().hex[:8]
         with self._lock:
             job = Job(job_id, cmd, self._dropped + len(self._buffer))
             self._jobs[job_id] = job
         clear_line = "" if self.flavor == "powershell" else "\x05\x15"  # end-of-line, kill line
-        self._pty.write(clear_line + cmd + SUFFIX[self.flavor].format(id=job_id) + "\r")
+        self._pty.write(clear_line + cmd + suffix.format(id=job_id) + "\r")
         return job
 
-    def run_wait(self, argv: list[str] | str, cwd: str | None = None, timeout: float | None = None) -> dict[str, Any]:
-        job = self.run(argv, cwd)
+    def _stale_globals(self) -> set[str]:
+        """Global variables this shell started with that are no longer global (cleared since): they are
+        removed before the next command, so they never reach it. Replaced values need nothing here: workflow
+        steps export the current ones. Nothing is removed when the store can't be read."""
+        if not self._spawned:
+            return set()
+        current = self._manager.global_names()
+        if current is None:
+            return set()
+        stale = self._spawned - current
+        self._spawned -= stale
+        return stale
+
+    def run_wait(self, argv: list[str] | str, cwd: str | None = None, timeout: float | None = None,
+                 env: dict[str, str] | None = None) -> dict[str, Any]:
+        job = self.run(argv, cwd, env)
         return job.future.result(timeout=timeout)
 
     def info(self) -> dict[str, Any]:
@@ -398,6 +531,25 @@ class TerminalManager:
         self._lock = threading.Lock()
         self._publish = publish
         self.shell = shell
+        # Extra variables every terminal opened from now on starts with (the workflows' global variables).
+        self.env_provider: Callable[[], dict[str, str]] | None = None
+
+    def spawn_env(self) -> dict[str, str]:
+        if not self.env_provider:
+            return {}
+        try:
+            return {k: v.replace("\x00", "") for k, v in self.env_provider().items()}
+        except Exception:  # noqa: BLE001 - a broken store never stops a terminal from opening
+            return {}
+
+    def global_names(self) -> set[str] | None:
+        """The names of the global variables right now; None when they can't be read."""
+        if not self.env_provider:
+            return set()
+        try:
+            return set(self.env_provider())
+        except Exception:  # noqa: BLE001
+            return None
 
     def publish(self, event: dict) -> None:
         if self._publish:

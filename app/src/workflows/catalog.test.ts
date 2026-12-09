@@ -39,7 +39,18 @@ describe("node registry", () => {
 
   it("shows the implemented nodes in the palette", () => {
     expect(labels("when")).toEqual(["Run manually", "On schedule", "Always on", "File changed", "Repo changed", "Calendar event", "Message"]);
-    expect(labels("do")).toEqual(["Write a doc", "Ask an echo", "Run in terminal", "Beep a sound", "Open a file"]);
+    expect(labels("do")).toEqual(["Write a doc", "Update a doc", "Ask an echo", "Run in terminal", "Beep a sound", "Open a file"]);
+    // Update a doc takes the second DO slot.
+    expect(paletteSections()[2].items[1].kind?.type).toBe("doc.update");
+    expect(kindOf("doc.update").order).toBe(20);
+    // Write a doc takes the first DO slot, its stored type unchanged.
+    expect(paletteSections()[2].items[0].kind?.type).toBe("vault.write");
+    expect(kindOf("vault.write").order).toBe(10);
+    expect(labels("operator")).toEqual(["IF", "CASE", "AGGREGATE TEXT", "SET VARIABLE"]);
+    // Run in terminal takes the fourth DO slot with its new type; the older repo.command is legacy.
+    expect(paletteSections()[2].items[3].kind?.type).toBe("terminal.run");
+    expect(kindOf("terminal.run").order).toBe(40);
+    expect(kindOf("repo.command").label).toBe("Run in terminal");
   });
 
   it("keeps Message as a disabled coming-soon placeholder", () => {
@@ -50,7 +61,7 @@ describe("node registry", () => {
 
   it("flags legacy types and leaves them out of the palette, keeping their stored type strings", () => {
     const legacy = CATALOG.filter((k) => k.legacy).map((k) => k.type);
-    expect(legacy.sort()).toEqual(["filter", "trigger.vault"]);
+    expect(legacy.sort()).toEqual(["filter", "repo.command", "trigger.vault"]);
     const offered = paletteSections().flatMap((s) => s.items.map((i) => i.kind?.type)).filter(Boolean);
     for (const t of legacy) expect(offered).not.toContain(t);
     // Every stored type from before wave 4 is still known.
@@ -92,6 +103,14 @@ describe("node registry", () => {
     expect(summary({ id: "f", type: "trigger.file", x: 0, y: 0, data: { vault_id: "v1", path: "Inbox/Todo.md", watch_seconds: 5 } },
       { ...names, vault: (id) => (id === "v1" ? "Notes" : undefined) })).toBe("Todo.md · every 5 s · Notes");
     // Repo changed: the repo, the branch and the watch time; a legacy node reads as local on the current branch.
+    // IF: one condition in words, or how many and how they combine.
+    expect(summary({ id: "i", type: "op.if", x: 0, y: 0, data: { conditions: [{ left: "{{input}}", op: "contains", right: "x" }] } }, names)).toBe("If input contains “x”");
+    expect(summary({ id: "i", type: "op.if", x: 0, y: 0, data: { match: "any", conditions: [{ op: "is_empty" }, { op: "gt", right: "3" }] } }, names)).toBe("If any of 2 conditions");
+    expect(summary({ id: "i", type: "op.if", x: 0, y: 0, data: {} }, names)).toBe("Add a condition");
+    // CASE: how cases are picked and their labels.
+    expect(summary({ id: "c", type: "op.case", x: 0, y: 0, data: { match: "first", cases: [{ label: "A", conditions: [] }, { label: "B", conditions: [] }] } }, names))
+      .toBe("First of 2: A · B");
+    expect(summary({ id: "c", type: "op.case", x: 0, y: 0, data: {} }, names)).toBe("Add a case");
     expect(summary({ id: "r", type: "trigger.repo", x: 0, y: 0, data: {} }, names)).toBe("Pick a repo");
     expect(summary({ id: "r", type: "trigger.repo", x: 0, y: 0, data: { repo_id: "r1" } }, { ...names, repo: (id) => (id === "r1" ? "app" : undefined) }))
       .toBe("app · current branch · every 1 min");

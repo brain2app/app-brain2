@@ -417,14 +417,17 @@ class RepoService:
         r = self._row(repo_id)
         return self.terminal_for(repo_id, r["path"], r["name"]).info()
 
-    def run_in_repo(self, repo_id: str, argv: list[str], wait: bool = True) -> dict[str, Any]:
+    def run_in_repo(self, repo_id: str, argv: list[str] | str, wait: bool = True,
+                    env: dict[str, str] | None = None) -> dict[str, Any]:
+        """Run a command in the repo's terminal; ``env``: variables exported for this command only."""
         r = self._row(repo_id)
         term = self.terminal_for(repo_id, r["path"], r["name"])
-        job = term.run(argv)
+        job = term.run(argv, env=env)
         if not wait:
             return {"terminal_id": term.id, "job_id": job.id}
         res = job.future.result()
         res["terminal_id"] = term.id
+        res["job_id"] = job.id
         if res["code"] != 0:
             res["error"] = _tail_error(res["output"])
         self.publish({"type": "repo.changed", "repo_id": repo_id})

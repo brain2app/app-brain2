@@ -16,6 +16,14 @@ type TabDrop = { id: string; after: boolean };
 /** Where a tab dropped on a pane goes: into that column, or a new column at the left/right edge. */
 type PaneDrop = { col: number; edge: "left" | "right" | null };
 
+/** True when focusing a terminal wouldn't take the focus away from something else (the editor, an input...). */
+function mayTakeFocus(el: HTMLElement): boolean {
+  const active = document.activeElement;
+  if (!active || active === document.body || active === document.documentElement) return true;
+  const panel = el.closest(".terminal-panel");
+  return !!panel && panel.contains(active);
+}
+
 function TerminalView({ id, focus }: { id: string; focus: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   const shell = useTerminals((s) => s.terminals.find((t) => t.id === id)?.shell);
@@ -28,7 +36,9 @@ function TerminalView({ id, focus }: { id: string; focus: boolean }) {
     const session = getSession(id);
     session.onExit = () => useTerminals.getState().refresh();
     session.attach(el);
-    if (focus) session.term.focus();
+    // Focus only when nothing else holds it (or it's already in the panel): a terminal that appears because an
+    // agent or a workflow step started it never takes the focus from the editor.
+    if (focus && (useTerminals.getState().focusId === id || mayTakeFocus(el))) session.term.focus();
     const ro = new ResizeObserver(() => session.fitNow());
     ro.observe(el);
     return () => ro.disconnect();

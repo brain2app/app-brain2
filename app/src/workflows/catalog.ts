@@ -2,13 +2,21 @@
 // defaults, its palette slot and its one-line summary on the canvas. Mirrors NODE_TYPES in
 // backend/brain2/workflows/service.py (a backend test checks both lists agree).
 import type { NodeCategory, WfNode, WfNodeType } from "../lib/workflowTypes";
+import { AGGREGATE_DEFAULTS, aggregateSummary } from "./aggregate";
 import { alwaysSummary } from "./always";
+import { ASKECHO_DEFAULTS, askEchoSummary } from "./askecho";
 import { beepSummary } from "./beep";
 import { CALENDAR_DEFAULTS, calendarSummary } from "./calevent";
+import { CASE_DEFAULTS, caseSummary } from "./cases";
+import { IF_DEFAULTS, ifSummary } from "./conditions";
 import { scheduleSummary } from "./cron";
+import { SETVAR_DEFAULTS, setVarSummary } from "./setvar";
 import { fileSummary } from "./filewatch";
 import { openSummary } from "./openfile";
 import { repoSummary } from "./repowatch";
+import { RUNTERM_DEFAULTS, runTermSummary } from "./runterm";
+import { UPDATEDOC_DEFAULTS, updateDocSummary } from "./updatedoc";
+import { WRITEDOC_DEFAULTS, writeDocSummary } from "./writedoc";
 
 export interface NodeKind {
   type: WfNodeType;
@@ -60,13 +68,19 @@ export const CATALOG: NodeKind[] = [
   { type: "trigger.calendar", label: "Calendar event", icon: "event", group: "when", order: slot("when", "Calendar event"), hint: "React to a calendar event", defaults: { ...CALENDAR_DEFAULTS } },
   { type: "trigger.vault", label: "Note changed", icon: "inventory_2", group: "when", order: 900, legacy: true, hint: "When notes change in a vault folder", defaults: { folder: "", pattern: "*.md" } },
   // OPERATORS
+  { type: "op.if", label: "IF", icon: "call_split", group: "operator", order: slot("operator", "IF"), hint: "Test a condition", defaults: IF_DEFAULTS },
+  { type: "op.case", label: "CASE", icon: "alt_route", group: "operator", order: slot("operator", "CASE"), hint: "Test multiple conditions", defaults: CASE_DEFAULTS },
+  { type: "op.aggregate", label: "AGGREGATE TEXT", icon: "merge", group: "operator", order: slot("operator", "AGGREGATE TEXT"), hint: "Aggregate multiple messages", defaults: AGGREGATE_DEFAULTS },
+  { type: "op.set_var", label: "SET VARIABLE", icon: "variables", group: "operator", order: slot("operator", "SET VARIABLE"), hint: "Set a sys variable", defaults: SETVAR_DEFAULTS },
   { type: "filter", label: "Only if…", icon: "filter_alt", group: "operator", order: 900, legacy: true, hint: "Continue only when the input contains some text", defaults: { contains: "", negate: false } },
   // DO
-  { type: "vault.write", label: "Write a doc", icon: "edit_note", group: "do", order: slot("do", "Write a doc"), hint: "Append to or replace a note in a vault", defaults: { path: "Workflow output {{date}}.md", mode: "append", content: "{{input}}" } },
-  { type: "agent", label: "Ask an echo", icon: "graphic_eq", group: "do", order: slot("do", "Ask an echo"), hint: "An echo does a task with your prompt", defaults: { prompt: "{{input}}" } },
-  { type: "repo.command", label: "Run in terminal", icon: "terminal", group: "do", order: slot("do", "Run in terminal"), hint: "A command in a repo's terminal", defaults: { command: "git status" } },
+  { type: "vault.write", label: "Write a doc", icon: "edit_note", group: "do", order: slot("do", "Write a doc"), hint: "Write a new note in a vault", defaults: { ...WRITEDOC_DEFAULTS } },
+  { type: "doc.update", label: "Update a doc", icon: "edit_square", group: "do", order: slot("do", "Update a doc"), hint: "Change a note: append, prepend, replace a section", defaults: { ...UPDATEDOC_DEFAULTS } },
+  { type: "agent", label: "Ask an echo", icon: "graphic_eq", group: "do", order: slot("do", "Ask an echo"), hint: "An echo does a task with your prompt", defaults: { ...ASKECHO_DEFAULTS } },
+  { type: "terminal.run", label: "Run in terminal", icon: "terminal", group: "do", order: slot("do", "Run in terminal"), hint: "Run a command in a vault, a repo or a folder", defaults: { ...RUNTERM_DEFAULTS } },
   { type: "do.beep", label: "Beep a sound", icon: "volume_up", group: "do", order: slot("do", "Beep a sound"), hint: "Play a sound, with an optional message", defaults: { sound: "chime", repeat: 1, message: "" } },
   { type: "do.open_file", label: "Open a file", icon: "file_open", group: "do", order: slot("do", "Open a file"), hint: "Open a note, a file or a link", defaults: { target: "vault_file", open_in: "brain2", vault_id: "", path: "" } },
+  { type: "repo.command", label: "Run in terminal", icon: "terminal", group: "do", order: 900, legacy: true, hint: "Run a command in a repo's terminal", defaults: { command: "git status" } },
 ];
 
 export const COMING_SOON: ComingSoon[] = [
@@ -153,15 +167,28 @@ export function summary(n: WfNode, names: Names): string {
     case "trigger.calendar":
       return calendarSummary(n.data as Record<string, unknown>, d.calendar_id ? names.calendar(d.calendar_id as string) : undefined);
     case "agent": {
-      const echo = names.echo(d.echo_id as string);
       const f = d.folder as { kind?: string; id?: string } | undefined;
       const where = f?.id ? (f.kind === "vault" ? names.vault(f.id) : names.repo(f.id)) : null;
-      return echo ? `${echo}${where ? ` · in ${where}` : ""}` : "Pick an echo";
+      return askEchoSummary(n.data as Record<string, unknown>, names.echo(d.echo_id as string), where);
     }
     case "vault.write":
-      return names.vault(d.vault_id as string) ? `${d.mode === "overwrite" ? "Replace" : "Append to"} ${d.path || "a note"}` : "Pick a vault";
-    case "repo.command":
-      return names.repo(d.repo_id as string) ? `${names.repo(d.repo_id as string)}: ${d.command || ""}` : "Pick a repo";
+      return writeDocSummary(n.data as Record<string, unknown>, d.vault_id ? names.vault(d.vault_id as string) : undefined);
+    case "doc.update":
+      return updateDocSummary(n.data as Record<string, unknown>, d.vault_id ? names.vault(d.vault_id as string) : undefined);
+    case "terminal.run":
+    case "repo.command": {
+      const f = (d.folder ?? (n.type === "repo.command" && d.repo_id ? { kind: "repo", id: d.repo_id } : undefined)) as { kind?: string; id?: string } | undefined;
+      const where = f?.id ? (f.kind === "vault" ? names.vault(f.id) : f.kind === "repo" ? names.repo(f.id) : undefined) : null;
+      return runTermSummary(n.data as Record<string, unknown>, n.type, where);
+    }
+    case "op.if":
+      return ifSummary(n.data as Record<string, unknown>);
+    case "op.case":
+      return caseSummary(n.data as Record<string, unknown>);
+    case "op.aggregate":
+      return aggregateSummary(n.data as Record<string, unknown>);
+    case "op.set_var":
+      return setVarSummary(n.data as Record<string, unknown>);
     case "do.beep":
       return beepSummary(n.data as Record<string, unknown>);
     case "do.open_file":

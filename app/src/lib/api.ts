@@ -17,7 +17,8 @@ import type {
 } from "./repoTypes";
 import type { BoardInfo, BoardTemplate, GhBoard, GhProjectRef, VaultKanban } from "./boardTypes";
 import type { EchoCliInfo, EchoInfo, EchoModelOptions, EchoRunResult } from "./echoTypes";
-import type { AlwaysStatus, Clock, FileWatchStatus, RepoValidation, RepoWatchStatus, CronPreview, MonitorSchedule, TimezoneInfo, WfEdge, WfNode, WfRun, Workflow, WfMonitorDay, WfPlanned } from "./workflowTypes";
+import type { AggregatePreview, AlwaysStatus, Clock, ConditionPreview, FileWatchStatus, RepoValidation, RepoWatchStatus, CronPreview, MonitorSchedule, TimezoneInfo, WfEdge, WfNode, WfRun, Workflow, WfMonitorDay, WfMonitorRange, WfPlanned, WfHistoryPage, WfHistoryQuery } from "./workflowTypes";
+import type { GlobalVar } from "./workflowTypes";
 import type { Account, AccountsRefresh, CalEvent, Calendar, CalendarSource, Connectors, DetectedProvider, EventInput, OAuthFlow, OAuthStatus, RemoteCalendar } from "./calTypes";
 
 export class ApiError extends Error {
@@ -233,10 +234,24 @@ export const workflowApi = {
   /** Repo changed: check a local repo (registered id, or a folder to register) or a remote URL and list its branches. */
   validateRepo: (body: { source: "local" | "remote"; repo_id?: string; url?: string; path?: string; branch?: string; register_repo?: boolean }) =>
     request<RepoValidation>("POST", "/api/workflows/validate/repo", body),
+  /** IF condition builder: the conditions evaluated against the latest run (``input`` overrides {{input}}). */
+  conditionPreview: (id: string, body: { node_id: string; data: Record<string, unknown>; input?: string }) =>
+    request<ConditionPreview>("POST", `${w(id)}/conditions/preview`, body),
+  /** AGGREGATE TEXT: the combined text from the latest run's outputs (nothing is stored). */
+  aggregatePreview: (id: string, body: { node_id: string; data: Record<string, unknown> }) =>
+    request<AggregatePreview>("POST", `${w(id)}/aggregate/preview`, body),
+  /** Global variables set by SET VARIABLE nodes (exported into every later terminal). */
+  vars: () => request<{ vars: GlobalVar[] }>("GET", "/api/workflows/vars"),
+  clearVar: (name: string) => request<{ ok: true }>("DELETE", `/api/workflows/vars/${encodeURIComponent(name)}`),
   /** Stop a run: the running step finishes, nothing else starts; the run ends as "stopped". */
   stopRun: (id: string, runId: string) => request<WfRun>("POST", `${w(id)}/runs/${encodeURIComponent(runId)}/stop`),
   /** One local day (YYYY-MM-DD): runs that happened and runs planned. */
   monitor: (day: string) => request<WfMonitorDay>("GET", `/api/workflows/monitor?day=${encodeURIComponent(day)}`),
+  /** A range of local days (YYYY-MM-DD, both included, at most 42) for the week and month views. */
+  monitorRange: (start: string, end: string) =>
+    request<WfMonitorRange>("GET", `/api/workflows/monitor?start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`),
+  /** The execution log: runs of the local days start .. end (both included), newest first, filtered and paginated. */
+  history: (q: WfHistoryQuery) => request<WfHistoryPage>("GET", "/api/workflows/history", undefined, { ...q }),
   /** Every scheduled run of the enabled workflows in [start, end) (ISO; at most 62 days). */
   planned: (start: string, end: string) =>
     request<WfPlanned[]>("GET", `/api/workflows/planned?start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`),

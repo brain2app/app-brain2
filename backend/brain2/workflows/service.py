@@ -21,12 +21,13 @@ are reported with an inferred origin (trigger label "Run now" = manual, anything
 While a run goes, a run context (``RunContext``) keeps every finished node's ``{output, exit, name}``, the run
 variables (``vars``, set by SET VARIABLE) and the trigger payload. Templates (``render``) can use ``{{input}}``,
 ``{{trigger}}``, ``{{date}}``, ``{{time}}``, ``{{workflow}}``, ``{{node.<id>}}`` / ``{{node."Node name"}}`` (optionally
-``.output`` / ``.exit`` / ``.name``), ``{{var.NAME}}`` and ``{{clock.<id>.time}}`` (``.date``, ``.datetime``);
+``.output`` / ``.exit`` / ``.name``; a CASE node also ``.case``, its matched case label; Write / Update a doc ``.path``, the path written), ``{{var.NAME}}`` and ``{{clock.<id>.time}}`` (``.date``, ``.datetime``);
 anything unknown is left as written.
 
 Join nodes (``JOIN_TYPES``) don't run once per arrival: they wait until every branch that could still reach them
 has arrived or died (skipped, other exit taken, never reached), then run once with the list of inputs
-(``RunContext.inputs``). A run can be stopped (``request_stop``): the running step finishes, nothing else starts and
+(``RunContext.inputs``, with the node each came from in ``RunContext.input_sources``). AGGREGATE TEXT
+(``op.aggregate``, rules in ``aggregate.py``) is the join node: it combines what it received into one text. A run can be stopped (``request_stop``): the running step finishes, nothing else starts and
 the run ends as ``"stopped"``.
 
 Background workflows can be paused (menu bar / tray, ``set_paused``; kept in ``state.json``): while paused no automatic
@@ -79,8 +80,30 @@ time). Each fire has a dedupe key ``<workflow>:<node>:<event id>:<event start>``
 Every node type belongs to one category (``NODE_TYPES``), shown in the editor in this order:
 
 WHEN        trigger.manual · trigger.schedule · trigger.always · trigger.file · trigger.repo · trigger.calendar · (legacy) trigger.vault
-OPERATORS   (legacy) filter
-DO          agent · vault.write · repo.command · do.beep · do.open_file
+OPERATORS   op.if · op.case · op.aggregate · op.set_var · (legacy) filter
+DO          vault.write · doc.update · agent · terminal.run · do.beep · do.open_file · (legacy) repo.command
+
+SET VARIABLE (``op.set_var``, rules and the global store in ``setvar.py``) sets ``{{var.NAME}}`` for the rest of the
+run; with the ``global`` scope (default) it is also kept in ``internal-workflows/vars.json`` and seen by every later
+run and every BRAIN2 terminal opened afterwards. Terminal steps get the variables exported before their command
+(``_step_env``: global ones, then this run's), API echoes get them in their extra context.
+
+Write a doc (``vault.write``, rules in ``writedoc.py``) writes a note from a folder + file name + content template; when
+the note exists it overwrites it, writes a new copy next to it or stops (``if_exists``). Nodes from before wave 4
+(``path`` + ``mode``) keep running exactly as before. Its output is the path written.
+
+Update a doc (``doc.update``, rules in ``updatedoc.py``) changes a note in place: append, prepend (below the
+frontmatter), replace all, replace a heading's section or insert below a heading; a missing note is created or stops
+the run (``create_if_missing``). Its output is the path updated (``{{node.<id>.path}}``).
+
+Ask an echo (``agent``, rules in ``askecho.py``) sends a prompt to an API or terminal echo with the run's variables
+and the workflow context, waits at most ``timeout_min`` (default 60) and passes on its full output or its last
+message. A non-zero exit fails the step with the end of the output; runs asking the same terminal echo are queued.
+
+Run in terminal (``terminal.run``, rules in ``runterm.py``) types a command into a visible BRAIN2 terminal (the
+workflow's shared tab, a new tab or the repo's tab) in a vault, a repo or a folder path, with the run's variables
+exported first. Its output is what the command printed, its exit code is ``{{node.<id>.code}}``; a non-zero code fails
+the step unless ``fail_on_nonzero`` is off. Older ``repo.command`` nodes run exactly as before until edited.
 
 Stored type strings never change, so older workflow files keep loading. ``RESERVED_TYPES`` lists the ids
 that later node kinds will use; they are rejected until their node is implemented.
@@ -95,19 +118,28 @@ import threading
 import time
 import uuid
 from collections import deque
+from concurrent.futures import TimeoutError as FutureTimeout
 from datetime import datetime, timedelta, timezone
 from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any, Callable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from . import aggregate as agglib
+from . import askecho as asklib
 from . import always as alwayslib
 from . import beep as beeplib
 from . import calevent as calevlib
+from . import cases as caselib
+from . import conditions as condlib
 from . import cron as cronlib
 from . import filewatch as filelib
 from . import openfile as openlib
 from . import repowatch as repolib
+from . import runterm as termlib
+from . import setvar as varlib
+from . import updatedoc as updlib
+from . import writedoc as doclib
 from .clocks import OS_ALIASES, os_timezone_name
 from .monitor import MonitorRegistry
 
@@ -123,10 +155,16 @@ NODE_TYPES: dict[str, str] = {
     "trigger.repo": WHEN,  # Repo changed: commit watch of a local or remote branch (repowatch.py)
     "trigger.calendar": WHEN,  # Calendar event: any / one event / a date + hour, at the event's or a custom time
     "trigger.vault": WHEN,  # legacy: "Note changed", superseded by trigger.file
+    "op.if": OPERATOR,  # IF: conditions (conditions.py), exits TRUE / FALSE, passes its input on unchanged
+    "op.case": OPERATOR,  # CASE: labelled condition groups (cases.py), exits TRUE / FALSE, label in {{node.<id>.case}}
+    "op.aggregate": OPERATOR,  # AGGREGATE TEXT: join node, combines every incoming message into one (aggregate.py)
+    "op.set_var": OPERATOR,  # SET VARIABLE: {{var.NAME}} + exported to later terminal steps (setvar.py)
     "filter": OPERATOR,  # legacy: "Only if…", superseded by op.if
     "agent": DO,  # Ask an echo
     "vault.write": DO,  # Write a doc
-    "repo.command": DO,  # Run in terminal (legacy storage, superseded by terminal.run)
+    "doc.update": DO,  # Update a doc: append / prepend / replace / a heading's section of a note (updatedoc.py)
+    "terminal.run": DO,  # Run in terminal: a command in a visible terminal, in a vault / repo / folder (runterm.py)
+    "repo.command": DO,  # legacy: Run in terminal in a repo's terminal, superseded by terminal.run
     "do.beep": DO,  # Beep a sound: publishes workflow.notify, the app plays it (beep.py)
     "do.open_file": DO,  # Open a file: checks the file, publishes workflow.notify, the app opens it (openfile.py)
 }
@@ -134,12 +172,6 @@ NODE_TYPES: dict[str, str] = {
 # Ids reserved for node kinds that are not implemented yet: still rejected by validation.
 RESERVED_TYPES: dict[str, str] = {
     "trigger.message": WHEN,
-    "op.if": OPERATOR,
-    "op.case": OPERATOR,
-    "op.aggregate": OPERATOR,
-    "op.set_var": OPERATOR,
-    "doc.update": DO,
-    "terminal.run": DO,
 }
 
 
@@ -181,7 +213,7 @@ MAX_RUNS = 50
 MANUAL, AUTOMATIC = "manual", "automatic"
 MANUAL_LABEL = "Run now"
 VAR_RE = re.compile(r"\{\{\s*([^{}]+?)\s*\}\}")
-NODE_REF_RE = re.compile(r'node\.(?:"([^"]+)"|([\w-]+))(?:\.(output|exit|name))?')
+NODE_REF_RE = re.compile(r'node\.(?:"([^"]+)"|([\w-]+))(?:\.(output|exit|name|case|path|code))?')
 VAR_REF_RE = re.compile(r"var\.([\w-]+)")
 CLOCK_REF_RE = re.compile(r"clock\.([\w-]+)\.(time|date|datetime)")
 TRIGGER_REF_RE = re.compile(r"trigger\.([\w-]+)")
@@ -189,6 +221,12 @@ WF_ID_RE = re.compile(r"[0-9a-f]{6,32}")
 STATE_FILE = "state.json"  # scheduler state (last fired minute per schedule node); machine-local, never synced
 SCHEDULE_GRACE = timedelta(minutes=5)  # a scheduled minute later than this is skipped, not run late
 PLANNED_LIMIT = 5000  # most planned runs listed per schedule node and range
+MONITOR_MAX_DAYS = 42  # the monitor's longest range (a month view of six weeks)
+DENSE_PER_DAY = 24  # in the week / month monitor, a node with more runs than this in a day is one "repeat" entry
+HISTORY_MAX_DAYS = 366  # the execution log's longest range
+HISTORY_PAGE = 50  # the execution log's default page size
+HISTORY_MAX_PAGE = 200
+RUN_STATUSES = ("running", "done", "error", "stopped")
 
 
 class WorkflowError(Exception):
@@ -230,12 +268,18 @@ class RunContext:
         self.trigger = trigger
         self.trigger_data = trigger_data or {}  # named parts of the trigger payload, e.g. File changed's path
         self.inputs: list[str] = []
+        self.input_sources: list[str] = []  # the node each of ``inputs`` came from (same order)
         self.clock = clock
+        # The global variables (SET VARIABLE, scope global), read when a {{var.NAME}} isn't one of this run's.
+        self.global_vars: Callable[[], dict[str, str]] | None = None
         self.run_id: str | None = None
+        self.stop: threading.Event | None = None  # set when the user stops the run (long steps check it)
 
-    def record(self, node: dict[str, Any], output: str, exit_: str = DEFAULT_EXIT) -> None:
+    def record(self, node: dict[str, Any], output: str, exit_: str = DEFAULT_EXIT,
+               extra: dict[str, str] | None = None) -> None:
+        """``extra``: more named values of the node (a CASE node's ``case``), read as ``{{node.<id>.<name>}}``."""
         self.nodes.pop(node["id"], None)  # re-insert: the latest run of a node is the last entry
-        self.nodes[node["id"]] = {"output": output, "exit": exit_, "name": node_name(node)}
+        self.nodes[node["id"]] = {**(extra or {}), "output": output, "exit": exit_, "name": node_name(node)}
 
     def node(self, ref: str, by_name: bool = False) -> dict[str, str] | None:
         if not by_name:
@@ -249,10 +293,12 @@ class RunContext:
         m = NODE_REF_RE.fullmatch(expr)
         if m:
             n = self.node(m.group(1), by_name=True) if m.group(1) is not None else self.node(m.group(2))
-            return None if n is None else n[m.group(3) or "output"]
+            return None if n is None else n.get(m.group(3) or "output")
         m = VAR_REF_RE.fullmatch(expr)
         if m:
-            return self.vars.get(m.group(1))
+            if m.group(1) in self.vars:
+                return self.vars[m.group(1)]
+            return (self.global_vars() if self.global_vars else {}).get(m.group(1))
         m = CLOCK_REF_RE.fullmatch(expr)
         if m and self.clock:
             return self.clock(m.group(1), m.group(2))
@@ -262,13 +308,24 @@ class RunContext:
         return None
 
 
-def render(template: str, vars: dict[str, str], ctx: RunContext | None = None) -> str:
-    """Fill ``{{name}}`` from ``vars`` and node / var / clock references from ``ctx``; unknown ones stay as written."""
+def is_reference(expr: str) -> bool:
+    """True for a node / var / clock / trigger reference (``node.x``, ``var.X``...)."""
+    return any(r.fullmatch(expr) for r in (NODE_REF_RE, VAR_REF_RE, CLOCK_REF_RE, TRIGGER_REF_RE))
+
+
+def render(template: str, vars: dict[str, str], ctx: RunContext | None = None, *,
+           missing: list[str] | None = None) -> str:
+    """Fill ``{{name}}`` from ``vars`` and node / var / clock references from ``ctx``; unknown ones stay as written.
+    With ``missing`` (a list), a reference that has no value in this run becomes empty text and is added to it
+    (conditions read "a node that didn't run" as empty)."""
     def sub(m: re.Match) -> str:
         expr = m.group(1)
         if expr in vars:
             return str(vars[expr])
         value = ctx.resolve(expr) if ctx else None
+        if value is None and missing is not None and is_reference(expr):
+            missing.append(expr)
+            return ""
         return m.group(0) if value is None else str(value)
     return VAR_RE.sub(sub, template or "")
 
@@ -279,13 +336,15 @@ class Stop(Exception):
 
 class WorkflowService:
     def __init__(self, home: Path, publish: Callable[[dict], None], *, vaults=None, repos=None, echoes=None,
-                 calendars=None, clocks=None, clock: Callable[[], datetime] | None = None):
+                 calendars=None, clocks=None, terminals=None, clock: Callable[[], datetime] | None = None):
         self.root = Path(home) / "internal-workflows"
         self.publish = publish
         self.vaults = vaults
         self.repos = repos
         self.echoes = echoes
         self.calendars = calendars
+        self.terminals = terminals  # TerminalManager: Run in terminal steps type into visible terminals
+        self._term_locks: dict[str, threading.Lock] = {}  # terminal key -> its turn (Run in terminal steps)
         self.clocks = clocks  # ClockService: user clocks in other timezones (schedules pick one)
         self.clock = clock or (lambda: datetime.now().astimezone())
         self._lock = threading.Lock()
@@ -313,6 +372,8 @@ class WorkflowService:
         self._wake = threading.Event()  # wakes the scheduler early (a run finished, a workflow changed)
         # The monitor's schedule registry (internal-monitor/monitor.json), rebuilt from the workflow files now.
         self.registry = MonitorRegistry(Path(home))
+        # Global variables set by SET VARIABLE (internal-workflows/vars.json, machine-local).
+        self.variables = varlib.VarStore(self.root, publish)
         self._files_sig: tuple | None = None
         self.refresh_registry(force=True)
 
@@ -453,6 +514,62 @@ class WorkflowService:
                     openlib.normalize(n["data"])
                 except openlib.OpenFileError as e:
                     raise WorkflowError(f"{node_name(n) or 'Open a file'}: {e}") from None
+            elif n["type"] == "op.if":
+                if not isinstance(n.get("data"), dict):
+                    n["data"] = {}
+                try:
+                    condlib.normalize(n["data"])
+                except condlib.ConditionError as e:
+                    raise WorkflowError(f"{node_name(n) or 'IF'}: {e}") from None
+            elif n["type"] == "op.case":
+                if not isinstance(n.get("data"), dict):
+                    n["data"] = {}
+                try:
+                    caselib.normalize(n["data"])
+                except condlib.ConditionError as e:
+                    raise WorkflowError(f"{node_name(n) or 'CASE'}: {e}") from None
+            elif n["type"] == "op.set_var":
+                if not isinstance(n.get("data"), dict):
+                    n["data"] = {}
+                try:
+                    varlib.normalize(n["data"])
+                except varlib.VarError as e:
+                    raise WorkflowError(f"{node_name(n) or 'SET VARIABLE'}: {e}") from None
+            elif n["type"] == "op.aggregate":
+                if not isinstance(n.get("data"), dict):
+                    n["data"] = {}
+                try:
+                    agglib.normalize(n["data"])
+                except agglib.AggregateError as e:
+                    raise WorkflowError(f"{node_name(n) or 'AGGREGATE TEXT'}: {e}") from None
+            elif n["type"] == "agent":
+                if not isinstance(n.get("data"), dict):
+                    n["data"] = {}
+                try:
+                    asklib.check(n["data"])
+                except asklib.AskEchoError as e:
+                    raise WorkflowError(f"{node_name(n) or 'Ask an echo'}: {e}") from None
+            elif n["type"] == "vault.write":
+                if not isinstance(n.get("data"), dict):
+                    n["data"] = {}
+                try:
+                    doclib.normalize(n["data"])
+                except doclib.WriteDocError as e:
+                    raise WorkflowError(f"{node_name(n) or 'Write a doc'}: {e}") from None
+            elif n["type"] == "doc.update":
+                if not isinstance(n.get("data"), dict):
+                    n["data"] = {}
+                try:
+                    updlib.normalize(n["data"])
+                except updlib.UpdateDocError as e:
+                    raise WorkflowError(f"{node_name(n) or 'Update a doc'}: {e}") from None
+            elif n["type"] in ("terminal.run", "repo.command"):
+                if not isinstance(n.get("data"), dict):
+                    n["data"] = {}
+                try:
+                    termlib.check(n["type"], n["data"])
+                except termlib.RunTerminalError as e:
+                    raise WorkflowError(f"{node_name(n) or 'Run in terminal'}: {e}") from None
         types = {n["id"]: n["type"] for n in nodes}
         edges = []
         seen: set[tuple[str, str, str]] = set()
@@ -569,7 +686,11 @@ class WorkflowService:
             runs = [r for r in self.runs(run["workflow_id"]) if r["id"] != run["id"]]
             runs.insert(0, run)
             self.root.mkdir(parents=True, exist_ok=True)
-            self._runs_file(run["workflow_id"]).write_text(json.dumps(runs[:MAX_RUNS], ensure_ascii=False), encoding="utf-8")
+            # Written to a temporary file and swapped in, so a reader never sees a half-written list.
+            path = self._runs_file(run["workflow_id"])
+            tmp = path.with_name(f".{path.name}.tmp")
+            tmp.write_text(json.dumps(runs[:MAX_RUNS], ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, path)
         self.publish({"type": "workflow.run", "workflow_id": run["workflow_id"], "run": run})
 
     def start(self, wid: str, trigger_id: str | None = None, payload: str = "", label: str = MANUAL_LABEL,
@@ -739,20 +860,22 @@ class WorkflowService:
         with self._runs_lock:
             flag = self._stops.get(run["id"]) or threading.Event()
         ctx = RunContext(payload, self._clock_value, trigger_data)
-        ctx.run_id = run.get("id")
-        queue: deque[tuple[str, str]] = deque()
-        joins: dict[str, list[str]] = {}  # join node -> inputs that arrived, waiting for the other branches
+        ctx.global_vars = self.variables.values
+        ctx.run_id, ctx.stop = run["id"], flag
+        queue: deque[tuple[str, str, str]] = deque()  # (node, input, the node the input came from)
+        # join node -> (source, input) that arrived, waiting for the other branches
+        joins: dict[str, list[tuple[str, str]]] = {}
         for s in starts:
             run["steps"].append(self._step(s, "", payload, "done"))
             ctx.record(s, payload)
             for t in out_edges.get((s["id"], DEFAULT_EXIT), []):
-                queue.append((t, payload))
+                queue.append((t, payload, s["id"]))
         self._store_run(run)
 
         def ready_join() -> str | None:
             """A waiting join node that nothing still queued or waiting can reach any more."""
             for j in joins:
-                if any(j == q or j in reach(q) for q, _ in queue):
+                if any(j == q or j in reach(q) for q, _, _ in queue):
                     continue
                 if any(j in reach(o) for o in joins if o != j):
                     continue
@@ -768,13 +891,14 @@ class WorkflowService:
                 break
             j = ready_join()
             if j is not None:
-                inputs = joins.pop(j)
+                arrived = joins.pop(j)
+                sources, inputs = [a[0] for a in arrived], [a[1] for a in arrived]
                 node_id, data = j, "\n\n".join(inputs)
             elif queue:
-                node_id, data = queue.popleft()
-                inputs = [data]
+                node_id, data, src = queue.popleft()
+                sources, inputs = [src], [data]
                 if is_join((nodes.get(node_id) or {}).get("type")):
-                    joins.setdefault(node_id, []).append(data)
+                    joins.setdefault(node_id, []).append((src, data))
                     continue
             else:
                 break
@@ -782,19 +906,22 @@ class WorkflowService:
             if not node:
                 continue
             steps += 1
-            ctx.inputs = inputs
+            ctx.inputs, ctx.input_sources = inputs, sources
             step = self._step(node, data, "", "running")
             run["steps"].append(step)
             self._store_run(run)
             try:
                 result = self._run_node(wf, node, data, payload, ctx)
-                output, exit_ = result if isinstance(result, tuple) else (result, DEFAULT_EXIT)
-                step.update(status="done", output=output, finished_at=now_iso())
+                if not isinstance(result, tuple):
+                    result = (result, DEFAULT_EXIT)
+                output, exit_ = result[0], result[1]
+                extra: dict[str, str] = result[2] if len(result) > 2 else {}
+                step.update(status="done", output=output, finished_at=now_iso(), **extra)
                 if exit_ != DEFAULT_EXIT or len(exits(node["type"])) > 1:
                     step["exit"] = exit_
-                ctx.record(node, output, exit_)
+                ctx.record(node, output, exit_, extra)
                 for t in out_edges.get((node_id, exit_), []):
-                    queue.append((t, output))
+                    queue.append((t, output, node_id))
             except Stop as e:
                 step.update(status="skipped", output=str(e), finished_at=now_iso())
             except Exception as e:  # noqa: BLE001 - recorded on the step, the rest of the run stops
@@ -834,100 +961,212 @@ class WorkflowService:
         except (OSError, ValueError):
             pass  # the monitor is a convenience; the run itself is stored
 
-    def monitor(self, day: str) -> dict[str, Any]:
-        """One local day: the runs that happened (or are running) and what is planned to run.
-        Vault and repo triggers can't be predicted: they're listed as "listening"."""
+    def monitor(self, day: str | None = None, start: str | None = None, end: str | None = None) -> dict[str, Any]:
+        """The monitor for one local day (``day``, the day view) or a range of days (``start`` .. ``end``, both
+        ``YYYY-MM-DD`` and included, at most ``MONITOR_MAX_DAYS``: the week and month views).
+
+        Returns ``{start, end, today, runs, planned, listening, always}`` (plus ``day`` and ``ongoing``, the
+        older names, for the day view). ``runs`` are the runs that happened (or are running) in the range;
+        ``planned`` the coming scheduled runs, each computed on its schedule's clock and given on the computer's
+        timezone. Vault and repo triggers can't be predicted: they're listed as ``listening``; Always on loops
+        run all the time, so they're in ``always``, not ``planned``.
+
+        The day view folds a node's runs at a fixed spacing (3 or more) into one entry with ``repeat``; ranges
+        fold a node's runs of a day only when there are more than ``DENSE_PER_DAY`` of them."""
+        legacy = day is not None and start is None and end is None
+        if legacy:
+            start = end = day
+        if not start:
+            raise WorkflowError("Give a day, or a start (and an end) day, as YYYY-MM-DD")
+        end = end or start
         try:
-            d0 = datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=self.clock().tzinfo)
+            first_day = datetime.strptime(start, "%Y-%m-%d").date()
+            last_day = datetime.strptime(end, "%Y-%m-%d").date()
         except ValueError as e:
-            raise WorkflowError("day must be YYYY-MM-DD") from e
-        d1 = d0 + timedelta(days=1)
+            raise WorkflowError("Days must be YYYY-MM-DD") from e
+        if last_day < first_day:
+            raise WorkflowError("The end day must be the start day or later")
+        if (last_day - first_day).days + 1 > MONITOR_MAX_DAYS:
+            raise WorkflowError(f"Ask for at most {MONITOR_MAX_DAYS} days at a time")
         now = self.clock()
+        z = self._os_zone(now)
+        d0 = datetime.combine(first_day, datetime.min.time(), tzinfo=z)
+        d1 = datetime.combine(last_day + timedelta(days=1), datetime.min.time(), tzinfo=z)
         wfs = self.list()
-        names = {w["id"]: w["name"] for w in wfs}
-        runs: dict[str, dict[str, Any]] = {}
+        runs = self._range_runs(first_day, last_day, wfs, z)
+        planned: list[dict[str, Any]] = []
+        listening: list[dict[str, Any]] = []
+        ongoing: list[dict[str, Any]] = []
+        if d1 > now:
+            listening, ongoing = self._monitor_waiting(wfs)
+            items = self.planned(max(d0, now), d1, workflows=wfs, limit=PLANNED_LIMIT if legacy else None)
+            for p in items:
+                p["day"] = datetime.fromisoformat(p["at"]).astimezone(z).date().isoformat()
+            planned = self._compress(items) if legacy else self._collapse_dense(items)
+        planned.sort(key=lambda p: p["at"])
+        out = {"start": first_day.isoformat(), "end": last_day.isoformat(), "today": now.astimezone(z).strftime("%Y-%m-%d"),
+               "runs": sorted(runs.values(), key=lambda r: r["started_at"], reverse=True),
+               "planned": planned, "listening": listening, "always": ongoing}
+        if legacy:
+            out["today"] = now.strftime("%Y-%m-%d")
+            out["day"] = day
+            out["ongoing"] = ongoing
+        return out
+
+    def history(self, start: str, end: str | None = None, workflow_id: str | None = None, origin: str | None = None,
+                status: str | None = None, offset: int = 0, limit: int = HISTORY_PAGE) -> dict[str, Any]:
+        """The execution log: every run that started on the local days ``start`` .. ``end`` (``YYYY-MM-DD``, both
+        included, at most ``HISTORY_MAX_DAYS``), newest first, optionally of one workflow, one origin ("manual" /
+        "automatic") and one status, ``limit`` runs from ``offset``.
+
+        Returns ``{start, end, total, offset, limit, runs, counts}``. ``total`` is the number of runs that match
+        every filter; ``counts`` gives ``all``, ``manual`` and ``automatic`` for the workflow and status filters
+        (so the origin switch can show how many runs each choice has). Lines written before origins existed
+        are given an inferred origin."""
         try:
-            for ln in self._history_file(day).read_text(encoding="utf-8").splitlines():
+            first_day = datetime.strptime(start, "%Y-%m-%d").date()
+            last_day = datetime.strptime(end or start, "%Y-%m-%d").date()
+        except (TypeError, ValueError) as e:
+            raise WorkflowError("Days must be YYYY-MM-DD") from e
+        if last_day < first_day:
+            raise WorkflowError("The end day must be the start day or later")
+        if (last_day - first_day).days + 1 > HISTORY_MAX_DAYS:
+            raise WorkflowError(f"Ask for at most {HISTORY_MAX_DAYS} days at a time")
+        origin = origin or None
+        status = status or None
+        workflow_id = workflow_id or None
+        if origin not in (None, MANUAL, AUTOMATIC):
+            raise WorkflowError('The origin must be "manual" or "automatic"')
+        if status not in (None, *RUN_STATUSES):
+            raise WorkflowError(f"The status must be one of: {', '.join(RUN_STATUSES)}")
+        try:
+            offset, limit = int(offset), int(limit)
+        except (TypeError, ValueError) as e:
+            raise WorkflowError("offset and limit must be numbers") from e
+        if offset < 0:
+            raise WorkflowError("offset can't be negative")
+        if not 1 <= limit <= HISTORY_MAX_PAGE:
+            raise WorkflowError(f"limit must be between 1 and {HISTORY_MAX_PAGE}")
+        z = self._os_zone(self.clock())
+        runs = list(self._range_runs(first_day, last_day, self.list(), z).values())
+        runs = [r for r in runs if (workflow_id is None or r.get("workflow_id") == workflow_id)
+                and (status is None or r.get("status") == status)]
+        counts = {"all": len(runs), MANUAL: sum(r["origin"] == MANUAL for r in runs),
+                  AUTOMATIC: sum(r["origin"] == AUTOMATIC for r in runs)}
+        if origin:
+            runs = [r for r in runs if r["origin"] == origin]
+
+        def started(r: dict[str, Any]) -> float:
+            try:
+                return datetime.fromisoformat(r["started_at"]).timestamp()
+            except (KeyError, TypeError, ValueError):
+                return 0.0
+        runs.sort(key=lambda r: (started(r), str(r.get("id"))), reverse=True)
+        return {"start": first_day.isoformat(), "end": last_day.isoformat(), "total": len(runs), "offset": offset,
+                "limit": limit, "runs": runs[offset:offset + limit], "counts": counts}
+
+    def _range_runs(self, first_day: Any, last_day: Any, wfs: list[dict[str, Any]], z: Any) -> dict[str, dict[str, Any]]:
+        """The runs that started on the local days ``first_day`` .. ``last_day`` (both included), by id: the
+        history lines, plus runs still going (or from before the history existed) from the per-workflow run
+        lists. Each carries its origin (inferred for older lines), trigger node name and duration."""
+        d0 = datetime.combine(first_day, datetime.min.time(), tzinfo=z)
+        d1 = datetime.combine(last_day + timedelta(days=1), datetime.min.time(), tzinfo=z)
+        by_id = {w["id"]: w for w in wfs}
+        runs: dict[str, dict[str, Any]] = {}
+        for i in range((last_day - first_day).days + 1):
+            try:
+                lines = self._history_file((first_day + timedelta(days=i)).isoformat()).read_text(encoding="utf-8").splitlines()
+            except OSError:
+                continue
+            for ln in lines:
                 try:
                     r = json.loads(ln)
+                    if not isinstance(r, dict) or not isinstance(r.get("id"), str) or not isinstance(r.get("started_at"), str):
+                        continue  # not a run line (a damaged or hand-edited file)
                     r["origin"] = origin_of(r)  # lines written before origins existed
                     r.setdefault("trigger_node", None)
                     runs[r["id"]] = r
-                except (ValueError, KeyError):
+                except (ValueError, KeyError, TypeError):
                     continue
-        except OSError:
-            pass
         # Runs still going (or from before the history existed) come from the per-workflow run lists.
         for w in wfs:
             for r in self.runs(w["id"]):
                 try:
                     started = self._local(r["started_at"])
-                except (KeyError, ValueError):
+                except (KeyError, ValueError, TypeError):
                     continue
                 if d0 <= started < d1 and (r["id"] not in runs or r["status"] == "running"):
                     runs[r["id"]] = self._summary(w["name"], r)
         for r in runs.values():
-            r["workflow"] = names.get(r["workflow_id"], r.get("workflow"))
-        planned: list[dict[str, Any]] = []
+            w = by_id.get(r.get("workflow_id"))
+            r["workflow"] = w["name"] if w else r.get("workflow")
+            node = next((n for n in (w or {}).get("nodes") or [] if n.get("id") == r.get("trigger_node")), None)
+            r["trigger_node_name"] = (node_name(node) or None) if node else None
+            r["duration_seconds"] = self._duration(r)
+        return runs
+
+    @staticmethod
+    def _duration(run: dict[str, Any]) -> float | None:
+        """Seconds from start to finish; None while the run is going (or when a time can't be read)."""
+        try:
+            a = datetime.fromisoformat(run["started_at"])
+            b = datetime.fromisoformat(run["finished_at"]) if run.get("finished_at") else None
+        except (KeyError, TypeError, ValueError):
+            return None
+        if b is None:
+            return None
+        return round(max(0.0, (b - a).total_seconds()), 3)
+
+    def _monitor_waiting(self, wfs: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """``(listening, always)`` for the monitor: WHEN nodes that wait for a change, and Always on loops."""
         listening: list[dict[str, Any]] = []
-        ongoing: list[dict[str, Any]] = []  # Always on loops: they run all the time, so they aren't "planned"
-        if d1 > now:
-            start = max(d0, now)
-            for w in wfs:
-                if not w.get("enabled"):
+        ongoing: list[dict[str, Any]] = []
+        for w in wfs:
+            if not w.get("enabled"):
+                continue
+            if any(n.get("type") == "trigger.always" for n in w["nodes"]):
+                try:
+                    for st in self.always_status(w["id"]):
+                        node = next((n for n in w["nodes"] if n["id"] == st["node_id"]), {})
+                        ongoing.append({"workflow_id": w["id"], "workflow": w["name"], "node": node_name(node) or None,
+                                        **st})
+                except WorkflowError:
+                    pass
+            watches: list[dict[str, Any]] = []
+            if any(n.get("type") == "trigger.file" for n in w["nodes"]):
+                try:
+                    watches = self.watch_status(w["id"])
+                except WorkflowError:
+                    pass
+            repo_watches: list[dict[str, Any]] = []
+            if any(n.get("type") == "trigger.repo" for n in w["nodes"]):
+                try:
+                    repo_watches = self.repo_watch_status(w["id"])
+                except WorkflowError:
+                    pass
+            for n in w["nodes"]:
+                nd = n.get("data") or {}
+                base = {"workflow_id": w["id"], "workflow": w["name"], "node_id": n["id"]}
+                if n["type"] == "trigger.vault":
+                    listening.append({**base, "label": "When a note changes"})
                     continue
-                if any(n.get("type") == "trigger.always" for n in w["nodes"]):
-                    try:
-                        for st in self.always_status(w["id"]):
-                            node = next((n for n in w["nodes"] if n["id"] == st["node_id"]), {})
-                            ongoing.append({"workflow_id": w["id"], "workflow": w["name"], "node": node_name(node) or None,
-                                            **st})
-                    except WorkflowError:
-                        pass
-                watches: dict[str, list[dict[str, Any]]] = {}
-                if any(n.get("type") == "trigger.file" for n in w["nodes"]):
-                    try:
-                        watches[w["id"]] = self.watch_status(w["id"])
-                    except WorkflowError:
-                        pass
-                repo_watches: list[dict[str, Any]] = []
-                if any(n.get("type") == "trigger.repo" for n in w["nodes"]):
-                    try:
-                        repo_watches = self.repo_watch_status(w["id"])
-                    except WorkflowError:
-                        pass
-                for n in w["nodes"]:
-                    nd = n.get("data") or {}
-                    base = {"workflow_id": w["id"], "workflow": w["name"], "node_id": n["id"]}
-                    if n["type"] == "trigger.schedule":
-                        continue  # below, from planned()
-                    if n["type"] == "trigger.vault":
-                        listening.append({**base, "label": "When a note changes"})
-                    elif n["type"] == "trigger.repo":
-                        st = next((x for x in repo_watches if x["node_id"] == n["id"]), None)
-                        item = {**base, "kind": "repo", "node": node_name(n) or None,
-                                "label": repolib.describe(nd, st and st.get("repo")), "watch_seconds": repolib.watch_of(nd)}
-                        if st:
-                            item["state"] = st["state"]
-                            for k in ("warning", "last_checked_at", "next_check_at", "changed_at"):
-                                if st.get(k):
-                                    item[k] = st[k]
-                        listening.append(item)
-                    elif n["type"] == "trigger.file":
-                        st = next((x for x in watches.get(w["id"], []) if x["node_id"] == n["id"]), None)
-                        item = {**base, "kind": "file", "node": node_name(n) or None, "label": filelib.describe(nd, st and st["vault"]),
-                                "watch_seconds": filelib.watch_of(nd)}
-                        if st:
-                            item["state"] = st["state"]
-                            for k in ("warning", "last_checked_at", "next_check_at", "changed_at"):
-                                if st.get(k):
-                                    item[k] = st[k]
-                        listening.append(item)
-            planned.extend(self._compress(self.planned(start, d1, workflows=wfs)))
-        planned.sort(key=lambda p: p["at"])
-        return {"day": day, "today": now.strftime("%Y-%m-%d"),
-                "runs": sorted(runs.values(), key=lambda r: r["started_at"], reverse=True),
-                "planned": planned, "listening": listening, "ongoing": ongoing}
+                if n["type"] == "trigger.repo":
+                    st = next((x for x in repo_watches if x["node_id"] == n["id"]), None)
+                    item = {**base, "kind": "repo", "node": node_name(n) or None,
+                            "label": repolib.describe(nd, st and st.get("repo")), "watch_seconds": repolib.watch_of(nd)}
+                elif n["type"] == "trigger.file":
+                    st = next((x for x in watches if x["node_id"] == n["id"]), None)
+                    item = {**base, "kind": "file", "node": node_name(n) or None, "label": filelib.describe(nd, st and st["vault"]),
+                            "watch_seconds": filelib.watch_of(nd)}
+                else:
+                    continue
+                if st:
+                    item["state"] = st["state"]
+                    for k in ("warning", "last_checked_at", "next_check_at", "changed_at"):
+                        if st.get(k):
+                            item[k] = st[k]
+                listening.append(item)
+        return listening, ongoing
 
     @staticmethod
     def _step(node: dict, data: str, output: str, status: str) -> dict[str, Any]:
@@ -949,12 +1188,15 @@ class WorkflowService:
         return None
 
     def _run_node(self, wf: dict, node: dict, data: str, payload: str,
-                  ctx: RunContext | None = None) -> str | tuple[str, str]:
-        """Runs one step: returns its output (leaves from the "out" exit) or ``(output, exit)``.
+                  ctx: RunContext | None = None) -> str | tuple[str, str] | tuple[str, str, dict[str, str]]:
+        """Runs one step: returns its output (leaves from the "out" exit), ``(output, exit)`` or
+        ``(output, exit, extra)``: ``extra`` values are stored on the step and readable as ``{{node.<id>.<name>}}``.
         ``ctx`` is the run so far: earlier node outputs, variables and, for a join node, every input."""
         d = node.get("data") or {}
         vars = self._vars(wf, data, payload)
-        ctx = ctx or RunContext(payload, self._clock_value)
+        if ctx is None:
+            ctx = RunContext(payload, self._clock_value)
+            ctx.global_vars = self.variables.values
         kind = node["type"]
         if kind == "filter":
             needle = (d.get("contains") or "").strip()
@@ -962,44 +1204,39 @@ class WorkflowService:
             if hit == bool(d.get("negate")):
                 raise Stop(f"Stopped: the input {'contains' if d.get('negate') else 'does not contain'} “{needle}”" if needle else "Stopped: empty input")
             return data
+        if kind == "op.if":
+            try:
+                ok, _details = condlib.evaluate(d, lambda t: render(t, vars, ctx, missing=[]))
+            except condlib.ConditionError as e:
+                raise WorkflowError(f"{node_name(node) or 'IF'}: {e}") from None
+            return data, ("true" if ok else "false")
+        if kind == "op.case":
+            try:
+                matched, _details = caselib.evaluate(d, lambda t: render(t, vars, ctx, missing=[]))
+            except condlib.ConditionError as e:
+                raise WorkflowError(f"{node_name(node) or 'CASE'}: {e}") from None
+            return data, ("true" if matched else "false"), {"case": caselib.label_of(matched)}
+        if kind == "op.aggregate":
+            return self._aggregate(wf, node, vars, ctx)
+        if kind == "op.set_var":
+            return self._set_var(wf, node, vars, ctx)
         if kind == "agent":
-            if not self.echoes or not d.get("echo_id"):
-                raise WorkflowError("Pick the echo (agent) for this step")
-            template = d.get("prompt") or "{{input}}"
-            prompt = render(template, vars, ctx)
-            if "{{input}}" not in template.replace(" ", "") and data.strip():
-                prompt += f"\n\n---\nInput from the previous step:\n\n{data}"
-            folder = self._folder(d.get("folder"))
-            extra = (f"You are running as a step of the BRAIN2 workflow “{wf['name']}”."
-                     + (f" Work in this folder: {folder}" if folder else "")
-                     + " Answer with the result only: it is passed to the next step.")
-            res = self.echoes.run(d["echo_id"], prompt, cwd=folder, extra=extra, wait=True, timeout=3600)
-            if res.get("code") not in (None, 0):
-                raise WorkflowError(f"The agent stopped with exit code {res['code']}")
-            return res.get("output") or ""
+            return self._ask_step(wf, node, data, vars, ctx)
         if kind == "vault.write":
-            if not self.vaults or not d.get("vault_id"):
-                raise WorkflowError("Pick the vault to write to")
-            path = render(d.get("path") or "Workflow output {{date}}.md", vars, ctx).strip().lstrip("/")
-            if not path.endswith(".md") and "." not in Path(path).name:
-                path += ".md"
-            text = render(d.get("content") or "{{input}}", vars, ctx)
-            mode = d.get("mode") or "append"
-            if mode == "append":
-                try:
-                    old = self.vaults.read_file(d["vault_id"], path).get("content") or ""
-                except Exception:  # noqa: BLE001 - new file
-                    old = ""
-                text = (old.rstrip("\n") + "\n\n" + text) if old.strip() else text
-            self._write_doc(wf, d["vault_id"], path, text)
-            return text if mode != "append" else render(d.get("content") or "{{input}}", vars, ctx)
+            return self._write_step(wf, node, vars, ctx)
+        if kind == "doc.update":
+            return self._update_step(wf, node, vars, ctx)
+        if kind == "terminal.run" or (kind == "repo.command" and not termlib.is_legacy(kind, d)):
+            return self._terminal_step(wf, node, vars, ctx)
         if kind == "repo.command":
             if not self.repos or not d.get("repo_id") or not (d.get("command") or "").strip():
                 raise WorkflowError("Pick the repo and the command to run")
-            res = self.repos.run_in_repo(d["repo_id"], render(d["command"], vars, ctx))
+            env = self._step_env(ctx)
+            more = {"env": env} if env else {}
+            res = self.repos.run_in_repo(d["repo_id"], render(d["command"], vars, ctx), **more)
             if res.get("code"):
                 raise WorkflowError(res.get("error") or f"The command stopped with exit code {res['code']}")
-            return res.get("output") or ""
+            return termlib.cap(termlib.clean_output(res.get("output") or "", res.get("job_id"))), DEFAULT_EXIT, {"code": "0"}
         if kind == "do.beep":
             # Publish and finish at once: the app plays the sound, the step never waits for it.
             message = render(d.get("message") or "", vars, ctx) if d.get("message") else ""
@@ -1020,6 +1257,481 @@ class WorkflowService:
             self.publish(ev)
             return openlib.output(ev)
         raise WorkflowError(f"{kind} can't run as a step")
+
+    def _terminal_folder(self, d: dict[str, Any], label: str, vars: dict[str, str], ctx: RunContext) -> str:
+        """Where a Run in terminal step runs: its vault, repo or folder path; the home folder when none is set."""
+        f = d["folder"]
+        if not f:
+            return str(Path.home())
+        try:
+            if f["kind"] == "vault":
+                if not self.vaults:
+                    raise WorkflowError(f"{label}: Vaults aren't available here")
+                return str(self.vaults.root(f["id"]))
+            if f["kind"] == "repo":
+                if not self.repos:
+                    raise WorkflowError(f"{label}: Repos aren't available here")
+                p = Path(self.repos.path(f["id"]))
+                if not p.is_dir():
+                    raise WorkflowError(f"{label}: The repo's folder is missing: {p}")
+                return str(p)
+            return str(termlib.resolve_path(render(f["path"], vars, ctx)))
+        except WorkflowError:
+            raise
+        except termlib.RunTerminalError as e:
+            raise WorkflowError(f"{label}: {e}") from None
+        except Exception as e:  # noqa: BLE001 - a vault / repo that was removed
+            what = "vault" if f["kind"] == "vault" else "repo"
+            if getattr(e, "status", None) == 404 or "not found" in str(e).lower():
+                raise WorkflowError(f"{label}: The {what} picked as the folder doesn't exist any more") from None
+            raise WorkflowError(f"{label}: {e}") from None
+
+    def _term_lock(self, key: str) -> threading.Lock:
+        with self._lock:
+            return self._term_locks.setdefault(key, threading.Lock())
+
+    def _terminal_step(self, wf: dict, node: dict, vars: dict[str, str],
+                       ctx: RunContext) -> tuple[str, str, dict[str, str]]:
+        """Run in terminal (runterm.py): types the command into a visible terminal (the workflow's, a new one or
+        the repo's) in the step's folder, with the run's variables exported first, and waits for its exit code
+        (at most the node's timeout, its turn in a busy terminal included). The output is what the command
+        printed; a non-zero exit code fails the step unless the node allows it."""
+        label = node_name(node) or "Run in terminal"
+        try:
+            d = termlib.normalize(dict(node.get("data") or {}))
+        except termlib.RunTerminalError as e:
+            raise WorkflowError(f"{label}: {e}") from None
+        command = render(d["command"], vars, ctx).strip()
+        if not command:
+            raise WorkflowError(f"{label}: Type the command to run")
+        folder = self._terminal_folder(d, label, vars, ctx)
+        mode = d["terminal"]
+        try:
+            if mode == "repo":
+                if not self.repos:
+                    raise WorkflowError(f"{label}: Repos aren't available here")
+                repo_id = d["folder"]["id"]
+                key = f"repo:{repo_id}"
+                term = self.repos.terminal_for(repo_id, folder, self.repos.name(repo_id))
+            else:
+                if not self.terminals:
+                    raise WorkflowError(f"{label}: Terminals aren't available here")
+                key = termlib.terminal_key(wf["id"], mode, ctx.run_id or uuid.uuid4().hex[:8], node["id"])
+                term = self.terminals.create(cwd=folder, title=termlib.terminal_title(wf["name"], mode, label), key=key)
+        except WorkflowError:
+            raise
+        except Exception as e:  # noqa: BLE001 - a terminal that can't start
+            raise WorkflowError(f"{label}: The terminal could not start: {e}") from None
+        timeout = d["timeout_min"] * termlib.SECONDS_PER_MINUTE
+        deadline = time.monotonic() + timeout
+        stop = ctx.stop
+        lock = self._term_lock(key)
+        while not lock.acquire(timeout=min(0.25, max(0.0, deadline - time.monotonic()))):
+            if stop is not None and stop.is_set():
+                raise Stop("Stopped while waiting for the terminal")
+            if time.monotonic() >= deadline:
+                raise WorkflowError(f"{label}: The terminal was busy with another step for "
+                                    f"{asklib.duration(timeout)} (the timeout): the command never ran")
+        try:
+            env = self._step_env(ctx)
+            try:
+                job = term.run(command, cwd=folder, env=env or None)
+            except Exception as e:  # noqa: BLE001 - a closed terminal, a shell that can't run commands
+                raise WorkflowError(f"{label}: {e}") from None
+            while True:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    termlib.interrupt(term, job)
+                    end = asklib.tail(termlib.partial(term, job))
+                    raise WorkflowError(f"{label}: The command did not finish within {asklib.duration(timeout)} "
+                                        "(the timeout) and was interrupted"
+                                        + (f". Last lines of its output:\n{end}" if end else ""))
+                try:
+                    res = job.future.result(timeout=min(0.25, left))
+                    break
+                except FutureTimeout:
+                    if stop is not None and stop.is_set():
+                        termlib.interrupt(term, job)
+                        raise Stop("Stopped: the command was interrupted") from None
+        finally:
+            lock.release()
+        if mode == "repo" and self.repos:
+            try:
+                self.repos.publish({"type": "repo.changed", "repo_id": d["folder"]["id"]})
+            except Exception:  # noqa: BLE001 - only a refresh hint
+                pass
+        code = res.get("code")
+        code = code if isinstance(code, int) else 1
+        output = termlib.cap(termlib.clean_output(res.get("output") or "", getattr(job, "id", None)))
+        if code != 0 and d["fail_on_nonzero"]:
+            end = asklib.tail(output)
+            msg = f"{label}: The command stopped with exit code {code}"
+            raise WorkflowError(f"{msg}. Last lines of its output:\n{end}" if end else f"{msg} (it printed nothing)")
+        extra = {"code": str(code), "folder": folder, "terminal_id": str(getattr(term, "id", "") or ""),
+                 "command": command[:2000]}
+        return output, DEFAULT_EXIT, {k: v for k, v in extra.items() if v}
+
+    def _echo_info(self, echo_id: str, label: str) -> dict[str, Any] | None:
+        """The echo a step asks (name, kind), or None when the echo service can't tell (test doubles)."""
+        get = getattr(self.echoes, "get", None)
+        if get is None:
+            return None
+        try:
+            return get(echo_id)
+        except Exception as e:  # noqa: BLE001 - EchoNotFound (404) and unreadable echo folders
+            if getattr(e, "status", None) == 404:
+                raise WorkflowError(f"{label}: The echo picked for this step doesn't exist any more") from None
+            raise WorkflowError(f"{label}: {e}") from None
+
+    def _ask_step(self, wf: dict, node: dict, data: str, vars: dict[str, str],
+                  ctx: RunContext) -> tuple[str, str, dict[str, str]]:
+        """Ask an echo (askecho.py): renders the prompt, gives the echo the run's variables and the workflow
+        context, waits (at most the node's timeout, a busy terminal echo's queue included) and passes its answer
+        on. A non-zero exit code fails the step with the end of the echo's output."""
+        label = node_name(node) or "Ask an echo"
+        try:
+            d = asklib.normalize(dict(node.get("data") or {}))
+        except asklib.AskEchoError as e:
+            raise WorkflowError(f"{label}: {e}") from None
+        if not self.echoes or not d["echo_id"]:
+            raise WorkflowError(f"{label}: Pick the echo for this step")
+        info = self._echo_info(d["echo_id"], label)
+        name = (info or {}).get("name") or "The echo"
+        template = d["prompt"]
+        prompt = render(template, vars, ctx)
+        if "{{input}}" not in template.replace(" ", "") and data.strip():
+            prompt += f"\n\n---\nInput from the previous step:\n\n{data}"
+        if not prompt.strip():
+            raise WorkflowError(f"{label}: The prompt is empty (and so is the input)")
+        folder = self._folder(d["folder"])
+        extra = asklib.context_text(wf["name"], label, folder=folder)
+        env = self._step_env(ctx)
+        more: dict[str, Any] = {"env": env} if env else {}  # only when needed: echo services without them still work
+        if d["output"] == "last":
+            more["last"] = True
+        timeout = d["timeout_min"] * asklib.SECONDS_PER_MINUTE
+        try:
+            res = self.echoes.run(d["echo_id"], prompt, cwd=folder, extra=extra, wait=True, timeout=timeout, **more)
+        except Exception as e:  # noqa: BLE001 - echo errors (timeouts, API refusals, missing CLI) end the step
+            raise WorkflowError(f"{label}: {e}") from None
+        output = res.get("output") or ""
+        if res.get("code") not in (None, 0):
+            raise WorkflowError(asklib.exit_error(label, name, res["code"], output))
+        kind = res.get("kind") or (info or {}).get("kind") or ""
+        out: dict[str, str] = {"echo_id": d["echo_id"], "echo": name if info else "", "echo_kind": kind}
+        if res.get("terminal_id"):
+            out["terminal_id"] = str(res["terminal_id"])
+        return output, DEFAULT_EXIT, {k: v for k, v in out.items() if v}
+
+    def _write_step(self, wf: dict, node: dict, vars: dict[str, str],
+                    ctx: RunContext) -> str | tuple[str, str, dict[str, str]]:
+        """Write a doc (writedoc.py): renders folder, name and content and writes the note. Nodes from before
+        wave 4 (path + mode) run exactly as they always did."""
+        d = node.get("data") or {}
+        label = node_name(node) or "Write a doc"
+        if not self.vaults or not d.get("vault_id"):
+            raise WorkflowError("Pick the vault to write to")
+        vid = d["vault_id"]
+        if doclib.is_legacy(d):
+            path = render(d.get("path") or doclib.LEGACY_PATH, vars, ctx).strip().lstrip("/")
+            if not path.endswith(".md") and "." not in Path(path).name:
+                path += ".md"
+            text = render(d.get("content") or "{{input}}", vars, ctx)
+            mode = d.get("mode") or "append"
+            if mode == "append":
+                try:
+                    old = self.vaults.read_file(vid, path).get("content") or ""
+                except Exception:  # noqa: BLE001 - new file
+                    old = ""
+                text = (old.rstrip("\n") + "\n\n" + text) if old.strip() else text
+            self._write_doc(wf, vid, path, text)
+            return text if mode != "append" else render(d.get("content") or "{{input}}", vars, ctx)
+        try:
+            t = doclib.target(doclib.normalize(dict(d)), lambda s: render(s, vars, ctx))
+        except doclib.WriteDocError as e:
+            raise WorkflowError(f"{label}: {e}") from None
+        root = self.vaults.root(vid)
+        path, text, mode = t["path"], t["content"], t["if_exists"]
+        exists = lambda rel: (root / rel).exists()  # noqa: E731
+        action = "created"
+        if exists(path):
+            if (root / path).is_dir():
+                raise WorkflowError(f"{label}: “{path}” is a folder")
+            if mode == "fail":
+                raise WorkflowError(f"{label}: “{path}” already exists (the step is set to stop when the note exists)")
+            if mode == "new_copy":
+                try:
+                    path = doclib.free_copy(path, exists)
+                except doclib.WriteDocError as e:
+                    raise WorkflowError(f"{label}: {e}") from None
+                action = "copy"
+            elif mode == "overwrite":
+                action = "replaced"
+            else:  # append: the older behaviour
+                try:
+                    old = self.vaults.read_file(vid, path).get("content") or ""
+                except Exception:  # noqa: BLE001 - unreadable as text: replaced like before
+                    old = ""
+                text = (old.rstrip("\n") + "\n\n" + text) if old.strip() else text
+                action = "appended"
+        try:
+            self._write_doc(wf, vid, path, text, create_only=action in ("created", "copy"))
+        except Exception as e:  # noqa: BLE001 - vault errors (bad name, created meanwhile) read as the step's error
+            raise WorkflowError(f"{label}: {e}") from None
+        output = t["content"] if mode == doclib.APPEND else path
+        return output, DEFAULT_EXIT, {"path": path, "vault_id": vid, "written": action}
+
+    def _update_step(self, wf: dict, node: dict, vars: dict[str, str],
+                     ctx: RunContext) -> tuple[str, str, dict[str, str]]:
+        """Update a doc (updatedoc.py): renders the path, heading and content and rewrites the note in place (or
+        creates it when it is missing and the node allows it). The output is the path updated."""
+        label = node_name(node) or "Update a doc"
+        if not self.vaults or not (node.get("data") or {}).get("vault_id"):
+            raise WorkflowError("Pick the vault of the note")
+        try:
+            d = updlib.normalize(dict(node.get("data") or {}))
+            t = updlib.target(d, lambda s: render(s, vars, ctx))
+        except updlib.UpdateDocError as e:
+            raise WorkflowError(f"{label}: {e}") from None
+        vid, path = d["vault_id"], t["path"]
+        try:
+            p = self.vaults.abs_path(vid, path)
+        except Exception as e:  # noqa: BLE001 - missing vault, path escaping it
+            raise WorkflowError(f"{label}: {e}") from None
+        try:
+            if p.is_dir():
+                raise updlib.UpdateDocError(f"“{path}” is a folder")
+            if p.is_file():
+                old = updlib.decode(p.read_bytes())
+                text = updlib.apply(old, t["action"], t["content"], t["heading"], t["spacing"], t["if_heading_missing"])
+                written = "unchanged" if text == old else "updated"
+            elif t["create_if_missing"]:
+                old, text, written = None, updlib.created_text(t["action"], t["content"], t["heading"]), "created"
+            else:
+                raise updlib.UpdateDocError(f"“{path}” doesn't exist (the step is set not to create it)")
+        except updlib.UpdateDocError as e:
+            raise WorkflowError(f"{label}: {e}") from None
+        if written != "unchanged":
+            try:
+                self._write_doc(wf, vid, path, text, create_only=old is None)
+            except Exception as e:  # noqa: BLE001 - vault errors (bad name, created meanwhile) read as the step's error
+                raise WorkflowError(f"{label}: {e}") from None
+        return path, DEFAULT_EXIT, {"path": path, "vault_id": vid, "written": written, "action": t["action"]}
+
+    def _step_env(self, ctx: RunContext) -> dict[str, str]:
+        """The variables a terminal step gets: the global ones (any run), then this run's (which win)."""
+        try:
+            env = self.variables.values()
+        except Exception:  # noqa: BLE001 - an unreadable store never stops a step
+            env = {}
+        return {**env, **ctx.vars}
+
+    def _set_var(self, wf: dict, node: dict, vars: dict[str, str], ctx: RunContext) -> tuple[str, str, dict[str, str]]:
+        """SET VARIABLE: renders the value, keeps it in the run (and the global store for scope global); the
+        input goes on unchanged."""
+        label = node_name(node) or "SET VARIABLE"
+        try:
+            d = varlib.normalize(dict(node.get("data") or {}))
+            name = varlib.check_name(d["name"])
+            value = varlib.check_value(render(d["value"], vars, ctx))
+        except varlib.VarError as e:
+            raise WorkflowError(f"{label}: {e}") from None
+        ctx.vars[name] = value
+        if d["scope"] == "global":
+            self.variables.set(name, value, workflow_id=wf.get("id"), workflow=wf.get("name"), node_id=node["id"])
+        return vars["input"], DEFAULT_EXIT, {"variable": name, "value": value[:2000], "scope": d["scope"]}
+
+    def variables_list(self) -> dict[str, Any]:
+        """The global variables (GET /api/workflows/vars)."""
+        return {"vars": self.variables.list()}
+
+    def variable_delete(self, name: str) -> None:
+        if not self.variables.delete(name):
+            raise WorkflowNotFound(f"No global variable named {name}")
+
+    @staticmethod
+    def _incoming(wf: dict, node_id: str) -> list[str]:
+        """The nodes connected into ``node_id``, in connection (edge) order, each once."""
+        return list(dict.fromkeys(e["source"] for e in wf["edges"] if e["target"] == node_id))
+
+    def _aggregate(self, wf: dict, node: dict, vars: dict[str, str], ctx: RunContext,
+                   data: dict[str, Any] | None = None) -> str:
+        """AGGREGATE TEXT: ``ctx.inputs`` (from ``ctx.input_sources``) combined into one text (aggregate.py)."""
+        d = agglib.normalize(dict(data if data is not None else (node.get("data") or {})))
+        nodes = {n["id"]: n for n in wf["nodes"]}
+        sources = list(ctx.input_sources) or [""] * len(ctx.inputs)
+        parts = list(zip(sources, ctx.inputs))
+        names = {s: agglib.label_of(nodes.get(s), s) for s in sources}
+        text, count = agglib.combine(parts, d, self._incoming(wf, node["id"]), names)
+        if not d["template"].strip():
+            return text
+        return render(d["template"], {**vars, "inputs": text, "count": str(count)}, ctx)
+
+    def aggregate_preview(self, wid: str, node_id: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
+        """AGGREGATE TEXT inspector preview: the text the node would build from the latest run. Each connected node
+        gives its latest output in that run (``sample: false``), or a placeholder when it didn't run (``sample:
+        true``). "arrival" order uses the order those nodes finished. Nothing is stored."""
+        wf = self.get(wid)
+        nodes = {n["id"]: n for n in wf["nodes"]}
+        node = nodes.get(node_id) or {"id": node_id, "type": "op.aggregate", "data": {}}
+        d = data if data is not None else (node.get("data") or {})
+        if not isinstance(d, dict):
+            raise WorkflowError("The settings must be an object")
+        try:
+            d = agglib.normalize(dict(d))
+        except agglib.AggregateError as e:
+            return {"run_id": None, "text": "", "parts": [], "error": str(e)}
+        runs = [r for r in self.runs(wid) if r.get("steps")]
+        incoming = self._incoming(wf, node_id)
+        run = next((r for r in runs if any(s.get("node_id") in incoming for s in r["steps"])), None)
+        payload = str(run["steps"][0].get("output") or "") if run else ""
+        ctx = RunContext(payload, self._clock_value, dict(run.get("trigger_data") or {}) if run else None)
+        got: dict[str, tuple[int, str]] = {}  # source -> (finish position, latest output)
+        for i, st in enumerate(run["steps"] if run else []):
+            if st.get("status") != "done":
+                continue
+            n = nodes.get(st.get("node_id")) or {"id": st.get("node_id"), "data": {}}
+            ctx.record(n, str(st.get("output") or ""), st.get("exit") or DEFAULT_EXIT)
+            if st.get("node_id") in incoming:
+                got[st["node_id"]] = (i, str(st.get("output") or ""))
+        parts: list[dict[str, Any]] = []
+        for pos, s in enumerate(incoming):
+            name = agglib.label_of(nodes.get(s), s)
+            if s in got:
+                parts.append({"node_id": s, "name": name, "text": got[s][1], "sample": False, "at": got[s][0]})
+            else:
+                parts.append({"node_id": s, "name": name, "text": f"(the output of {name})", "sample": True,
+                              "at": 10_000 + pos})
+        arrival = sorted(parts, key=lambda p: p["at"])
+        ctx.inputs = [p["text"] for p in arrival]
+        ctx.input_sources = [p["node_id"] for p in arrival]
+        vars = self._vars(wf, "\n\n".join(ctx.inputs), payload)
+        text = self._aggregate(wf, node, vars, ctx, d)
+        for p in parts:
+            p.pop("at")
+        return {"run_id": run["id"] if run else None, "run_started_at": run.get("started_at") if run else None,
+                "text": text[:20_000], "parts": parts, "error": None if incoming else "Connect nodes into this AGGREGATE TEXT"}
+
+    def condition_preview(self, wid: str, node_id: str | None = None, data: dict[str, Any] | None = None,
+                          input: str | None = None) -> dict[str, Any]:
+        """Evaluates IF conditions (``data``, default: the stored node's) against the latest run of the workflow,
+        for the condition builder's live preview. ``{{input}}`` is what reached the node in that run (or, when it
+        didn't run, the latest output of a node connected into it); ``input`` overrides it. Node references read
+        that run's step outputs. Nothing is stored."""
+        wf = self.get(wid)
+        nodes = {n["id"]: n for n in wf["nodes"]}
+        if data is None:
+            node = nodes.get(node_id or "")
+            if not node:
+                raise WorkflowError("This node isn't saved yet")
+            data = node.get("data") or {}
+        if not isinstance(data, dict):
+            raise WorkflowError("The conditions must be an object")
+        runs = [r for r in self.runs(wid) if r.get("steps")]
+        run = next((r for r in runs if any(s.get("node_id") == node_id for s in r["steps"])), runs[0] if runs else None)
+        steps = run["steps"] if run else []
+        payload = str(steps[0].get("output") or "") if steps else ""
+        tdata = dict(run.get("trigger_data") or {}) if run else {}
+        if tdata:
+            tdata.setdefault("content", payload)
+        ctx = RunContext(payload, self._clock_value, tdata)
+        incoming = {e["source"] for e in wf["edges"] if e["target"] == node_id}
+        got_input: str | None = None
+        fallback: str | None = None
+        for st in steps:
+            if st.get("status") != "done":
+                if st.get("node_id") == node_id:
+                    got_input = str(st.get("input") or "")
+                continue
+            n = nodes.get(st.get("node_id")) or {"id": st.get("node_id"), "data": {}}
+            ctx.record(n, str(st.get("output") or ""), st.get("exit") or DEFAULT_EXIT,
+                       {"case": str(st["case"])} if "case" in st else None)
+            if st.get("node_id") == node_id:
+                got_input = str(st.get("input") or "")
+            elif st.get("node_id") in incoming:
+                fallback = str(st.get("output") or "")
+        value = input if input is not None else (got_input if got_input is not None else (fallback or ""))
+        vars = self._vars(wf, value, payload)
+        out: dict[str, Any] = {"run_id": run["id"] if run else None, "run_started_at": run.get("started_at") if run else None,
+                               "input": value[:2000], "result": None, "error": None, "conditions": []}
+        is_case = "cases" in data or (nodes.get(node_id or "") or {}).get("type") == "op.case"
+        if is_case:
+            return self._case_preview(out, data, vars, ctx)
+        try:
+            conds = condlib.conditions_of(data)
+            match = condlib.match_of(data)
+        except condlib.ConditionError as e:
+            out["error"] = str(e)
+            return out
+        out["match"] = match
+        out.update(self._conditions_preview(conds, match, vars, ctx))
+        if not conds:
+            out["error"] = "Add a condition to this IF"
+        return out
+
+    @staticmethod
+    def _conditions_preview(conds: list[dict[str, Any]], match: str, vars: dict[str, str],
+                            ctx: RunContext) -> dict[str, Any]:
+        """``{conditions, result, error}`` of one group of conditions (rendered values, per-condition results)."""
+        items: list[dict[str, Any]] = []
+        results: list[bool] = []
+        for c in conds:
+            missing: list[str] = []
+            left = render(c["left"], vars, ctx, missing=missing)
+            right = render(c["right"], vars, ctx, missing=missing) if condlib.takes_right(c["op"]) else ""
+            item: dict[str, Any] = {"left": left[:2000], "op": c["op"], "right": right[:2000], "result": None}
+            if missing:
+                item["missing"] = sorted(set(missing))
+            try:
+                item["result"] = condlib.compare(left, c["op"], right, c["case_sensitive"])
+                results.append(item["result"])
+            except condlib.ConditionError as e:
+                item["error"] = str(e)
+            items.append(item)
+        errors = [c["error"] for c in items if c.get("error")]
+        out: dict[str, Any] = {"conditions": items, "result": None, "error": None}
+        if not conds:
+            out["error"] = "Add a condition"
+        elif errors:
+            out["error"] = errors[0]
+        else:
+            out["result"] = all(results) if match == "all" else any(results)
+        return out
+
+    def _case_preview(self, out: dict[str, Any], data: dict[str, Any], vars: dict[str, str],
+                      ctx: RunContext) -> dict[str, Any]:
+        """CASE preview: every case evaluated (``cases``: label, mode, result, error, conditions, ``skipped`` for the
+        cases a ``first`` match never reaches), the matched labels and the overall TRUE / FALSE."""
+        try:
+            cases = caselib.cases_of(data)
+            match = caselib.match_of(data)
+        except condlib.ConditionError as e:
+            out["error"] = str(e)
+            return out
+        out.update(match=match, cases=[], matched=[], case="")
+        decided = True
+        for c in cases:
+            item = {"label": c["label"], "mode": c["mode"],
+                    **self._conditions_preview(c["conditions"], c["mode"], vars, ctx)}
+            if not c["conditions"]:
+                item["error"] = f"{c['label']}: add a condition to this case"
+            elif item["error"]:
+                item["error"] = f"{c['label']}: {item['error']}"
+            reached = decided and not (match == "first" and out["matched"])
+            if not reached:
+                item["skipped"] = True
+            elif item["error"]:
+                decided = False  # the run would fail here
+                out["error"] = out["error"] or item["error"]
+            elif item["result"]:
+                out["matched"].append(c["label"])
+            out["cases"].append(item)
+        if not cases:
+            out["error"] = "Add a case to this CASE"
+        elif decided:
+            out["result"] = bool(out["matched"])
+            out["case"] = caselib.label_of(out["matched"])
+        return out
 
     # ------------------------------------------------------------ pause (menu bar / tray)
     def is_paused(self) -> bool:
@@ -1197,9 +1909,11 @@ class WorkflowService:
             if gone:
                 self._write_state()
 
-    def planned(self, start: datetime, end: datetime, workflows: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    def planned(self, start: datetime, end: datetime, workflows: list[dict[str, Any]] | None = None,
+                limit: int | None = PLANNED_LIMIT) -> list[dict[str, Any]]:
         """Every scheduled run of the enabled workflows in ``[start, end)``, sorted by time. ``at`` is on the
-        computer's timezone; ``clock_id`` / ``cron`` / ``interval`` say where it comes from."""
+        computer's timezone; ``clock_id`` / ``clock`` / ``cron`` / ``interval`` say where it comes from.
+        ``limit`` = most runs per node (None: all of them, for the monitor's ranges of at most 42 days)."""
         if start.tzinfo is None or end.tzinfo is None:
             raise WorkflowError("start and end need a timezone")
         osz = self._os_zone()
@@ -1216,7 +1930,7 @@ class WorkflowService:
             if a >= end:
                 continue
             if spec.cron:
-                times = cronlib.occurrences(spec.cron, a, end, tz=z, limit=PLANNED_LIMIT)
+                times = cronlib.occurrences(spec.cron, a, end, tz=z, limit=limit)
             else:
                 step = timedelta(minutes=spec.interval or 60)
                 t = self._last_fired(f"{w['id']}:{n['id']}") or self.clock()
@@ -1224,14 +1938,14 @@ class WorkflowService:
                 if t < a:
                     t += step * -(-(a - t) // step)
                 times = []
-                while t < end and len(times) < PLANNED_LIMIT:
+                while t < end and (limit is None or len(times) < limit):
                     times.append(t)
                     t += step
             label = spec.label + (f" ({clock_name})" if clock_name else "")
             for t in times:
                 item = {"workflow_id": w["id"], "workflow": w.get("name"), "node_id": n["id"], "node": node_name(n),
                         "at": t.astimezone(osz).isoformat(), "label": label, "clock_id": spec.clock_id,
-                        "cron": spec.cron, "interval": spec.interval}
+                        "clock": clock_name or "OS clock", "cron": spec.cron, "interval": spec.interval}
                 if warning:
                     item["warning"] = warning
                 out.append(item)
@@ -1242,13 +1956,13 @@ class WorkflowService:
             if spec is None:
                 continue
             z, warning, clock_name = self._schedule_zone(spec.clock_id)
-            for at, ev, _key in self._calendar_fires(spec, z, start, end, limit=PLANNED_LIMIT):
+            for at, ev, _key in self._calendar_fires(spec, z, start, end, limit=limit):
                 label = calevlib.run_label(spec, ev.get("title"))
                 if spec.run_at == calevlib.CUSTOM and clock_name:
                     label += f" ({clock_name})"
                 item = {"workflow_id": w["id"], "workflow": w.get("name"), "node_id": n["id"], "node": node_name(n),
                         "at": at.astimezone(osz).isoformat(), "label": label, "kind": "calendar",
-                        "clock_id": spec.clock_id, "cron": spec.cron, "interval": None,
+                        "clock_id": spec.clock_id, "clock": clock_name or "OS clock", "cron": spec.cron, "interval": None,
                         "event_id": ev.get("id"), "event_title": ev.get("title") or "", "event_start": ev.get("start")}
                 if warning and spec.run_at == calevlib.CUSTOM:
                     item["warning"] = warning
@@ -1314,6 +2028,29 @@ class WorkflowService:
                 out.append({**g[0], "repeat": {"minutes": int(gaps.pop().total_seconds() // 60), "count": len(g)}})
             else:
                 out.extend(g)
+        return out
+
+    @staticmethod
+    def _collapse_dense(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """For the week / month monitor: a node's runs of one day become one entry when there are more than
+        ``DENSE_PER_DAY`` of them. ``repeat`` = ``{every, minutes, count, until}``: ``every`` (and ``minutes``,
+        its older name) is the usual spacing in minutes, ``count`` the runs that day, ``until`` the last one."""
+        groups: dict[tuple[str, str, Any, str], list[dict[str, Any]]] = {}
+        for p in items:
+            groups.setdefault((p["workflow_id"], p["node_id"], p.get("event_id"), p["day"]), []).append(p)
+        out: list[dict[str, Any]] = []
+        for g in groups.values():
+            if len(g) <= DENSE_PER_DAY:
+                out.extend(g)
+                continue
+            g.sort(key=lambda p: datetime.fromisoformat(p["at"]))
+            ts = [datetime.fromisoformat(p["at"]) for p in g]
+            gaps: dict[int, int] = {}
+            for x, y in zip(ts, ts[1:]):
+                m = max(1, round((y - x).total_seconds() / 60))
+                gaps[m] = gaps.get(m, 0) + 1
+            every = max(gaps.items(), key=lambda kv: (kv[1], -kv[0]))[0]  # the most common spacing (smallest on a tie)
+            out.append({**g[0], "repeat": {"every": every, "minutes": every, "count": len(g), "until": g[-1]["at"]}})
         return out
 
     def _scheduled_nodes(self, kinds: tuple[str, ...], workflows: list[dict[str, Any]] | None = None
@@ -1616,12 +2353,12 @@ class WorkflowService:
         except WorkflowError:
             pass
 
-    def _write_doc(self, wf: dict[str, Any], vault_id: str, path: str, text: str) -> None:
+    def _write_doc(self, wf: dict[str, Any], vault_id: str, path: str, text: str, create_only: bool = False) -> None:
         """A workflow step writes a vault file. File changed nodes of the same workflow that watch it move their
         baseline to the new content, so the workflow doesn't retrigger itself (other workflows still see the change)."""
         with self._watch_lock:
             self._own_writes[(vault_id, path)] = time.time()
-            self.vaults.write_file(vault_id, path, text)
+            self.vaults.write_file(vault_id, path, text, create_only=create_only)
             rel = filelib.norm_path(path)
             for n in wf.get("nodes") or []:
                 if n.get("type") != "trigger.file" or filelib.target_of(n.get("data") or {}) != (vault_id, rel):
