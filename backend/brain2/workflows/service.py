@@ -402,6 +402,7 @@ class WorkflowService:
         return sorted(out, key=lambda w: (w.get("sort_order", 0), str(w.get("name", "")).lower()))
 
     def list(self) -> list[dict[str, Any]]:
+        self.refresh_registry()  # schedule counts include workflow files that appeared on disk since the last tick
         out = self._workflows()
         counts = self.registry.counts()
         for wf in out:
@@ -423,12 +424,28 @@ class WorkflowService:
     def refresh_registry(self, force: bool = False) -> None:
         """Rebuild the registry from the workflow files when they changed on disk (startup, files changed
         outside the app, e.g. a sync); cheap when nothing changed (only the files are stat'ed)."""
-        sig = self._files_signature()
-        if not force and sig == self._files_sig:
+        if not force and self._files_signature() == self._files_sig:
             return
         with self._lock:
+            sig = self._files_signature()  # taken before the files are read: a change after it is seen next time
             self.registry.rebuild(self._workflows())
             self._files_sig = sig
+
+    def _note_own_write(self, wid: str) -> None:
+        """After the app saved or deleted one workflow file (and synced its registry entries), record that
+        one file's new state in the known signature, and only that file's: any other change on disk since
+        the last rebuild (a file pulled by a sync or copied in) still differs, so the next
+        refresh_registry() rebuilds for it. Call with the lock held."""
+        if self._files_sig is None:
+            return
+        name = f"{wid}.json"
+        known = [e for e in self._files_sig if e[0] != name]
+        try:
+            st = self._file(wid).stat()
+            known.append((name, st.st_mtime_ns, st.st_size))
+        except OSError:
+            pass  # deleted
+        self._files_sig = tuple(sorted(known))
 
     def monitor_schedules(self, workflow_id: str | None = None) -> list[dict[str, Any]]:
         """The registry's entries (optionally of one workflow), with the workflow and node names."""
@@ -631,7 +648,7 @@ class WorkflowService:
             wf["sort_order"] = len(self._workflows())
             self._save(wf)
             self.registry.sync(wf)
-            self._files_sig = self._files_signature()
+            self._note_own_write(wf["id"])
         self.publish({"type": "workflows.changed"})
         return wf
 
@@ -645,7 +662,7 @@ class WorkflowService:
             wf["updated_at"] = now_iso()
             self._save(wf)
             self.registry.sync(wf)
-            self._files_sig = self._files_signature()
+            self._note_own_write(wf["id"])
         self._wake.set()  # an Always on loop starts or stops at the next tick, not 20 s later
         self.publish({"type": "workflows.changed"})
         return wf
@@ -657,7 +674,7 @@ class WorkflowService:
         with self._lock:
             f.unlink()
             self.registry.remove(wid)
-            self._files_sig = self._files_signature()
+            self._note_own_write(wid)
         self._runs_file(wid).unlink(missing_ok=True)
         self._forget_schedules(wid)
         self.publish({"type": "workflows.changed"})

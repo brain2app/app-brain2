@@ -219,3 +219,52 @@ def test_entries_for_every_kind():
     assert got["f"]["interval_seconds"] == 60 and got["f"]["kind"] == "file"
     assert got["r"]["interval_seconds"] == M.MIN_INTERVAL_SECONDS
     assert got["c"]["cron"] == "0 7 * * *" and got["c"]["kind"] == "calendar"
+
+
+@pytest.mark.parametrize("action", ["create", "update", "delete"])
+def test_file_copied_in_survives_a_save_of_another_workflow(tmp_path, action):
+    """A workflow file that appears on disk (sync, copy) is registered even when the app saves or deletes
+    another workflow before the next scheduler tick: that save must not mark the new file as already seen."""
+    home = tmp_path / "home"
+    t = datetime(2026, 6, 1, 10, 5, 5, tzinfo=UTC)
+    svc = WorkflowService(home, lambda e: None, clock=lambda: t)
+    other = svc.create({"name": "Other"})
+    svc.refresh_registry()
+    make_wf_file(home, "0dd0dd0dd3aa", [
+        {"id": "s1", "type": "trigger.schedule", "data": {"every": "weekdays", "time": "08:30"}},
+        {"id": "s2", "type": "trigger.schedule", "data": {"cron": "* * * * *"}},
+    ])
+    if action == "create":
+        svc.create({"name": "Probe wf"})
+    elif action == "update":
+        svc.update(other["id"], {"name": "Other renamed"})
+    else:
+        svc.delete(other["id"])
+    counts = {w["id"]: w["schedule_count"] for w in svc.list()}
+    assert counts["0dd0dd0dd3aa"] == 2
+    assert [e["id"] for e in stored(home)["schedules"]] == ["0dd0dd0dd3aa:s1", "0dd0dd0dd3aa:s2"]
+    started = []
+    svc.start = lambda wid, nid=None, payload="", label="", wait=False, origin=None, warnings=None: started.append((wid, nid))
+    svc.tick()
+    assert started == [("0dd0dd0dd3aa", "s2")]
+
+
+def test_list_counts_schedules_of_a_file_that_appeared_on_disk(tmp_path):
+    home = tmp_path / "home"
+    svc = WorkflowService(home, lambda e: None)
+    make_wf_file(home, "0dd0dd0dd2aa", TWO_SCHEDULES)
+    assert {w["id"]: w["schedule_count"] for w in svc.list()} == {"0dd0dd0dd2aa": 2}
+
+
+def test_own_saves_do_not_rebuild_the_registry(tmp_path):
+    home = tmp_path / "home"
+    svc = WorkflowService(home, lambda e: None)
+    rebuilds = []
+    real = svc.registry.rebuild
+    svc.registry.rebuild = lambda wfs: rebuilds.append(1) or real(wfs)
+    wf = svc.create({"name": "A", "nodes": TWO_SCHEDULES})
+    svc.update(wf["id"], {"enabled": True})
+    svc.list()
+    svc.delete(svc.create({"name": "B"})["id"])
+    svc.refresh_registry()
+    assert rebuilds == []
