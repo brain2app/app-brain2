@@ -197,10 +197,12 @@ function createEventBridge({ baseUrl, token, onEvent, onOpen, WebSocketImpl = gl
 
 /**
  * Wires background mode into the Electron app. ``deps``: { app, BrowserWindow, Notification, shell, ipcMain,
- * createWindow, platform }. Returns the controller the main process (and the tray) use.
+ * createWindow, platform, onNotify }. ``onNotify(ev, { windows, visible })`` handles every ``workflow.notify``
+ * event (Beep a sound, Open a file) seen on the event stream; without it, a windowless app beeps and notifies here.
+ * Returns the controller the main process (and the tray) use.
  */
 function setupBackground(deps) {
-  const { app, Notification, shell, ipcMain, createWindow } = deps;
+  const { app, Notification, shell, ipcMain, createWindow, onNotify } = deps;
   const platform = deps.platform || process.platform;
   const windows = new Set(); // app windows (not the hidden PDF printer)
   const statusListeners = new Set();
@@ -362,8 +364,13 @@ function setupBackground(deps) {
       emitStatus();
       return;
     }
+    if (ev.type !== "workflow.notify") return;
+    if (onNotify) {
+      onNotify(ev, { windows: alive().length, visible: visible().length });
+      return;
+    }
     // An open window handles notifications itself (sound, open the file); only a windowless app notifies here.
-    if (ev.type === "workflow.notify" && visible().length === 0) notify(ev);
+    if (visible().length === 0) notify(ev);
   }
 
   /** Starts after the backend is up: reads the setting and listens to the live events. */

@@ -3,14 +3,16 @@
 // The backend publishes `workflow.notify` events. A BRAIN2 window plays them itself (WebAudio / <audio>) and
 // asks main to show the message as a native notification when it is hidden. Several windows (and main) all get
 // the event: the first one to claim its id plays it, so a beep never sounds twice.
-// When no window is open (e.g. macOS with every window closed, or background mode), main listens to the
-// backend's event stream itself and plays the OS beep + shows the message.
+// When no window can (none open, e.g. macOS with every window closed or background mode without a window; or only
+// hidden ones that did not claim it in time), main plays the OS beep + shows the message. Main hears the events
+// through background mode's event bridge (background.cjs, `onNotify`): one subscription for tray status and notify.
 const { BrowserWindow, Notification, ipcMain, shell } = require("electron");
 const { openInMain, registerOpenIpc } = require("./openfile.cjs");
 
 const MAX_REPEAT = 5;
 const BEEP_GAP_MS = 450;
 const claimed = new Set();
+let showWindow = null; // background.showWindow (shows a hidden window or creates one), set by registerNotifyIpc
 const claimOrder = [];
 
 /** True the first time an event id is claimed (by a window or by main); ids are remembered for a while. */
@@ -38,6 +40,10 @@ function showNotification(title, body) {
   if (!text.trim()) return false;
   const n = new Notification({ title: (typeof title === "string" && title.trim()) || "BRAIN2", body: text, silent: true });
   n.on("click", () => {
+    if (showWindow) {
+      showWindow();
+      return;
+    }
     const [win] = BrowserWindow.getAllWindows();
     if (win) {
       if (win.isMinimized()) win.restore();
@@ -59,56 +65,42 @@ function playInMain(ev, opts = {}) {
   return true;
 }
 
-const openWindows = () => BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed());
+/** How long a hidden window gets to claim an event before main plays it instead (a throttled or stalled page). */
+const HIDDEN_GRACE_MS = 1500;
 
-/** Listens to the backend's events while the app runs; acts only when no window is open. */
-function startNotifyBridge(getConfig, opts = {}) {
-  let ws = null;
-  let retry = 1000;
-  let stopped = false;
-  const connect = () => {
-    const cfg = getConfig();
-    if (stopped || !cfg || !cfg.baseUrl || typeof WebSocket !== "function") return;
-    const url = new URL(cfg.baseUrl.replace(/^http/, "ws") + "/api/events");
-    if (cfg.token) url.searchParams.set("token", cfg.token);
-    try {
-      ws = new WebSocket(url.toString());
-    } catch {
-      setTimeout(connect, retry);
-      return;
-    }
-    ws.onopen = () => (retry = 1000);
-    ws.onmessage = (m) => {
-      let ev;
-      try {
-        ev = JSON.parse(typeof m.data === "string" ? m.data : String(m.data));
-      } catch {
-        return;
-      }
-      if (ev && ev.type === "workflow.notify" && openWindows().length === 0) playInMain(ev, opts);
-    };
-    ws.onclose = () => {
-      if (!stopped) setTimeout(connect, (retry = Math.min(retry * 2, 15000)));
-    };
-    ws.onerror = () => undefined;
-  };
-  connect();
-  return () => {
-    stopped = true;
-    try {
-      ws && ws.close();
-    } catch {
-      /* already closed */
-    }
+/**
+ * Who plays a notify event, from the app windows that exist (`windows`) and those visible (`visible`):
+ *   - "main": no window at all (macOS with every window closed, background mode without a window): main right away;
+ *   - "fallback": only hidden windows (background mode, closed to the menu bar / tray): the window plays it (it
+ *     keeps running unthrottled), main plays it after a short grace if no window claimed it;
+ *   - "window": a visible window plays it.
+ */
+function notifyRoute({ windows, visible }) {
+  if (!windows) return "main";
+  if (!visible) return "fallback";
+  return "window";
+}
+
+/**
+ * The `onNotify` handler for background mode's event bridge (background.cjs): the main process's one subscription
+ * to the backend's live events also drives Beep a sound and Open a file when no window can.
+ */
+function createNotifyHandler(opts = {}, { setTimer = setTimeout, graceMs = HIDDEN_GRACE_MS } = {}) {
+  return (ev, counts) => {
+    if (!ev || ev.type !== "workflow.notify") return;
+    const route = notifyRoute(counts || {});
+    if (route === "main") playInMain(ev, opts);
+    else if (route === "fallback") setTimer(() => playInMain(ev, opts), graceMs);
   };
 }
 
 /** IPC for the renderer: claim an event, the OS beep, a native notification. */
-function registerNotifyIpc() {
+function registerNotifyIpc({ showWindow: show } = {}) {
+  if (typeof show === "function") showWindow = show;
   ipcMain.handle("brain2:notify-claim", (_e, id) => claim(id));
   ipcMain.handle("brain2:system-beep", (_e, repeat) => systemBeep(repeat));
   ipcMain.handle("brain2:show-notification", (_e, title, body) => showNotification(title, body));
   registerOpenIpc();
 }
 
-module.exports = { claim, playInMain, registerNotifyIpc, showNotification, startNotifyBridge, systemBeep };
+module.exports = { claim, createNotifyHandler, notifyRoute, playInMain, registerNotifyIpc, showNotification, systemBeep };

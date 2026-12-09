@@ -273,3 +273,42 @@ describe("setupBackground", () => {
     expect(bg.isOn()).toBe(false);
   });
 });
+
+describe("setupBackground onNotify", () => {
+  it("hands workflow.notify events to onNotify with the window counts (one event bridge for tray and notify)", async () => {
+    const sockets = [];
+    class FakeSocket {
+      constructor(url) {
+        this.url = url;
+        sockets.push(this);
+      }
+      close() {}
+    }
+    const prevWs = globalThis.WebSocket;
+    const prevFetch = globalThis.fetch;
+    globalThis.WebSocket = FakeSocket;
+    globalThis.fetch = vi.fn(async () => ({ ok: false }));
+    try {
+      const onNotify = vi.fn();
+      const ipc = new EventEmitter();
+      let bg;
+      const createWindow = () => bg.track(new FakeWindow());
+      bg = setupBackground({ app: { isQuitting: false }, ipcMain: ipc, shell: { beep: vi.fn() }, Notification: null, createWindow, platform: "darwin", onNotify });
+      await bg.start({ baseUrl: "http://127.0.0.1:8890", token: "t" });
+      const ev = { type: "workflow.notify", kind: "beep", id: "n1" };
+      sockets[0].onmessage({ data: JSON.stringify(ev) });
+      expect(onNotify).toHaveBeenLastCalledWith(ev, { windows: 0, visible: 0 });
+      ipc.emit("brain2:background", {}, true);
+      const w = createWindow();
+      sockets[0].onmessage({ data: JSON.stringify(ev) });
+      expect(onNotify).toHaveBeenLastCalledWith(ev, { windows: 1, visible: 1 });
+      w.requestClose(); // hidden to the menu bar
+      sockets[0].onmessage({ data: JSON.stringify(ev) });
+      expect(onNotify).toHaveBeenLastCalledWith(ev, { windows: 1, visible: 0 });
+      bg.stop();
+    } finally {
+      globalThis.WebSocket = prevWs;
+      globalThis.fetch = prevFetch;
+    }
+  });
+});

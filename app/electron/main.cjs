@@ -6,7 +6,7 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const net = require("node:net");
 const path = require("node:path");
-const { registerNotifyIpc, startNotifyBridge } = require("./notify.cjs");
+const { createNotifyHandler, registerNotifyIpc } = require("./notify.cjs");
 const { setupBackground } = require("./background.cjs");
 const { detectLinuxTray, setupTray } = require("./tray.cjs");
 const { stopProcess } = require("./backendProcess.cjs");
@@ -148,7 +148,17 @@ function createWindow(query = {}) {
 }
 
 // Settings → Workflow → "Run workflows in the background": close-to-background and the main-process event bridge.
-const background = setupBackground({ app, BrowserWindow, Notification, shell, ipcMain, createWindow });
+// Its event bridge also plays workflow notifications (Beep a sound, Open a file) when no window can: right away
+// with no window, after a short grace when only hidden windows (menu bar / tray) exist and none claimed the event.
+const background = setupBackground({
+  app,
+  BrowserWindow,
+  Notification,
+  shell,
+  ipcMain,
+  createWindow,
+  onNotify: createNotifyHandler({ createWindow }),
+});
 
 /** Shows the window and sends it a menu action once its page is ready (a fresh window loads first). */
 function showAndSend(action, payload) {
@@ -376,8 +386,9 @@ ipcMain.handle("brain2:open-external", (_e, url) => {
   if (typeof url === "string" && /^https?:|^mailto:/.test(url)) shell.openExternal(url);
 });
 
-// Workflow notifications (Beep a sound): claim / OS beep / native notification for the windows.
-registerNotifyIpc();
+// Workflow notifications (Beep a sound, Open a file): claim / OS beep / native notification / focus for the windows;
+// a click on a notification shows the window (also one hidden by background mode, or a new one).
+registerNotifyIpc({ showWindow: () => background.showWindow() });
 
 // ---------------------------------------------------------------- lifecycle
 const gotLock = app.requestSingleInstanceLock();
@@ -409,8 +420,6 @@ if (!gotLock) {
       return;
     }
     buildMenu();
-    // Workflow notifications while no window is open: main beeps, or opens the file (a window for BRAIN2 targets).
-    startNotifyBridge(() => backendConfig, { createWindow });
     // Only grant what the UI needs: installed-font listing (settings), clipboard, fullscreen.
     const ALLOWED = new Set(["local-fonts", "clipboard-sanitized-write", "clipboard-read", "fullscreen"]);
     session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(ALLOWED.has(permission)));
