@@ -408,7 +408,7 @@ class RepoService:
         else:
             term = self.terminal_for(repo["id"], repo["path"], repo["name"])
         # Show the user what we found, in their terminal.
-        term.run(["git", "status", "-sb"], cwd=repo["path"])
+        term.run(["git", "--no-optional-locks", "status", "-sb"], cwd=repo["path"])
         if info["remote"]:
             term.run(["git", "remote", "-v"])
         return repo

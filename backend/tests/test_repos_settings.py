@@ -23,7 +23,10 @@ def git_identity(tmp_path_factory, monkeypatch):
 
 
 def sh(cwd, *args):
-    return subprocess.run(list(args), cwd=cwd, check=True, capture_output=True, text=True).stdout
+    r = subprocess.run(list(args), cwd=cwd, capture_output=True, text=True)
+    if r.returncode:
+        raise AssertionError(f"{args} failed ({r.returncode}): {r.stderr}")
+    return r.stdout
 
 
 @pytest.fixture
@@ -102,3 +105,14 @@ def test_sync_reports_result_and_local_only_errors(client, tmp_path):
 def test_unknown_repo_is_404(client):
     assert client.delete("/api/repos/nope").status_code == 404
     assert client.post("/api/repos/nope/sync").status_code == 404
+
+
+def test_status_checks_never_take_optional_locks(monkeypatch, tmp_path):
+    """BRAIN2's own git checks run with --no-optional-locks, so a `git status` refresh in the background
+    can't make the user's commit fail with "index.lock: File exists" (seen in CI as exit 128)."""
+    from brain2 import gitcli
+
+    seen = []
+    monkeypatch.setattr(gitcli, "run", lambda argv, *a, **k: seen.append(argv) or "")
+    gitcli.git(tmp_path, "status", "--porcelain=v2")
+    assert seen[0][:2] == ["git", "--no-optional-locks"]

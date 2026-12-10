@@ -75,11 +75,13 @@ def run(args: list[str], cwd: str | Path | None = None, check: bool = True, time
 
 
 def git(cwd: str | Path, *args: str, check: bool = True, timeout: float = 30) -> str:
-    return run(["git", "-c", "core.quotepath=off", "-c", "color.ui=never", *args], cwd, check, timeout)
+    # --no-optional-locks: BRAIN2's own status checks never hold index.lock, so they can't make the
+    # user's git commands (commit, add, ...) fail with "index.lock: File exists".
+    return run(["git", "--no-optional-locks", "-c", "core.quotepath=off", "-c", "color.ui=never", *args], cwd, check, timeout)
 
 
 def git_bytes(cwd: str | Path, *args: str, timeout: float = 30) -> bytes:
-    p = subprocess.run(["git", *args], cwd=str(cwd), env=login_env(), capture_output=True, timeout=timeout,
+    p = subprocess.run(["git", "--no-optional-locks", *args], cwd=str(cwd), env=login_env(), capture_output=True, timeout=timeout,
                        stdin=subprocess.DEVNULL)
     if p.returncode != 0:
         raise GitError(p.stderr.decode("utf-8", "replace").strip() or "git failed", p.returncode)
