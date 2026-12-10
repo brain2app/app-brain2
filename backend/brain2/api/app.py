@@ -427,6 +427,8 @@ def create_app(
             keychain.migrate(accounts.secret_keys() + echoes.secret_keys() + signing.secret_keys())
         except Exception:  # noqa: BLE001 - never take the app down for this
             pass
+        # Sign-ins are renewed after the move, so their tokens are already in the new store.
+        accounts.start_refresh()  # renew Google/Microsoft sign-ins every time the app opens
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -435,7 +437,6 @@ def create_app(
             # Once per install: index the secrets older builds stored (afterwards nothing at startup opens
             # the keychain just to check whether a secret exists).
             threading.Thread(target=_migrate_secrets, name="secrets-index", daemon=True).start()
-            accounts.start_refresh()  # renew Google/Microsoft sign-ins every time the app opens
             calendars.start_background_sync()
             repos.start_watching()
             workflows.start_scheduler()

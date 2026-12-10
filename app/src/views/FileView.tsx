@@ -19,6 +19,7 @@ import {
   lineNumbersCompartment,
   livePreviewCompartment,
   markdownKeymap,
+  noteGutters,
   placeholder,
   spellcheckCompartment,
   vimCompartment,
@@ -314,6 +315,7 @@ function TextDocumentView({ tab, file, active }: { tab: Tab; file: FileEntry; ac
     ];
     if (isMarkdown) {
       ext.push(
+        noteGutters,
         listKeymap,
         markdownKeymap,
         smartPaste(),

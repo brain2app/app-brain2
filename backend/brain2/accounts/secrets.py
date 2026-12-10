@@ -7,12 +7,17 @@ The keychain is opened only when a secret's value is needed (signing a commit, c
 sign-in). Whether a secret exists is answered by a small index file next to the config (key names only,
 never values), so listing echoes, connectors or the signing key never asks the user for keychain access.
 On macOS every secret lives in one keychain item, read once per run: at most one keychain prompt.
+
+macOS installs use the private file instead of the keychain: the app is not signed by a stable Apple identity,
+so the keychain asked for access after every update. Secrets an older build kept in the keychain are copied
+into the file once and removed from the keychain. ``BRAIN2_SECRETS=keychain`` keeps the keychain on macOS.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import sys
 import threading
 from pathlib import Path
 
@@ -66,10 +71,14 @@ class MemorySecrets(SecretStore):
 
 
 class FileSecrets(SecretStore):
+    """A JSON file readable only by the user (mode 0600). ``legacy``: a keyring backend whose BRAIN2 items
+    (left by older builds) ``migrate`` copies into the file once."""
+
     label = "private file"
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, legacy=None) -> None:
         self.path = path
+        self.legacy = legacy
         self._lock = threading.Lock()
 
     def _load(self) -> dict[str, str]:
@@ -103,6 +112,46 @@ class FileSecrets(SecretStore):
             d = self._load()
             if d.pop(key, None) is not None:
                 self._save(d)
+
+    def migrate(self, keys: list[str]) -> None:
+        """Once: copy the keychain items of older builds into the file, then delete them from the keychain.
+        Reading those old items may prompt one last time; afterwards the keychain is never opened."""
+        done = self.path.with_name(self.path.name + ".imported")
+        if self.legacy is None or done.exists():
+            return
+        found: dict[str, str] = {}
+
+        def take(name: str) -> str | None:
+            try:
+                value = self.legacy.get_password(SERVICE, name)
+            except Exception:  # noqa: BLE001 - unreadable (denied, no keychain) means nothing to copy
+                return None
+            if value is not None:
+                try:
+                    self.legacy.delete_password(SERVICE, name)
+                except Exception:  # noqa: BLE001
+                    pass
+            return value
+
+        raw = take(VAULT)  # the single item of the previous macOS build
+        try:
+            data = json.loads(raw) if raw else {}
+        except ValueError:
+            data = {}
+        if isinstance(data, dict):
+            found.update({k: v for k, v in data.items() if isinstance(v, str)})
+        for key in keys:  # one item per secret (older builds)
+            if key not in found:
+                value = take(key)
+                if value is not None:
+                    found[key] = value
+        with self._lock:
+            d = self._load()
+            merged = {**found, **d}  # values already in the file win
+            if merged != d:
+                self._save(merged)
+        done.parent.mkdir(parents=True, exist_ok=True)
+        done.write_text("1", "utf-8")
 
 
 class KeyIndex:
@@ -253,6 +302,14 @@ def default_secrets(home: Path) -> SecretStore:
     mode = os.environ.get("BRAIN2_SECRETS", "")
     if mode == "memory":
         return MemorySecrets()
+    if sys.platform == "darwin" and mode != "keychain":
+        try:
+            import keyring
+
+            legacy = keyring
+        except Exception:  # noqa: BLE001
+            legacy = None
+        return FileSecrets(home / "secrets.json", legacy=legacy)
     if mode != "file":
         try:
             import keyring
