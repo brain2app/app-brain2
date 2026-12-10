@@ -1,0 +1,18 @@
+/* Settings > Sync & Backup: system config export / import */
+.config-sync-actions { display: flex; gap: 8px; }
+.config-sync-actions .btn { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.config-sync-msg { display: flex; align-items: flex-start; gap: 6px; padding: 10px 0; overflow-wrap: anywhere; }
+.config-sync-msg .icon { flex-shrink: 0; margin-top: 1px; }
+.config-import-dialog { width: min(520px, 92vw); }
+.config-import { display: flex; flex-direction: column; gap: 10px; }
+.config-import > p { margin: 0; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.config-import .segmented { margin: 0; align-self: flex-start; }
+.config-import-preview { display: flex; flex-direction: column; gap: 10px; max-height: 300px; overflow: auto; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-m); background: var(--bg-secondary); }
+.config-import-group-title { display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 13px; color: var(--text-normal); }
+.config-import-group[data-group="added"] .config-import-group-title .icon { color: var(--success); }
+.config-import-group[data-group="changed"] .config-import-group-title .icon { color: var(--accent); }
+.config-import-group[data-group="removed"] .config-import-group-title .icon { color: var(--danger); }
+.config-import-group ul { margin: 4px 0 0; padding-left: 28px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 16px; font-size: 13px; color: var(--text-muted); }
+.config-import-group li { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.config-import-warn { display: flex; align-items: center; gap: 6px; }
+.config-import .segmented button { display: inline-flex; align-items: center; gap: 4px; }

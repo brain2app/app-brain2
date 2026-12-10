@@ -1,0 +1,44 @@
+/* Settings → Boards (theme variables only, so every skin, light/dark and custom themes work). */
+.brd-set-totals { white-space: nowrap; }
+.brd-set-list { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.brd-set-item { --kind-color: var(--accent); border: 1px solid var(--border); border-left: 4px solid var(--kind-color);
+  border-radius: var(--radius-m); background: var(--bg-secondary); }
+.brd-set-item.is-local, .brd-set-item.is-vault { --kind-color: var(--border); }
+.brd-set-item.is-github { --kind-color: #8250df; }
+.brd-set-row { display: flex; align-items: center; gap: 12px; padding: 10px 12px; }
+.brd-set-icon { flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px;
+  border-radius: 8px; color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.brd-set-item.is-github .brd-set-icon { color: color-mix(in srgb, #8250df 72%, var(--text-normal));
+  background: color-mix(in srgb, #8250df 16%, transparent); }
+.brd-set-text { display: flex; flex-direction: column; gap: 3px; flex: 1; min-width: 0; }
+.brd-set-title { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.brd-set-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.brd-set-badge { display: inline-flex; align-items: center; gap: 3px; font-size: 11px; font-weight: 600; line-height: 18px;
+  padding: 0 7px; border-radius: 9px; border: 1px solid var(--border); background: var(--bg-tertiary); color: var(--text-muted);
+  white-space: nowrap; }
+.brd-set-badge.is-github { --brand: #8250df; background: color-mix(in srgb, var(--brand) 14%, transparent);
+  border-color: color-mix(in srgb, var(--brand) 45%, transparent); color: color-mix(in srgb, var(--brand) 72%, var(--text-normal)); }
+.brd-set-badge.is-merged { background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 40%, transparent); color: color-mix(in srgb, var(--accent) 75%, var(--text-normal)); }
+.brd-set-ref { font-weight: 500; margin-left: 2px; }
+.brd-set-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; color: var(--text-muted); min-width: 0; }
+.brd-set-meta > span { display: inline-flex; align-items: center; gap: 3px; min-width: 0; }
+.brd-set-meta > .brd-set-detail { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.brd-set-actions { display: flex; gap: 6px; flex-shrink: 0; }
+.brd-set-actions .btn { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.brd-set-result { display: flex; align-items: flex-start; gap: 8px; margin: 0 12px 10px; padding: 6px 10px; border-radius: 6px;
+  font-size: 12.5px; border: 1px solid var(--border); background: var(--bg-primary); }
+.brd-set-result > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.brd-set-result ul { margin: 4px 0 0; padding-left: 18px; color: var(--text-muted); }
+.brd-set-result.is-ok > .icon { color: var(--success); }
+.brd-set-result.is-warn { border-color: color-mix(in srgb, var(--warning) 45%, var(--border)); }
+.brd-set-result.is-warn > .icon { color: var(--warning); }
+.brd-set-result.is-error { border-color: color-mix(in srgb, var(--danger) 45%, var(--border)); }
+.brd-set-result.is-error > .icon { color: var(--danger); }
+.brd-set-result .icon-button { display: inline-flex; line-height: 0; padding: 2px; margin: -1px -4px -1px 0; }
+.brd-set-link { margin-left: 10px; font-size: 12.5px; }
+.brd-set-msg { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 6px; }
+@media (max-width: 640px) {
+  .brd-set-row { flex-wrap: wrap; }
+  .brd-set-actions { width: 100%; justify-content: flex-end; }
+}
