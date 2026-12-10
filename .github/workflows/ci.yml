@@ -1,11 +1,9 @@
-# Checks every pull request and push to develop / main: backend tests, UI typecheck, UI tests and build.
-# Releases are separate: see release.yml (triggered by a version tag on main).
+# Checks every pull request into develop / main: backend tests, UI typecheck, UI tests and build.
+# Installers are only built for pull requests into main and for release tags: see release.yml.
 name: CI
 
 on:
   pull_request:
-    branches: [develop, main]
-  push:
     branches: [develop, main]
 
 permissions:
@@ -33,7 +31,8 @@ jobs:
         working-directory: backend
         run: |
           python -m pip install -e '.[dev]'
-          python -m pytest -q
+          # In parallel (about 4x faster); fails if line coverage drops under 85% (it is ~87%).
+          python -m pytest -q -n auto --cov=brain2 --cov-report=term:skip-covered --cov-fail-under=85
       - name: UI typecheck, tests and build
         working-directory: app
         run: |

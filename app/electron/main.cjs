@@ -12,6 +12,12 @@ const { detectLinuxTray, setupTray } = require("./tray.cjs");
 const { stopProcess } = require("./backendProcess.cjs");
 const { optionsSubmenu } = require("./optionsMenu.cjs");
 
+// Chromium keeps its own "BRAIN2 Safe Storage" entry in the system keychain; macOS asks for it again after
+// every update of an app without a paid signing identity. BRAIN2 stores nothing in Chromium's encrypted
+// storage (secrets live in the backend's keychain item), so it doesn't need that entry at all.
+if (process.platform === "darwin") app.commandLine.appendSwitch("use-mock-keychain");
+if (process.platform === "linux") app.commandLine.appendSwitch("password-store", "basic");
+
 const isMac = process.platform === "darwin";
 const isWin = process.platform === "win32";
 const DEV_URL = process.env.VITE_DEV_SERVER_URL;

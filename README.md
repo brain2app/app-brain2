@@ -121,7 +121,8 @@ events over WebSocket (`/api/events`), and as MCP tools (`list_vaults`, `read_fi
 ## Releases and installers
 
 Flow: `feature/*` → PR into `develop` → PR into `main` → version tag on `main`.
-Every PR and push to `develop` / `main` runs the checks in `.github/workflows/ci.yml`.
+Every PR into `develop` / `main` runs the tests in `.github/workflows/ci.yml`; installers are only built
+for PRs into `main` and for release tags.
 Only a version tag on `main` publishes a release: it builds every platform and publishes them as a
 GitHub Release (`.github/workflows/release.yml`). The tag may be `0.1.1` or `v0.1.1`:
 
@@ -132,15 +133,14 @@ git tag 0.1.1 && git push origin 0.1.1
 
 | Platform | File | Notes |
 | --- | --- | --- |
-| macOS (Apple silicon + Intel) | `BRAIN2.app` (in a `.zip`) | Python is bundled: nothing else to install. Unzip and drag to Applications. |
+| macOS (Apple silicon) | `BRAIN2.app` (in a `.zip`) | Python is bundled: nothing else to install. Unzip and drag to Applications. |
 | Windows | `.exe` installer | Same: Python bundled. |
 | Linux | `.AppImage` | Same. `chmod +x` and run. |
 
 Android isn't part of the release; build it locally (below).
 
-- **Test builds without releasing:** every PR into `main` (and PRs into `develop` that change the
-  pipeline or packaging) builds all installers without publishing; they are attached to the run.
-  Once the workflow is on `main`, GitHub → Actions → *Release* → *Run workflow* does the same.
+- **Test builds without releasing:** every PR into `main` builds all installers without publishing;
+  they are attached to the run. GitHub → Actions → *Release* → *Run workflow* does the same.
 - **Smoke test:** each build starts the bundled backend on scratch data and checks it answers
   (`backend/packaging/smoke_test.py`) before packaging.
 - **Tags must be on `main`:** the workflow refuses a tag that isn't, and stamps the tag's version into
