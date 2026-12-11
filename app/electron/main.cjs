@@ -73,6 +73,23 @@ async function waitForHealth(baseUrl, timeoutMs = app.isPackaged ? 60000 : 20000
   throw lastErr || new Error("Backend did not start in time");
 }
 
+/** Installed builds write the backend's output to <logs>/backend.log (one run per file) so a failure leaves
+ * a trace; dev runs keep it in the terminal. macOS: ~/Library/Logs/BRAIN2/backend.log. */
+let backendLogFd = null;
+function backendLog() {
+  if (!app.isPackaged) return "inherit";
+  if (backendLogFd === null) {
+    try {
+      const dir = app.getPath("logs");
+      fs.mkdirSync(dir, { recursive: true });
+      backendLogFd = fs.openSync(path.join(dir, "backend.log"), "w");
+    } catch {
+      backendLogFd = "ignore";
+    }
+  }
+  return backendLogFd;
+}
+
 async function startBackend() {
   if (process.env.BRAIN2_API_URL) {
     // Connect to an already running backend (e.g. server mode).
@@ -90,7 +107,7 @@ async function startBackend() {
     cwd,
     windowsHide: true,
     env: { ...process.env, PYTHONUNBUFFERED: "1" },
-    stdio: ["ignore", "inherit", "inherit"],
+    stdio: ["ignore", backendLog(), backendLog()],
   });
   backend.on("exit", (code) => {
     if (code && !app.isQuitting) console.error(`[brain2] backend exited with code ${code}`);
