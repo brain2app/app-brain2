@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import platform
 import secrets
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -421,11 +422,21 @@ def create_app(
     backup.register(WorkflowsModule(workflows, Path(config.home) / "internal-sync" / "workflows.items.json"))
     backup.register(MonitorModule(workflows, clocks, Path(config.home) / "internal-sync" / "monitor.items.json"))
 
+    def _migrate_secrets() -> None:
+        try:
+            keychain.migrate(accounts.secret_keys() + echoes.secret_keys() + signing.secret_keys())
+        except Exception:  # noqa: BLE001 - never take the app down for this
+            pass
+        # Sign-ins are renewed after the move, so their tokens are already in the new store.
+        accounts.start_refresh()  # renew Google/Microsoft sign-ins every time the app opens
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         if watch:
             await asyncio.to_thread(vaults.start_watching)
-            accounts.start_refresh()  # renew Google/Microsoft sign-ins every time the app opens
+            # Once per install: index the secrets older builds stored (afterwards nothing at startup opens
+            # the keychain just to check whether a secret exists).
+            threading.Thread(target=_migrate_secrets, name="secrets-index", daemon=True).start()
             calendars.start_background_sync()
             repos.start_watching()
             workflows.start_scheduler()

@@ -22,3 +22,8 @@ BRAIN2.lnk
 # Built-in OAuth client credentials (written by scripts/set-oauth-client.py or CI; never commit)
 backend/brain2/accounts/oauth_clients.json
 client_secret_*.json
+
+# Test coverage data
+.coverage
+.coverage.*
+htmlcov/

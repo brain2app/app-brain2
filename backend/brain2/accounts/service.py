@@ -111,16 +111,21 @@ class AccountService:
     def _configured(self, info: dict) -> bool:
         if not info["needs_setup"]:
             return True
-        cfg = self.provider_config(info["id"])
-        if info["id"] == "google":
-            return bool(cfg.get("client_id") and cfg.get("client_secret"))
+        # Checks presence only: listing connectors never reads a secret from the keychain.
+        pid = info["id"]
+        own = self.db.get_settings().get(f"connectors.{pid}") or {}
+        if own.get("client_id"):
+            return pid != "google" or self.secrets.has(f"provider:{pid}:client_secret")
+        cfg = {**own, **(builtin_client(pid) or {})}
+        if pid == "google":
+            return bool(cfg.get("client_id") and (cfg.get("client_secret") or self.secrets.has(f"provider:{pid}:client_secret")))
         return bool(cfg.get("client_id"))
 
     def connectors(self) -> dict[str, Any]:
         providers = []
         for info in P.PROVIDERS:
             cfg = dict(self.db.get_settings().get(f"connectors.{info['id']}") or {})
-            if self.secrets.get(f"provider:{info['id']}:client_secret"):
+            if self.secrets.has(f"provider:{info['id']}:client_secret"):
                 cfg["client_secret"] = "••••••••"  # never sent back
             providers.append({
                 "id": info["id"], "kind": info["kind"], "name": info["name"], "icon": info["icon"],
@@ -148,6 +153,11 @@ class AccountService:
         out["reconnect"] = bool(row["status"] == "error" and (row["provider"] in P.OAUTH or row["provider"] == "notion")
                                 and "reconnect" in (row["error"] or "").lower())
         return out
+
+    def secret_keys(self) -> list[str]:
+        """Names of every secret accounts and connectors could have in the keychain (index migration)."""
+        rows = self.db.query("SELECT id FROM accounts")
+        return [f"provider:{p['id']}:client_secret" for p in P.PROVIDERS] + [f"account:{r['id']}" for r in rows]
 
     def list_accounts(self) -> list[dict[str, Any]]:
         return [self._public(dict(r)) for r in self.db.query("SELECT * FROM accounts ORDER BY kind, provider, nickname")]

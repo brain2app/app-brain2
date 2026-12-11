@@ -17,6 +17,7 @@ import { Compartment, EditorSelection, type Extension } from "@codemirror/state"
 import {
   EditorView,
   crosshairCursor,
+  gutters as cmGutters,
   drawSelection,
   dropCursor,
   highlightActiveLine,
@@ -199,3 +200,7 @@ export const markdownKeymap = keymap.of([
 ]);
 
 export { placeholder };
+
+/** Gutters of notes: not "fixed", because notes pull them into the left margin (editor.css). A fixed gutter
+ * reserves its width as a scroll margin, and CodeMirror then hid popups (the #tag list) anchored in that strip. */
+export const noteGutters: Extension = cmGutters({ fixed: false });

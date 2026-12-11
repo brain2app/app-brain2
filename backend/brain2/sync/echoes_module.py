@@ -74,7 +74,7 @@ class EchoesModule:
 
     def _has_key(self, eid: str) -> bool:
         try:
-            return bool(self.echoes.secrets.get(self.echoes._key_name(eid)))  # noqa: SLF001
+            return self.echoes.secrets.has(self.echoes._key_name(eid))  # noqa: SLF001
         except Exception:  # noqa: BLE001 - a keychain that can't be read has no key for us
             return False
 

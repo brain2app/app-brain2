@@ -35,6 +35,7 @@ import { PdfExportDialog } from "./export/pdfExport";
 import { VaultReposDialog } from "./views/VaultRepos";
 import { openTerminalHere, useTerminals } from "./terminal/store";
 import { useBackgroundMode } from "./lib/background";
+import { untilReachable } from "./lib/startup";
 import { handlePauseEvent, openWorkflowMonitor } from "./workflows/pause";
 
 const params = new URLSearchParams(location.search);
@@ -144,7 +145,7 @@ export function App() {
     useEchoes.getState().load().catch(() => undefined);
     useWorkflows.getState().load().catch(() => undefined);
     useTerminals.getState().refresh().catch(() => undefined);
-    Promise.all([app.loadSettings(), app.loadVaults()])
+    untilReachable(() => Promise.all([app.loadSettings(), app.loadVaults()]))
       .then(() => {
         if (INITIAL_VAULT && useApp.getState().vaults.some((v) => v.id === INITIAL_VAULT)) {
           app.navigate({ module: "vault", vaultId: INITIAL_VAULT });

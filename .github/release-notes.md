@@ -3,7 +3,6 @@
 | Platform | File |
 | --- | --- |
 | macOS, Apple silicon (M1 and later) | `BRAIN2-{{VERSION}}-mac-arm64.zip` |
-| macOS, Intel | `BRAIN2-{{VERSION}}-mac-x64.zip` |
 | Windows 10 / 11 | `BRAIN2-{{VERSION}}-win-x64.exe` |
 | Linux (x86-64) | `BRAIN2-{{VERSION}}-linux-x86_64.AppImage` |
 
