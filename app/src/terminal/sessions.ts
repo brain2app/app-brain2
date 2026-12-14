@@ -118,6 +118,12 @@ export class Session {
     this.ws = ws;
   }
 
+  /** Connected to the backend and the shell has switched on bracketed paste (its prompt is up), so a
+   *  multi-line paste lands as one block instead of running line by line. */
+  get readyForPaste() {
+    return this.ws?.readyState === WebSocket.OPEN && this.term.modes.bracketedPasteMode;
+  }
+
   private send(msg: Record<string, unknown>) {
     if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(msg));
   }

@@ -4,7 +4,7 @@ import { EditorView } from "@codemirror/view";
 import * as yaml from "js-yaml";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { exportToPdf } from "../export/pdfExport";
-import { absolutePath, copyText, deletePath, movePath, openLink, revealInOS, saveAttachments, sendToTerminalItem } from "../actions";
+import { absolutePath, copyText, deletePath, movePath, openLink, revealInOS, saveAttachments, sendSelectionToTerminalItem, sendToTerminalItem } from "../actions";
 import { markdownCompletions } from "../editor/completions";
 import { refreshTags, tagsFor } from "../lib/tagCache";
 import { listKeymap } from "../editor/lists";
@@ -367,7 +367,8 @@ function TextDocumentView({ tab, file, active }: { tab: Tab; file: FileEntry; ac
               },
               { label: "Select all", icon: "select_all", action: () => { view.focus(); view.dispatch({ selection: { anchor: 0, head: view.state.doc.length } }); } },
               { separator: true },
-              sendToTerminalItem(pathRef.current),
+              ...(sel.empty ? [] : [sendSelectionToTerminalItem(view.state.sliceDoc(sel.from, sel.to))]),
+              sendToTerminalItem(pathRef.current, "Send full document to terminal"),
             ]);
             return true;
           },
