@@ -30,7 +30,7 @@ import type { WfRun } from "./lib/workflowTypes";
 import { SOURCE_CHANGED, useBoards } from "./boards/store";
 import { useCalendars } from "./calendars/store";
 import { TerminalPanel } from "./terminal/TerminalPanel";
-import { SyncConflictDialog, useIdleAutoSync } from "./vaultSync";
+import { SyncConflictDialog, SyncLock, useIdleAutoSync, useSyncLocked } from "./vaultSync";
 import { PdfExportDialog } from "./export/pdfExport";
 import { VaultReposDialog } from "./views/VaultRepos";
 import { openTerminalHere, useTerminals } from "./terminal/store";
@@ -137,6 +137,8 @@ export function App() {
   useBrowserShortcuts();
   useBackgroundMode();
   useIdleAutoSync();
+  const lockVault = route.module === "vault" ? route.vaultId : null;
+  const locked = useSyncLocked(lockVault);
 
   useEffect(() => {
     const app = useApp.getState();
@@ -268,7 +270,7 @@ export function App() {
   if (!ready) return null;
 
   return (
-    <div className="app">
+    <div className={`app${locked ? " sync-locked" : ""}`}>
       <Sidebar />
       <main className="main">
         {/* macOS hides the title bar: this strip lets the top of the window be dragged everywhere. */}
@@ -297,6 +299,7 @@ export function App() {
       <SettingsModal />
       <Dialogs />
       <ContextMenu />
+      <SyncLock vaultId={lockVault} />
       <IconPickerHost />
       <SyncConflictDialog />
       <PdfExportDialog />

@@ -54,3 +54,6 @@ export function dueVaults(o: {
     })
     .map((v) => v.id);
 }
+
+/** "Pause editing while syncing" (Settings › Vaults): on unless switched off for the vault. */
+export const syncLockOn = (all: Record<string, boolean> | undefined, vaultId: string) => all?.[vaultId] !== false;

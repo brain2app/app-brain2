@@ -356,3 +356,9 @@
 .vault-autosync { align-items: center; gap: 12px; flex-wrap: wrap; }
 .vault-autosync-minutes { display: inline-flex; align-items: center; gap: 6px; }
 .vault-autosync-minutes .input-small { width: 64px; }
+
+/* Editing paused while a vault syncs (Settings › Vaults › "Pause editing while syncing"). */
+.app.sync-locked .main-content, .app.sync-locked .vault-sidebar { pointer-events: none; user-select: none; }
+.app.sync-locked .main-content > *, .app.sync-locked .vault-sidebar { opacity: 0.55; transition: opacity 0.15s; }
+.sync-lock-banner { position: fixed; top: 12px; left: 50%; transform: translateX(-50%); z-index: 900; display: inline-flex; align-items: center; gap: 8px; padding: 6px 14px; border-radius: 999px; background: var(--bg-primary); border: 1px solid var(--border); box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12); font-size: 13px; color: var(--text-normal); pointer-events: none; }
+.sync-lock-banner .icon { color: var(--accent); }

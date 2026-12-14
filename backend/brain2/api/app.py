@@ -745,6 +745,10 @@ def create_app(
     def vault_git_sync(vault_id: str):
         return gitsync.sync(vault_id)
 
+    @app.post("/api/vaults/{vault_id}/git/warm", dependencies=[api])
+    def vault_git_warm(vault_id: str):
+        return gitsync.warm(vault_id)
+
     @app.post("/api/vaults/{vault_id}/git/resolve", dependencies=[api])
     def vault_git_resolve(vault_id: str, body: VaultResolve):
         return gitsync.resolve(vault_id, body.choices)

@@ -13,7 +13,7 @@ import { flushSaves } from "./lib/editorRegistry";
 import { attachMessage, branchTakenBy, otherVaultBranches, repoAction, syncSummary } from "./lib/vaultBranches";
 import { confirmDialog, reportError, useApp, useWorkspace } from "./store";
 import { useTerminals } from "./terminal/store";
-import { type AutoSync, autoSyncOf, dueVaults, withAutoSync } from "./lib/idleSync";
+import { type AutoSync, autoSyncOf, dueVaults, syncLockOn, withAutoSync } from "./lib/idleSync";
 
 export interface BackupConflictTarget {
   module: string;
@@ -130,6 +130,54 @@ export async function startVaultSync(vaultId: string, opts: { quiet?: boolean } 
     setBusy(vaultId, false);
     if (useWorkspace.getState().vaultId === vaultId) useWorkspace.getState().refresh().catch(() => undefined);
   }
+}
+
+// ---------------------------------------------------------------------------- editing paused while syncing
+export function setSyncLock(vaultId: string, on: boolean) {
+  const app = useApp.getState();
+  app.updateSettings({ syncLock: { ...app.settings.syncLock, [vaultId]: on } });
+}
+
+/** True while this vault syncs and its edits are paused. */
+export function useSyncLocked(vaultId: string | null | undefined): boolean {
+  const busy = useVaultSync((s) => !!vaultId && !!s.busy[vaultId]);
+  const on = useApp((s) => !!vaultId && syncLockOn(s.settings.syncLock, vaultId));
+  return busy && on;
+}
+
+const LOCKED_AREAS = ".main-content, .vault-sidebar";
+const BLOCKED_EVENTS = ["keydown", "keypress", "beforeinput", "paste", "cut", "drop", "dragover"] as const;
+
+/** While the vault syncs: notes and the file list can't be changed (the terminal stays usable, a sync may
+ *  ask for a password there). Pointer input is blocked with CSS (.app.sync-locked), keys and paste here. */
+export function SyncLock({ vaultId }: { vaultId: string | null | undefined }) {
+  const locked = useSyncLocked(vaultId);
+  const name = useApp((s) => s.vaults.find((v) => v.id === vaultId)?.name ?? "Vault");
+  useEffect(() => {
+    if (!locked) return;
+    // The note you were typing in gets its focus back when the sync is over.
+    const active = document.activeElement as HTMLElement | null;
+    const refocus = active?.closest(LOCKED_AREAS) ? active : null;
+    refocus?.blur();
+    const block = (e: Event) => {
+      const t = e.target as Element | null;
+      if (t?.closest?.(".terminal-panel, .modal, .dialog, .menu")) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    };
+    for (const type of BLOCKED_EVENTS) window.addEventListener(type, block, true);
+    return () => {
+      for (const type of BLOCKED_EVENTS) window.removeEventListener(type, block, true);
+      if (refocus?.isConnected && (!document.activeElement || document.activeElement === document.body)) refocus.focus();
+    };
+  }, [locked]);
+  if (!locked) return null;
+  return (
+    <div className="sync-lock-banner" role="status">
+      <Icon name="sync" size={16} className="spin" />
+      Syncing {name} — editing is paused until it finishes
+    </div>
+  );
 }
 
 // ---------------------------------------------------------------------------- idle auto-sync
@@ -452,6 +500,7 @@ function VaultGitRow({ vault }: { vault: Vault }) {
         Visible sync
       </button>
       {url && <AutoSyncRow vaultId={vault.id} />}
+      {url && <SyncLockRow vaultId={vault.id} />}
       {msg && <div className={`muted small ${msg.ok ? "ok-text" : "danger-text"}`}>{msg.text}</div>}
       <VaultReposPicker vaultId={vault.id} />
     </div>
@@ -480,6 +529,19 @@ function AutoSyncRow({ vaultId }: { vaultId: string }) {
           onChange={(e) => setMinutes(e.target.value)} onBlur={commit} onKeyDown={(e) => e.key === "Enter" && commit()} />
         minutes without using BRAIN2
       </label>
+    </div>
+  );
+}
+
+function SyncLockRow({ vaultId }: { vaultId: string }) {
+  const on = useApp((s) => syncLockOn(s.settings.syncLock, vaultId));
+  return (
+    <div className="row vault-autosync">
+      <button className="switch-row" role="switch" aria-checked={on} onClick={() => setSyncLock(vaultId, !on)}
+        title="While the vault syncs, notes and files can't be changed, so nothing is edited half-way through a sync">
+        <span className={`toggle small${on ? " on" : ""}`}><span /></span>
+        Pause editing while syncing
+      </button>
     </div>
   );
 }

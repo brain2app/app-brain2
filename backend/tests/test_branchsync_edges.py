@@ -102,6 +102,7 @@ def test_overlap_push_failure_then_recovers(terms, remote, tmp_path, monkeypatch
             (other / "x").write_text("OTHER\n"); sh(other, "git", "commit", "-qam", "o"); sh(other, "git", "push", "-q", "origin", b)
         return real(self, term, work, user, stamp)
     monkeypatch.setattr(core.BranchSync, "_finish", racing)
+    monkeypatch.setattr(core.BranchSync, "_quick", lambda *a: None)  # the full flow (work branch + squash)
     (a_wd / "x").write_text("MINE\n")
     with pytest.raises(SyncError, match="overlap"):
         A.sync()
@@ -140,6 +141,7 @@ def test_overlap_failure_then_retry_same_second(terms, remote, tmp_path, monkeyp
             (other / "x").write_text("OTHER\n"); sh(other, "git", "commit", "-qam", "o"); sh(other, "git", "push", "-q", "origin", b)
         return real(self, term, work, user, stamp)
     monkeypatch.setattr(core.BranchSync, "_finish", racing)
+    monkeypatch.setattr(core.BranchSync, "_quick", lambda *a: None)  # the full flow (work branch + squash)
     (a_wd / "x").write_text("MINE\n")
     with pytest.raises(SyncError, match="overlap"):
         A.sync()

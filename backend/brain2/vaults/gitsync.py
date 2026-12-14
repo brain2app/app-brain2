@@ -147,6 +147,15 @@ class VaultGitSync:
     def _terminal(self, vault_id: str):
         return self.core(vault_id).terminal()
 
+    def warm(self, vault_id: str) -> dict[str, Any]:
+        """Start the vault's sync terminal ahead of time: a shell can take seconds to start, so the
+        first sync after opening the vault doesn't wait for it."""
+        if not self.remote_url(vault_id):
+            return {"warm": False}
+        v = self.vaults.get_vault(vault_id)
+        term = self.terms.ensure(f"vault:{vault_id}", f"Sync · {v['name']}", str(self.vaults.root(vault_id)))
+        return {"warm": True, "terminal_id": term.id}
+
     @_vault_errors
     def validate(self, vault_id: str, url: str) -> dict[str, Any]:
         """Check the URL in the vault's terminal (so credential prompts are visible). Any branch layout is fine."""
@@ -222,10 +231,39 @@ class VaultGitSync:
             self.publish({"type": "vault.sync", "vault_id": vault_id})
 
     def _done(self, vault_id: str, result: dict[str, Any]) -> dict[str, Any]:
-        if result.get("state") == "synced":
+        if result.get("state") != "synced" or result.get("incoming") is False:
+            return result  # nothing came in: the index already has every local edit
+        paths = self._changed_since(vault_id, result.get("from"))
+        if paths is None:
             self.vaults.index_vault(vault_id)
-            self.publish({"type": "vault.changed", "vault_id": vault_id, "paths": [], "origin": "sync"})
+            paths = []
+        else:
+            for rel in paths:
+                self.vaults.index_path(vault_id, rel)
+        self.publish({"type": "vault.changed", "vault_id": vault_id, "paths": paths, "origin": "sync"})
         return result
+
+    MAX_INCREMENTAL = 300
+
+    def _changed_since(self, vault_id: str, start: str | None) -> list[str] | None:
+        """Files the sync changed (to re-index just those); None: re-index the whole vault."""
+        if not start:
+            return None
+        root = self.vaults.root(vault_id)
+        try:
+            out = git(root, "diff", "--name-only", "--no-renames", "-z", start, "HEAD")
+        except Exception:  # noqa: BLE001 - any doubt: index everything
+            return None
+        paths = [p for p in out.split("\0") if p]
+        if len(paths) > self.MAX_INCREMENTAL:
+            return None
+        # New or removed folders: the full pass rebuilds the folder list.
+        known = {r["path"] for r in self.vaults.db.query("SELECT path FROM folders WHERE vault_id = ?", (vault_id,))}
+        for rel in paths:
+            folder = rel.rsplit("/", 1)[0] if "/" in rel else ""
+            if folder not in known or not (root / folder).is_dir():
+                return None
+        return paths
 
     # ---------------------------------------------------------------- conflicts
     @_vault_errors

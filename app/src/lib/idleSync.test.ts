@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_IDLE_MINUTES, autoSyncOf, dueVaults, withAutoSync } from "./idleSync";
+import { DEFAULT_IDLE_MINUTES, autoSyncOf, dueVaults, withAutoSync, syncLockOn } from "./idleSync";
 
 const MIN = 60_000;
 const git = (id: string) => ({ id, connections: { git: ["https://github.com/me/notes.git"] } });
@@ -38,5 +38,15 @@ describe("dueVaults", () => {
   it("never runs while the user is active, while a sync is running, or for vaults without a repository", () => {
     expect(dueVaults({ ...base, now: 11 * MIN, lastActivity: 10 * MIN })).toEqual([]);
     expect(dueVaults({ ...base, busy: { v1: true }, now: 11 * MIN, lastActivity: 7 * MIN })).toEqual([]);
+  });
+});
+
+describe("syncLockOn", () => {
+  it("pauses editing by default and only lets a vault opt out", () => {
+    expect(syncLockOn(undefined, "v")).toBe(true);
+    expect(syncLockOn({}, "v")).toBe(true);
+    expect(syncLockOn({ v: true }, "v")).toBe(true);
+    expect(syncLockOn({ v: false }, "v")).toBe(false);
+    expect(syncLockOn({ other: false }, "v")).toBe(true);
   });
 });

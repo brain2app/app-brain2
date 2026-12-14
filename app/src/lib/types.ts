@@ -130,6 +130,8 @@ export interface Settings {
   visibleSyncVaults: string[];
   /** Per vault: sync with its repository when BRAIN2 was not used for ``idleMinutes`` (see lib/idleSync). */
   autoSync: Record<string, { on: boolean; idleMinutes: number }>;
+  /** Per vault: false lets you keep editing while it syncs (missing = editing is paused during a sync). */
+  syncLock: Record<string, boolean>;
   propertiesInDocument: "visible" | "hidden" | "source";
   strictLineBreaks: boolean;
   vimMode: boolean;
@@ -171,6 +173,7 @@ export const DEFAULT_SETTINGS: Settings = {
   splitRatio: 0.5,
   visibleSyncVaults: [],
   autoSync: {},
+  syncLock: {},
   terminal: DEFAULT_TERMINAL_LOOK,
   propertiesInDocument: "visible",
   strictLineBreaks: false,

@@ -9,6 +9,7 @@ import pytest
 from brain2.config import load_config
 from brain2.db import Database
 from brain2.repos.service import RepoError, RepoService, repo_name_from_url, web_url
+from brain2.sync.branchsync import MAIN_README
 from brain2.terminals import TerminalManager, command_line
 from brain2.vaults.gitsync import VaultGitSync
 from brain2.vaults.service import VaultService
@@ -169,8 +170,11 @@ def test_vault_sync_two_people_with_conflict(terms, remote, tmp_path):
     log = sh(a_root, "git", "log", "--format=%s", branch)
     assert "Vault sync: Test User" in log
     assert not sh(a_root, "git", "status", "--porcelain").strip()
-    # The remote main was never touched.
-    assert sh(tmp_path, "git", "ls-remote", str(remote), "refs/heads/main").split()[0] == main_before
+    # The remote main now only holds the BRAIN2 README; what it held is kept on an archive branch.
+    assert sh(tmp_path, "git", "--git-dir", str(remote), "ls-tree", "--name-only", "main").split() == ["README.md"]
+    assert sh(tmp_path, "git", "--git-dir", str(remote), "show", "main:README.md") == MAIN_README
+    archives = sh(tmp_path, "git", "ls-remote", str(remote), "refs/heads/brain2-archive/*").split()
+    assert archives[0] == main_before
 
 
 def test_vault_sync_abort_keeps_local_edits(terms, remote, tmp_path):

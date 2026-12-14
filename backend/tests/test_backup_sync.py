@@ -12,8 +12,10 @@ from brain2.config import load_config
 from brain2.db import Database
 from brain2.sync import SyncError
 from brain2.sync.backup import BackupService
+from brain2.sync.branchsync import MAIN_README
 from brain2.sync.configs_module import ConfigsModule
 from brain2.sync.modules import ModuleImportError, ModuleSync
+from brain2.sync.branchsync import MAIN_README
 from brain2.terminals import TerminalManager
 from brain2.vaults.gitsync import VaultGitSync
 from brain2.vaults.service import VaultService
@@ -65,7 +67,7 @@ def remote(tmp_path):
     sh(tmp_path, "git", "init", "--bare", "-b", "main", str(bare))
     seed = tmp_path / "seed"
     sh(tmp_path, "git", "clone", str(bare), str(seed))
-    (seed / "README.md").write_text("main content\n")
+    (seed / "README.md").write_text(MAIN_README)  # main is already a BRAIN2 backup README
     sh(seed, "git", "add", "-A")
     sh(seed, "git", "commit", "-m", "seed")
     sh(seed, "git", "push", "origin", "main")
