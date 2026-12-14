@@ -30,7 +30,7 @@ import type { WfRun } from "./lib/workflowTypes";
 import { SOURCE_CHANGED, useBoards } from "./boards/store";
 import { useCalendars } from "./calendars/store";
 import { TerminalPanel } from "./terminal/TerminalPanel";
-import { SyncConflictDialog } from "./vaultSync";
+import { SyncConflictDialog, useIdleAutoSync } from "./vaultSync";
 import { PdfExportDialog } from "./export/pdfExport";
 import { VaultReposDialog } from "./views/VaultRepos";
 import { openTerminalHere, useTerminals } from "./terminal/store";
@@ -136,6 +136,7 @@ export function App() {
   useTheme();
   useBrowserShortcuts();
   useBackgroundMode();
+  useIdleAutoSync();
 
   useEffect(() => {
     const app = useApp.getState();

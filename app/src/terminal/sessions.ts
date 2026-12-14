@@ -52,6 +52,9 @@ export class Session {
       fontFamily: fontFamily(),
       theme: terminalTheme(),
       macOptionIsMeta: true,
+      // Hyperlinks printed by programs (OSC 8: Claude Code, gh, ls --hyperlink) open in the browser like plain
+      // URLs. xterm's default handler asks with a confirm() dialog and window.open, which never opens anything here.
+      linkHandler: { activate: (_e, url) => void bridge.openExternal(url) },
     });
     this.term.loadAddon(this.fit);
     this.term.loadAddon(new WebLinksAddon((_e, url) => bridge.openExternal(url)));

@@ -353,3 +353,6 @@
 .tz-option-offset { flex-shrink: 0; font-variant-numeric: tabular-nums; }
 .tz-option-time { flex-shrink: 0; width: 44px; text-align: right; font-variant-numeric: tabular-nums; }
 .tz-empty { padding: 8px; }
+.vault-autosync { align-items: center; gap: 12px; flex-wrap: wrap; }
+.vault-autosync-minutes { display: inline-flex; align-items: center; gap: 6px; }
+.vault-autosync-minutes .input-small { width: 64px; }

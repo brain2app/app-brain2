@@ -63,6 +63,7 @@ const LABELS: Record<string, string> = {
   clocks: "Clocks",
   backgroundWorkflows: "Background workflows",
   visibleSyncVaults: "Visible vault sync",
+  autoSync: "Vault auto-sync when idle",
 };
 
 /** A readable name for a settings key ("connectors.google" -> "Google connector", "fontSize" -> "Font size"). */

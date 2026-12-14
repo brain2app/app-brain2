@@ -42,6 +42,8 @@ class SecretStore:
         """One-time move of secrets stored by older builds (no-op unless the store needs it)."""
 
     label = "secret store"
+    # Whether the SSH signing passphrase may be kept here (not in the fallback file of a machine without keychain).
+    keeps_passphrases = True
 
     def get_json(self, key: str) -> dict | None:
         raw = self.get(key)
@@ -75,10 +77,14 @@ class FileSecrets(SecretStore):
     (left by older builds) ``migrate`` copies into the file once."""
 
     label = "private file"
+    keeps_passphrases = False
 
-    def __init__(self, path: Path, legacy=None) -> None:
+    def __init__(self, path: Path, legacy=None, chosen: bool = False) -> None:
         self.path = path
         self.legacy = legacy
+        # ``chosen``: the store of choice (macOS), not the fallback of a machine without a keychain.
+        if chosen:
+            self.keeps_passphrases = True
         self._lock = threading.Lock()
 
     def _load(self) -> dict[str, str]:
@@ -309,7 +315,7 @@ def default_secrets(home: Path) -> SecretStore:
             legacy = keyring
         except Exception:  # noqa: BLE001
             legacy = None
-        return FileSecrets(home / "secrets.json", legacy=legacy)
+        return FileSecrets(home / "secrets.json", legacy=legacy, chosen=True)
     if mode != "file":
         try:
             import keyring

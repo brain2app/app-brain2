@@ -10,7 +10,8 @@ import { useBoards } from "../boards/store";
 import { useEchoes } from "../echoes/store";
 import { useWorkflows } from "../workflows/store";
 import { useTerminals } from "../terminal/store";
-import { canSync, startVaultSync } from "../vaultSync";
+import { canSync, setAutoSync, startVaultSync } from "../vaultSync";
+import { autoSyncOf, hasRepo } from "../lib/idleSync";
 import { Icon, UserIcon } from "./Icon";
 import { Resizer } from "./Resizer";
 import { MODULES } from "./modules";
@@ -147,6 +148,28 @@ function VaultList() {
   );
 }
 
+/** Idle auto-sync of the open vault (only once it has a repository); its timing is set in Settings › Vaults. */
+function AutoSyncSwitch() {
+  const vault = useApp((s) => {
+    const r = s.route;
+    return r.module === "vault" ? s.vaults.find((v) => v.id === r.vaultId) : undefined;
+  });
+  const on = useApp((s) => autoSyncOf(s.settings.autoSync, vault?.id ?? "").on);
+  const idleMinutes = useApp((s) => autoSyncOf(s.settings.autoSync, vault?.id ?? "").idleMinutes);
+  const cfg = { on, idleMinutes };
+  if (!vault || !hasRepo(vault)) return null;
+  const title = cfg.on
+    ? `Auto-sync on: ${vault.name} syncs with its repository after ${cfg.idleMinutes} min without using BRAIN2. Click to turn off.`
+    : `Auto-sync off. Click to sync ${vault.name} with its repository after ${cfg.idleMinutes} min without using BRAIN2.`;
+  return (
+    <button className={`icon-button autosync-switch${cfg.on ? " on" : ""}`} role="switch" aria-checked={cfg.on} title={title}
+      onClick={() => setAutoSync(vault.id, { on: !cfg.on })}>
+      <Icon name="autorenew" size={18} />
+      <span className={`toggle small${cfg.on ? " on" : ""}`}><span /></span>
+    </button>
+  );
+}
+
 function SidebarFooter() {
   const openSettings = useApp((s) => s.openSettings);
   return (
@@ -160,6 +183,7 @@ function SidebarFooter() {
       <button className="icon-button" title="Sync & Backup" onClick={() => openSettings("sync")}>
         <Icon name="cloud_sync" size={20} />
       </button>
+      <AutoSyncSwitch />
       <span className="spacer" />
       <button className="icon-button" title="Toggle terminal (Ctrl+`)" onClick={() => useTerminals.getState().toggle()}>
         <Icon name="terminal" size={20} />

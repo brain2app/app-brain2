@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from .accounts.secrets import FileSecrets, SecretStore
+from .accounts.secrets import SecretStore
 from .gitcli import GitError, git, login_env, run, which
 
 IS_WINDOWS = sys.platform == "win32"
@@ -127,7 +127,7 @@ class SigningKeys:
             "encrypted": encrypted,
             "remembered": bool(private) and self.secrets.has(secret_key(str(private))),
             "store": self.secrets.label,
-            "supported": not isinstance(self.secrets, FileSecrets),
+            "supported": self.secrets.keeps_passphrases,
         }
 
     def secret_keys(self) -> list[str]:
@@ -137,7 +137,7 @@ class SigningKeys:
 
     # ---------------------------------------------------------------- passphrase
     def remember(self, passphrase: str) -> dict[str, Any]:
-        if isinstance(self.secrets, FileSecrets):
+        if not self.secrets.keeps_passphrases:
             raise SigningError("No system keychain is available, so BRAIN2 won't store the passphrase.")
         enabled, private, keygen = self._key()
         if not enabled or not private:

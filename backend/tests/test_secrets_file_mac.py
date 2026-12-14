@@ -65,3 +65,5 @@ def test_macos_defaults_to_the_private_file(tmp_path, monkeypatch):
     monkeypatch.setattr(secrets_mod.sys, "platform", "darwin")
     s = secrets_mod.default_secrets(tmp_path)
     assert isinstance(s, FileSecrets) and s.path == tmp_path / "secrets.json"
+    assert s.keeps_passphrases  # commit signing can remember the SSH passphrase (no prompt on every sync)
+    assert not FileSecrets(tmp_path / "x.json").keeps_passphrases  # the no-keychain fallback still refuses

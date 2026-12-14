@@ -128,6 +128,8 @@ export interface Settings {
   splitRatio: number;
   /** Vaults whose git sync opens its terminal ("Visible sync"); the others sync in the background. */
   visibleSyncVaults: string[];
+  /** Per vault: sync with its repository when BRAIN2 was not used for ``idleMinutes`` (see lib/idleSync). */
+  autoSync: Record<string, { on: boolean; idleMinutes: number }>;
   propertiesInDocument: "visible" | "hidden" | "source";
   strictLineBreaks: boolean;
   vimMode: boolean;
@@ -168,6 +170,7 @@ export const DEFAULT_SETTINGS: Settings = {
   showFormatBar: true,
   splitRatio: 0.5,
   visibleSyncVaults: [],
+  autoSync: {},
   terminal: DEFAULT_TERMINAL_LOOK,
   propertiesInDocument: "visible",
   strictLineBreaks: false,

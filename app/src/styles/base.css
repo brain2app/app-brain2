@@ -557,3 +557,5 @@ body.resizing-row, body.resizing-row * { cursor: row-resize !important; user-sel
 .vault-repos-heading { display: flex; align-items: center; gap: 6px; font-weight: 600; color: var(--text-muted); }
 .vault-repos-picker .vault-repos-list { margin-top: 4px; max-height: 220px; }
 .vault-repos-picker .vault-repos-row { padding: 3px 6px; }
+.sidebar-footer .autosync-switch { width: auto; gap: 6px; padding: 0 6px; display: inline-flex; align-items: center; }
+.sidebar-footer .autosync-switch.on { color: var(--accent); }
