@@ -2,7 +2,7 @@
 #
 # Release: merge develop into main, then push a version tag (with or without a leading "v")
 # that points at a commit on main:
-#     git fetch origin && git tag 0.1.1 origin/main && git push origin 0.1.1
+#     git fetch origin && git tag 0.1.2 origin/main && git push origin 0.1.2
 # Only a tag publishes. The workflow checks the tag is on main, stamps that version into every
 # app, builds all platforms, smoke-tests the bundled backend and publishes a GitHub Release.
 #
