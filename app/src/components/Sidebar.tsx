@@ -17,6 +17,7 @@ import { api } from "../lib/api";
 import { Icon, UserIcon } from "./Icon";
 import { Resizer } from "./Resizer";
 import { MODULES } from "./modules";
+import { moduleMenu, openModule } from "./moduleActions";
 
 export function Sidebar() {
   const sidebar = useApp((s) => s.sidebar);
@@ -62,21 +63,11 @@ function ModuleList() {
             <button
               key={m.id}
               className={`module-item${active ? " active" : ""}`}
-              onClick={() =>
-                m.id === "vaults"
-                  ? (useApp.getState().setSidebar("vaults"), navigate({ module: "vaults" }))
-                  : m.id === "repos"
-                    ? navigate({ module: "repos" })
-                    : m.id === "calendars"
-                      ? navigate({ module: "calendars" })
-                      : m.id === "boards"
-                        ? navigate({ module: "boards" })
-                        : m.id === "echoes"
-                          ? navigate({ module: "echoes" })
-                          : m.id === "workflows"
-                            ? navigate({ module: "workflows" })
-                        : navigate({ module: "coming", name: m.id })
-              }
+              onClick={() => openModule(m.id)}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                useApp.getState().showMenu(e, moduleMenu(m.id));
+              }}
             >
               <Icon name={m.icon} size={20} />
               <span className="module-text">

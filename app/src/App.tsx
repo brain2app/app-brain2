@@ -7,6 +7,8 @@ import { ComingSoon, Dashboard, VaultsHome } from "./components/Dashboard";
 import { Dialogs, Toasts } from "./components/Dialogs";
 import { SettingsModal } from "./components/SettingsModal";
 import { Sidebar } from "./components/Sidebar";
+import { openModule } from "./components/moduleActions";
+import { moduleFromQuery } from "./components/modules";
 import { accountsApi, subscribeEvents } from "./lib/api";
 import { startAccountAutoRefresh } from "./connectors/autoRefresh";
 import { bridge, isElectron, isMac } from "./lib/bridge";
@@ -41,6 +43,7 @@ import { handlePauseEvent, openWorkflowMonitor } from "./workflows/pause";
 const params = new URLSearchParams(location.search);
 const INITIAL_VAULT = params.get("vault");
 const INITIAL_FILE = params.get("file");
+const INITIAL_MODULE = moduleFromQuery(params.get("module")); // a module opened in a new window
 
 function useTheme() {
   const settings = useApp((s) => s.settings);
@@ -150,7 +153,9 @@ export function App() {
     useTerminals.getState().refresh().catch(() => undefined);
     untilReachable(() => Promise.all([app.loadSettings(), app.loadVaults()]))
       .then(() => {
-        if (INITIAL_VAULT && useApp.getState().vaults.some((v) => v.id === INITIAL_VAULT)) {
+        if (INITIAL_MODULE) {
+          openModule(INITIAL_MODULE);
+        } else if (INITIAL_VAULT && useApp.getState().vaults.some((v) => v.id === INITIAL_VAULT)) {
           app.navigate({ module: "vault", vaultId: INITIAL_VAULT });
         }
         setReady(true);
