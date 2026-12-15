@@ -210,6 +210,7 @@ export function useIdleAutoSync() {
       if (now - lastWrite < 5000) return;
       lastWrite = now;
       localStorage.setItem(ACTIVITY_KEY, String(now));
+      window.brain2?.reportActivity?.(); // the main process syncs on its own once no window is left
     };
     localStorage.setItem(ACTIVITY_KEY, String(Date.now()));
     for (const ev of ACTIVITY_EVENTS) window.addEventListener(ev, mark, { passive: true, capture: true });

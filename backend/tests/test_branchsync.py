@@ -123,8 +123,9 @@ def test_orphan_branch_on_empty_remote(terms, tmp_path):
     assert sh(bare, "git", "show", "main:README.md") == MAIN_README
     assert sh(bare, "git", "log", "--format=%s", BR).strip() == "Initial calendars sync"
     # a second sync with no changes pushes nothing
-    assert make(terms, wd, f"file://{bare}").sync() == {"state": "synced", "pushed": False, "incoming": False,
-                                                        "terminal_id": res["terminal_id"]}
+    again = make(terms, wd, f"file://{bare}").sync()
+    assert {k: v for k, v in again.items() if k != "terminal_id"} == {"state": "synced", "pushed": False,
+                                                                      "incoming": False}
 
 
 def test_two_clones_conflict_resolve_and_main_untouched(terms, remote, tmp_path):

@@ -140,7 +140,16 @@ class BranchSync:
     # ---------------------------------------------------------------- helpers
     def terminal(self):
         self.root.mkdir(parents=True, exist_ok=True)
-        return self.terms.ensure(self.terminal_key, self.title, str(self.root))
+        return self.terms.ensure(self.terminal_key, self.title, str(self.root), background=True)
+
+    def _finished(self, result: dict[str, Any]) -> dict[str, Any]:
+        """A sync that ended cleanly closes its background terminal. Conflicts and errors keep it (out of sight),
+        so the app can still show what happened; one the user opened stays open."""
+        if result.get("state") != "conflicts":
+            close = getattr(self.terms, "close_background", None)
+            if close:
+                close(self.terminal_key)
+        return result
 
     def _run(self, term, argv: list[str] | str) -> dict[str, Any]:
         """Run in the terminal; commands that may sign a commit get the keychain passphrase helper."""
@@ -184,6 +193,9 @@ class BranchSync:
 
     # ---------------------------------------------------------------- config
     def validate(self, url: str | None = None) -> dict[str, Any]:
+        return self._finished(self._validate(url))
+
+    def _validate(self, url: str | None = None) -> dict[str, Any]:
         """Check the URL in the visible terminal (so credential prompts show). Any branch layout is fine."""
         url = (url if url is not None else self.url or "").strip()
         if not URL_RE.match(url):
@@ -230,7 +242,7 @@ class BranchSync:
         if not lock.acquire(blocking=False):
             raise SyncError("A sync of this folder is already running")
         try:
-            return self._sync()
+            return self._finished(self._sync())
         finally:
             lock.release()
 
@@ -440,6 +452,9 @@ class BranchSync:
 
     # ---------------------------------------------------------------- conflicts
     def resolve(self, choices: dict[str, str]) -> dict[str, Any]:
+        return self._finished(self._resolve(choices))
+
+    def _resolve(self, choices: dict[str, str]) -> dict[str, Any]:
         """Resolve conflicts: choice per path is mine | theirs | both | manual (already edited)."""
         root = self.root
         term = self.terminal()
@@ -512,6 +527,9 @@ class BranchSync:
                 return Path(names[0]).read_bytes()
 
     def abort(self) -> dict[str, Any]:
+        return self._finished(self._abort())
+
+    def _abort(self) -> dict[str, Any]:
         """Cancel a sync with conflicts and put the folder back to "B + my edits"."""
         b = self.branch
         term = self.terminal()

@@ -8,6 +8,7 @@ const net = require("node:net");
 const path = require("node:path");
 const { createNotifyHandler, registerNotifyIpc } = require("./notify.cjs");
 const { setupBackground } = require("./background.cjs");
+const { createIdleSync } = require("./idleSync.cjs");
 const { detectLinuxTray, setupTray } = require("./tray.cjs");
 const { stopProcess } = require("./backendProcess.cjs");
 const { optionsSubmenu } = require("./optionsMenu.cjs");
@@ -300,6 +301,9 @@ function buildMenu() {
 }
 
 // ---------------------------------------------------------------- IPC
+// Vault auto-sync when idle while no window exists (the windows run it themselves and report activity).
+const idleSync = createIdleSync({ getConfig: () => backendConfig, hasWindows: () => background.windows().length > 0 });
+ipcMain.on("brain2:activity", () => idleSync.activity());
 ipcMain.on("brain2:config", (event) => {
   event.returnValue = { ...backendConfig, platform: process.platform, tray: trayAvailable };
 });
@@ -436,6 +440,7 @@ if (!gotLock) {
     session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(ALLOWED.has(permission)));
     session.defaultSession.setPermissionCheckHandler((_wc, permission) => ALLOWED.has(permission));
     await background.start(backendConfig);
+    idleSync.start();
     await startTray();
     createWindow();
     app.on("activate", () => {
@@ -448,6 +453,7 @@ if (!gotLock) {
   app.on("before-quit", () => {
     app.isQuitting = true;
     background.stop();
+    idleSync.stop();
     if (tray) tray.destroy();
     stopBackend();
   });

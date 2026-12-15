@@ -155,7 +155,8 @@ class VaultGitSync:
         if not self.remote_url(vault_id):
             return {"warm": False}
         v = self.vaults.get_vault(vault_id)
-        term = self.terms.ensure(f"vault:{vault_id}", f"Sync · {v['name']}", str(self.vaults.root(vault_id)))
+        term = self.terms.ensure(f"vault:{vault_id}", f"Sync · {v['name']}", str(self.vaults.root(vault_id)),
+                                 background=True)
         return {"warm": True, "terminal_id": term.id}
 
     @_vault_errors

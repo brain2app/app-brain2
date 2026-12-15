@@ -1,5 +1,6 @@
 """Faster syncs (no work branch for one-sided changes) and the README-only main branch."""
 
+import pytest
 from pathlib import Path
 
 from brain2.sync import module_workdir
@@ -191,7 +192,7 @@ def test_warm_starts_the_sync_terminal_only_for_connected_vaults(terms, remote, 
     assert not terms.list()
     gs.attach(v["id"], f"file://{remote}")
     r = gs.warm(v["id"])
-    assert r["warm"] and [t["id"] for t in terms.list() if t["key"] == f"vault:{v['id']}"] == [r["terminal_id"]]
+    assert r["warm"] and terms.by_key(f"vault:{v['id']}").id == r["terminal_id"] and not terms.list()
     assert gs.warm(v["id"])["terminal_id"] == r["terminal_id"]  # reused, never a second shell
     assert gs.sync(v["id"])["terminal_id"] == r["terminal_id"]  # the sync uses it
 
@@ -210,3 +211,34 @@ def test_last_sync_is_when_the_sync_finished_even_with_nothing_to_do(terms, remo
     again = sync.sync(v["id"])
     assert again["pushed"] is False and again["last_sync"] > "2000"
     assert sync.status(v["id"])["last_sync"] == again["last_sync"]
+
+
+def test_sync_terminal_runs_out_of_sight_and_closes_after_a_clean_sync(terms, remote, tmp_path):
+    url = f"file://{remote}"
+    svc = make_vault(tmp_path, "a")
+    v = svc.create_vault("Notes", str(tmp_path / "va"))
+    sync = VaultGitSync(svc, terms)
+    (Path(v["path"]) / "One.md").write_text("one\n")
+    sync.attach(v["id"], url)
+    key = f"vault:{v['id']}"
+    sync.warm(v["id"])
+    assert terms.by_key(key) and terms.list() == []  # warmed, but never listed as a tab
+    sync.sync(v["id"])
+    assert terms.by_key(key) is None and terms.list() == []
+    # A sync terminal the app shows (a slow sync, "show the sync terminal") stays open after the sync.
+    shown = terms.create(key=key, title="Sync · Notes", cwd=v["path"])
+    sync.sync(v["id"])
+    assert terms.by_key(key) is shown and [t["id"] for t in terms.list()] == [shown.id]
+
+
+def test_failed_sync_keeps_its_terminal_hidden_for_the_app_to_show(terms, remote, tmp_path):
+    svc = make_vault(tmp_path, "a")
+    v = svc.create_vault("Notes", str(tmp_path / "va"))
+    sync = VaultGitSync(svc, terms)
+    sync.attach(v["id"], f"file://{remote}")
+    remote.rename(remote.with_name("gone.git"))  # the repository can't be reached any more
+    with pytest.raises(Exception):
+        sync.sync(v["id"])
+    t = terms.by_key(f"vault:{v['id']}")
+    assert t and t.background and terms.list() == []
+    assert terms.create(key=f"vault:{v['id']}") is t and not t.background  # showing it brings the same output

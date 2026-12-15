@@ -10,7 +10,6 @@ import { useCalendars } from "../calendars/store";
 import { useBoards } from "../boards/store";
 import { useEchoes } from "../echoes/store";
 import { useWorkflows } from "../workflows/store";
-import { useTerminals } from "../terminal/store";
 import { canSync, setAutoSync, startVaultSync, useVaultSync } from "../vaultSync";
 import { autoSyncOf, hasRepo, lastSyncLabel } from "../lib/idleSync";
 import { api } from "../lib/api";
@@ -149,20 +148,24 @@ function AutoSyncSwitch() {
   });
   const on = useApp((s) => autoSyncOf(s.settings.autoSync, vault?.id ?? "").on);
   const idleMinutes = useApp((s) => autoSyncOf(s.settings.autoSync, vault?.id ?? "").idleMinutes);
+  const busy = useVaultSync((s) => !!s.busy[vault?.id ?? ""]);
   const cfg = { on, idleMinutes };
   if (!vault || !hasRepo(vault)) return null;
   const title = cfg.on
-    ? `Auto-sync on: ${vault.name} syncs with its repository after ${cfg.idleMinutes} min without using BRAIN2. Click to turn off.`
-    : `Auto-sync off. Click to sync ${vault.name} with its repository after ${cfg.idleMinutes} min without using BRAIN2.`;
+    ? `Auto-sync when idle is on: ${vault.name} syncs after ${cfg.idleMinutes} min without using BRAIN2. Click to turn off.`
+    : `Auto-sync when idle is off. Click to sync ${vault.name} after ${cfg.idleMinutes} min without using BRAIN2.`;
   return (
-    <>
-      <button className={`icon-button autosync-switch${cfg.on ? " on" : ""}`} role="switch" aria-checked={cfg.on} title={title}
-        onClick={() => setAutoSync(vault.id, { on: !cfg.on })}>
-        <Icon name="autorenew" size={18} />
+    <div className="sync-control">
+      <button className="icon-button sync-now" title={busy ? `Syncing ${vault.name}…` : `Sync ${vault.name} now`}
+        aria-label="Sync now" disabled={busy} onClick={() => startVaultSync(vault.id)}>
+        <Icon name="sync" size={18} className={busy ? "spin" : ""} />
+      </button>
+      <button className={`autosync-switch${cfg.on ? " on" : ""}`} role="switch" aria-checked={cfg.on} aria-label="Auto-sync when idle"
+        title={title} onClick={() => setAutoSync(vault.id, { on: !cfg.on })}>
         <span className={`toggle small${cfg.on ? " on" : ""}`}><span /></span>
       </button>
       <LastSync vaultId={vault.id} />
-    </>
+    </div>
   );
 }
 
@@ -207,17 +210,7 @@ function SidebarFooter() {
       <button className="icon-button" title="Settings" onClick={() => openSettings("general")}>
         <Icon name="settings" size={20} />
       </button>
-      <button className="icon-button" title="Account connectors" onClick={() => openSettings("connectors")}>
-        <Icon name="hub" size={20} />
-      </button>
-      <button className="icon-button" title="Sync & Backup" onClick={() => openSettings("sync")}>
-        <Icon name="cloud_sync" size={20} />
-      </button>
       <AutoSyncSwitch />
-      <span className="spacer" />
-      <button className="icon-button" title="Toggle terminal (Ctrl+`)" onClick={() => useTerminals.getState().toggle()}>
-        <Icon name="terminal" size={20} />
-      </button>
     </div>
   );
 }
