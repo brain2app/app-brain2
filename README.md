@@ -3,8 +3,11 @@
 The first **Personal Assistant Harness**: vaults, repos, messaging, calendars, boards and *Echoes*
 (agents acting on your behalf) in one app.
 
-> **Status — Wave 1: Vaults.** The other modules (Repos, Message queues, Calendars, Boards, Echoes)
-> and Options (connectors, prompts, sync) are placeholders and arrive in later waves.
+**Website and downloads: https://brain2app.github.io** · installers for every platform are on
+[GitHub Releases](https://github.com/brain2app/app-brain2/releases/latest).
+
+> **Status:** Vaults, Repos, Calendars, Boards, Echoes and Workflow work today. Message queues is still
+> a placeholder ("coming soon").
 
 ## Quick start
 
@@ -60,7 +63,8 @@ them (Settings → About shows the exact path):
 | Linux | `$XDG_CONFIG_HOME/brain2` (`~/.config/brain2`) |
 
 Override with `BRAIN2_CONFIG_DIR`; a custom `--home` keeps its settings in `<home>/config`.
-Passwords, tokens and API keys are not stored there: they go to the OS keychain.
+Passwords, tokens and API keys are not stored there: on macOS they go to a private `secrets.json`
+(readable only by your user, so the keychain never prompts); on Windows and Linux to the OS keychain.
 
 ## Vaults (Wave 1)
 
