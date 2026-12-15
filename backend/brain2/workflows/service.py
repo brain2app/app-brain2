@@ -1282,7 +1282,15 @@ class WorkflowService:
                 raise WorkflowError("Pick the repo and the command to run")
             env = self._step_env(ctx)
             more = {"env": env} if env else {}
-            res = self.repos.run_in_repo(d["repo_id"], render(d["command"], vars, ctx), **more)
+            timeout = termlib.DEFAULT_TIMEOUT_MIN * termlib.SECONDS_PER_MINUTE
+            # A command that never ends (a pager, a prompt) is interrupted at the timeout or when the run stops.
+            res = self.repos.run_in_repo(d["repo_id"], render(d["command"], vars, ctx), timeout=timeout,
+                                         stop=ctx.stop, **more)
+            if res.get("interrupted") == "stopped":
+                raise Stop("Stopped: the command was interrupted")
+            if res.get("interrupted") == "timeout":
+                raise WorkflowError(f"The command did not finish within {asklib.duration(timeout)} "
+                                    "(the timeout) and was interrupted")
             if res.get("code"):
                 raise WorkflowError(res.get("error") or f"The command stopped with exit code {res['code']}")
             return termlib.cap(termlib.clean_output(res.get("output") or "", res.get("job_id"))), DEFAULT_EXIT, {"code": "0"}

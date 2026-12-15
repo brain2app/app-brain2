@@ -197,7 +197,7 @@ class EchoService:
                 file_error[key] = str(e)
         meta["file_text"] = file_text
         meta["file_error"] = file_error
-        meta["has_key"] = bool(self.secrets.get(self._key_name(meta["id"])))
+        meta["has_key"] = self.secrets.has(self._key_name(meta["id"]))
         # An API echo that had a key on another computer (Sync & Backup never copies keys) needs one here.
         meta["key_missing"] = meta.get("kind") == "api" and bool(meta.get("uses_api_key")) and not meta["has_key"]
         return meta
@@ -212,6 +212,12 @@ class EchoService:
     @staticmethod
     def _key_name(echo_id: str) -> str:
         return f"echo:{echo_id}:api_key"
+
+    def secret_keys(self) -> list[str]:
+        """Names of every API key an echo could have in the keychain (for the one-time index migration)."""
+        if not self.root.is_dir():
+            return []
+        return [self._key_name(d.name) for d in self.root.iterdir() if (d / "echo.json").is_file()]
 
     def list(self) -> list[dict[str, Any]]:
         if not self.root.is_dir():

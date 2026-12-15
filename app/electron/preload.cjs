@@ -21,6 +21,7 @@ contextBridge.exposeInMainWorld("brain2", {
   focusWindow: () => ipcRenderer.invoke("brain2:focus-window"),
   saveTextFile: (text, defaultName, filters) => ipcRenderer.invoke("brain2:save-text", text, defaultName, filters),
   setBackground: (on) => ipcRenderer.send("brain2:background", on === true),
+  reportActivity: () => ipcRenderer.send("brain2:activity"),
   onWindowShown: (callback) => {
     const listener = () => callback();
     ipcRenderer.on("brain2:window-shown", listener);

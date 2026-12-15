@@ -126,6 +126,8 @@ export const api = {
     request<NotionStatus>("PUT", `${v(id)}/notion`, { account_id: accountId, root: root || null }),
   syncNotion: (id: string) => request<{ started: boolean }>("POST", `${v(id)}/notion/sync`),
   syncVault: (id: string) => request<SyncResult>("POST", `${v(id)}/git/sync`),
+  /** Start the vault's sync terminal in the background so the first sync doesn't wait for the shell. */
+  warmVaultSync: (id: string) => request<{ warm: boolean }>("POST", `${v(id)}/git/warm`),
   resolveVault: (id: string, choices: Record<string, string>) =>
     request<SyncResult>("POST", `${v(id)}/git/resolve`, { choices }),
   abortVaultSync: (id: string) => request<SyncResult>("POST", `${v(id)}/git/abort`),

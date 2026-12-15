@@ -15,6 +15,7 @@ pytestmark = pytest.mark.skipif(sys.platform == "win32" or not shutil.which("ssh
 
 class Store(FileSecrets):
     label = "test keychain"
+    keeps_passphrases = True
 
 
 @pytest.fixture
@@ -32,7 +33,6 @@ def env(tmp_path, monkeypatch):
         monkeypatch.setenv(k, v)
     monkeypatch.setenv("BRAIN2_NO_LOGIN_ENV", "1")
     monkeypatch.setattr(gitcli, "_env", None)
-    monkeypatch.setattr(sshsign, "FileSecrets", type("NoFileSecrets", (), {}))  # allow the file store in tests
     monkeypatch.setattr(sshsign.Path, "home", staticmethod(lambda: home))
     yield sshsign.SigningKeys(Store(cfg / "secrets.json"), cfg), key, tmp_path
     gitcli._env = None

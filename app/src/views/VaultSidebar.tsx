@@ -174,7 +174,7 @@ export function VaultSidebar({ vaultId }: { vaultId: string }) {
   if (!leftOpen) return <div className="sidebar-body collapsed" />;
 
   return (
-    <div className="sidebar-body">
+    <div className="sidebar-body vault-sidebar">
       <div className="sidebar-header">
         <button className="icon-button" title="All vaults" onClick={() => useApp.getState().navigate({ module: "vaults" })}>
           <Icon name="arrow_back" size={20} />

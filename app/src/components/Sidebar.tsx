@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { BrandIcon } from "./BrandIcon";
 import { revealVault, vaultMenu } from "../vaultActions";
 import { isElectron, isMac } from "../lib/bridge";
@@ -9,11 +10,13 @@ import { useCalendars } from "../calendars/store";
 import { useBoards } from "../boards/store";
 import { useEchoes } from "../echoes/store";
 import { useWorkflows } from "../workflows/store";
-import { useTerminals } from "../terminal/store";
-import { canSync, startVaultSync } from "../vaultSync";
+import { canSync, setAutoSync, startVaultSync, useVaultSync } from "../vaultSync";
+import { autoSyncOf, hasRepo, lastSyncLabel } from "../lib/idleSync";
+import { api } from "../lib/api";
 import { Icon, UserIcon } from "./Icon";
 import { Resizer } from "./Resizer";
 import { MODULES } from "./modules";
+import { moduleMenu, openModule } from "./moduleActions";
 
 export function Sidebar() {
   const sidebar = useApp((s) => s.sidebar);
@@ -59,21 +62,11 @@ function ModuleList() {
             <button
               key={m.id}
               className={`module-item${active ? " active" : ""}`}
-              onClick={() =>
-                m.id === "vaults"
-                  ? (useApp.getState().setSidebar("vaults"), navigate({ module: "vaults" }))
-                  : m.id === "repos"
-                    ? navigate({ module: "repos" })
-                    : m.id === "calendars"
-                      ? navigate({ module: "calendars" })
-                      : m.id === "boards"
-                        ? navigate({ module: "boards" })
-                        : m.id === "echoes"
-                          ? navigate({ module: "echoes" })
-                          : m.id === "workflows"
-                            ? navigate({ module: "workflows" })
-                        : navigate({ module: "coming", name: m.id })
-              }
+              onClick={() => openModule(m.id)}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                useApp.getState().showMenu(e, moduleMenu(m.id));
+              }}
             >
               <Icon name={m.icon} size={20} />
               <span className="module-text">
@@ -147,6 +140,69 @@ function VaultList() {
   );
 }
 
+/** Idle auto-sync of the open vault (only once it has a repository); its timing is set in Settings › Vaults. */
+function AutoSyncSwitch() {
+  const vault = useApp((s) => {
+    const r = s.route;
+    return r.module === "vault" ? s.vaults.find((v) => v.id === r.vaultId) : undefined;
+  });
+  const on = useApp((s) => autoSyncOf(s.settings.autoSync, vault?.id ?? "").on);
+  const idleMinutes = useApp((s) => autoSyncOf(s.settings.autoSync, vault?.id ?? "").idleMinutes);
+  const busy = useVaultSync((s) => !!s.busy[vault?.id ?? ""]);
+  const cfg = { on, idleMinutes };
+  if (!vault || !hasRepo(vault)) return null;
+  const title = cfg.on
+    ? `Auto-sync when idle is on: ${vault.name} syncs after ${cfg.idleMinutes} min without using BRAIN2. Click to turn off.`
+    : `Auto-sync when idle is off. Click to sync ${vault.name} after ${cfg.idleMinutes} min without using BRAIN2.`;
+  return (
+    <div className="sync-control">
+      <button className="icon-button sync-now" title={busy ? `Syncing ${vault.name}…` : `Sync ${vault.name} now`}
+        aria-label="Sync now" disabled={busy} onClick={() => startVaultSync(vault.id)}>
+        <Icon name="sync" size={18} className={busy ? "spin" : ""} />
+      </button>
+      <button className={`autosync-switch${cfg.on ? " on" : ""}`} role="switch" aria-checked={cfg.on} aria-label="Auto-sync when idle"
+        title={title} onClick={() => setAutoSync(vault.id, { on: !cfg.on })}>
+        <span className={`toggle small${cfg.on ? " on" : ""}`}><span /></span>
+      </button>
+      <LastSync vaultId={vault.id} />
+    </div>
+  );
+}
+
+/** "Last sync 14:32" beside the auto-sync switch: reloaded after every sync (any window) and each minute. */
+function LastSync({ vaultId }: { vaultId: string }) {
+  const busy = useVaultSync((s) => !!s.busy[vaultId]);
+  const vaultsVersion = useApp((s) => s.vaults); // a sync anywhere ("vault.sync") reloads the vault list
+  const [last, setLast] = useState<string | null | undefined>(undefined);
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (busy) return;
+    let live = true;
+    api.vaultGit(vaultId).then((s) => live && setLast(s.last_sync), () => undefined);
+    return () => {
+      live = false;
+    };
+  }, [vaultId, busy, vaultsVersion]);
+  useEffect(() => {
+    const t = window.setInterval(() => tick((n) => n + 1), 60_000);
+    return () => window.clearInterval(t);
+  }, []);
+  if (last === undefined && !busy) return null;
+  const label = busy ? "Syncing…" : lastSyncLabel(last);
+  return (
+    <span className="last-sync" title={last ? `Last synced ${new Date(last).toLocaleString()}` : "This vault has not synced yet"}>
+      {label.startsWith("Last sync ") ? (
+        <>
+          <span>Last sync</span>
+          <span>{label.slice("Last sync ".length)}</span>
+        </>
+      ) : (
+        label
+      )}
+    </span>
+  );
+}
+
 function SidebarFooter() {
   const openSettings = useApp((s) => s.openSettings);
   return (
@@ -154,16 +210,7 @@ function SidebarFooter() {
       <button className="icon-button" title="Settings" onClick={() => openSettings("general")}>
         <Icon name="settings" size={20} />
       </button>
-      <button className="icon-button" title="Account connectors" onClick={() => openSettings("connectors")}>
-        <Icon name="hub" size={20} />
-      </button>
-      <button className="icon-button" title="Sync & Backup" onClick={() => openSettings("sync")}>
-        <Icon name="cloud_sync" size={20} />
-      </button>
-      <span className="spacer" />
-      <button className="icon-button" title="Toggle terminal (Ctrl+`)" onClick={() => useTerminals.getState().toggle()}>
-        <Icon name="terminal" size={20} />
-      </button>
+      <AutoSyncSwitch />
     </div>
   );
 }

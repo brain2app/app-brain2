@@ -16,3 +16,28 @@ export type ModuleId = (typeof MODULES)[number]["id"];
 export function moduleIcon(id: ModuleId): string {
   return MODULES.find((m) => m.id === id)!.icon;
 }
+
+/** The Settings section of each module (Settings › System settings). */
+export const MODULE_SETTINGS: Record<ModuleId, string> = {
+  vaults: "vaults",
+  repos: "repos",
+  messages: "queues",
+  calendars: "calendars",
+  boards: "boards",
+  echoes: "echoes",
+  workflows: "workflow",
+};
+
+export type ModuleRoute =
+  | { module: "vaults" | "repos" | "calendars" | "boards" | "echoes" | "workflows" }
+  | { module: "coming"; name: string };
+
+/** Where clicking a module goes (a module without its page yet shows "coming soon"). */
+export function moduleRoute(id: ModuleId): ModuleRoute {
+  return id === "messages" ? { module: "coming", name: id } : { module: id };
+}
+
+/** A module id from a window's ``?module=`` query, or null. */
+export function moduleFromQuery(value: string | null | undefined): ModuleId | null {
+  return MODULES.some((m) => m.id === value) ? (value as ModuleId) : null;
+}

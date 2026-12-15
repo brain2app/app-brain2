@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from brain2.api.app import create_app
 from brain2.config import load_config
 from brain2.db import Database
+from brain2.sync.branchsync import MAIN_README
 from brain2.terminals import TerminalManager
 from brain2.vaults.gitsync import BRANCH_KEY, SyncError, VaultGitSync, _same_repo
 from brain2.vaults.service import VaultService
@@ -35,6 +36,14 @@ def sh(cwd, *args):
 def heads(bare: Path) -> dict[str, str]:
     out = sh(bare.parent, "git", "ls-remote", "--heads", str(bare))
     return {ref.removeprefix("refs/heads/"): sha for sha, ref in (l.split() for l in out.splitlines())}
+
+
+def assert_main_is_readme(remote: Path, old_main: str) -> None:
+    """main now only holds the BRAIN2 README; what it held (the old scheme's vault) is on an archive branch."""
+    assert sh(remote, "git", "ls-tree", "--name-only", "main").split() == ["README.md"]
+    assert sh(remote, "git", "show", "main:README.md") == MAIN_README
+    assert old_main in [sha for ref, sha in heads(remote).items() if ref.startswith("brain2-archive/main-")]
+    sh(remote, "git", "merge-base", "--is-ancestor", old_main, "main")  # history kept, nothing force-pushed
 
 
 @pytest.fixture
@@ -94,7 +103,7 @@ def test_migration_from_main_keeps_main_and_config(terms, remote, tmp_path):
     res = gs.sync(v["id"])
     assert res["state"] == "synced" and res.get("created")
     remote_heads = heads(remote)
-    assert remote_heads["main"] == main_remote  # remote main untouched
+    assert_main_is_readme(remote, main_remote)
     assert sh(root, "git", "rev-parse", "main").strip() == main_local  # local main untouched
     b = "brain2-vaults/notes/main"
     assert b in remote_heads
@@ -121,7 +130,7 @@ def test_second_machine_migrates_onto_the_same_branch(terms, remote, tmp_path):
     assert (Path(b["path"]) / "A.md").exists()
     assert a_gs.sync(a["id"])["state"] == "synced"
     assert (Path(a["path"]) / "B.md").exists()
-    assert set(heads(remote)) == {"main", "brain2-vaults/notes/main"}
+    assert {h for h in heads(remote) if not h.startswith("brain2-archive/")} == {"main", "brain2-vaults/notes/main"}
 
 
 def test_two_vaults_share_one_repo(terms, remote, tmp_path):
@@ -138,7 +147,7 @@ def test_two_vaults_share_one_repo(terms, remote, tmp_path):
     assert gs.sync(work["id"])["state"] == "synced"
     assert gs.sync(personal["id"])["state"] == "synced"
     h = heads(remote)
-    assert h["main"] == main_before
+    assert_main_is_readme(remote, main_before)
     assert {"brain2-vaults/work/main", "brain2-vaults/personal/main"} <= set(h)
     # Each branch holds only its own vault (orphan branches, nothing from main).
     assert not (Path(work["path"]) / "Diary.md").exists() and not (Path(work["path"]) / "Welcome.md").exists()
@@ -292,7 +301,8 @@ def test_interrupted_legacy_sync_can_be_resumed(terms, remote, tmp_path):
     assert res["state"] == "synced"
     b = "brain2-vaults/notes/main"
     assert sh(root, "git", "branch", "--show-current").strip() == b
-    assert heads(remote)["main"] == main_remote and b in heads(remote)
+    assert b in heads(remote)
+    assert_main_is_readme(remote, main_remote)
     text = (root / "Welcome.md").read_text()
     assert "from ME" in text and "from THEM" in text
     assert not [l for l in sh(root, "git", "branch", "--list").split() if l.startswith("sync/")]

@@ -52,6 +52,9 @@ export class Session {
       fontFamily: fontFamily(),
       theme: terminalTheme(),
       macOptionIsMeta: true,
+      // Hyperlinks printed by programs (OSC 8: Claude Code, gh, ls --hyperlink) open in the browser like plain
+      // URLs. xterm's default handler asks with a confirm() dialog and window.open, which never opens anything here.
+      linkHandler: { activate: (_e, url) => void bridge.openExternal(url) },
     });
     this.term.loadAddon(this.fit);
     this.term.loadAddon(new WebLinksAddon((_e, url) => bridge.openExternal(url)));
@@ -113,6 +116,12 @@ export class Session {
       if (!this.disposed) setTimeout(() => this.connect(), (this.retry = Math.min(this.retry * 2, 8000)));
     };
     this.ws = ws;
+  }
+
+  /** Connected to the backend and the shell has switched on bracketed paste (its prompt is up), so a
+   *  multi-line paste lands as one block instead of running line by line. */
+  get readyForPaste() {
+    return this.ws?.readyState === WebSocket.OPEN && this.term.modes.bracketedPasteMode;
   }
 
   private send(msg: Record<string, unknown>) {

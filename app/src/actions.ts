@@ -1,4 +1,4 @@
-import { useTerminals } from "./terminal/store";
+import { contextFolder, useTerminals } from "./terminal/store";
 import { getSession } from "./terminal/sessions";
 // User-level vault actions shared by the explorer, menus, command palette and editor.
 import { api } from "./lib/api";
@@ -291,33 +291,66 @@ function targetTerminal() {
 /** Paste a whole note into the active terminal (as a bracketed paste: shells and agent CLIs
  *  receive it as one block, nothing runs until you press Enter). */
 export async function sendFileToTerminal(path: string) {
-  const term = targetTerminal();
-  if (!term) return;
   try {
     await flushSaves();
     const file = await api.readFile(vaultId(), path);
     if (file.content === undefined) throw new Error("Only text files can be sent to the terminal");
-    const session = getSession(term.id);
-    session.term.paste(file.content.replace(/\r\n?/g, "\n"));
-    useTerminals.getState().activate(term.id);
-    setTimeout(() => session.term.focus(), 50);
+    const term = await terminalForSending();
+    if (!term) return;
+    pasteInto(term, file.content);
     app().toast(`Sent "${displayNameOf(path)}" to ${term.title}`);
   } catch (e) {
     reportError(e);
   }
 }
 
+/** Paste a piece of text (e.g. the selected section of a note) into the active terminal. */
+export async function sendTextToTerminal(text: string) {
+  if (!text) return;
+  try {
+    const term = await terminalForSending();
+    if (!term) return;
+    pasteInto(term, text);
+    app().toast(`Sent the selection to ${term.title}`);
+  } catch (e) {
+    reportError(e);
+  }
+}
+
+/** The active terminal; when none is running, opens one (in the note's folder) and waits until its
+ *  shell is ready, so the text is pasted as one block and nothing runs before you press Enter. */
+async function terminalForSending() {
+  const now = targetTerminal();
+  if (now) return now;
+  const t = useTerminals.getState();
+  if (t.open) await t.create({ cwd: contextFolder() });
+  else t.setOpen(true);
+  const deadline = Date.now() + 15000;
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 100));
+    const term = targetTerminal();
+    if (term && getSession(term.id).readyForPaste) return term;
+  }
+  throw new Error("The terminal didn't get ready in time. Try again once its prompt shows.");
+}
+
+function pasteInto(term: { id: string }, text: string) {
+  const session = getSession(term.id);
+  session.term.paste(text.replace(/\r\n?/g, "\n"));
+  useTerminals.getState().activate(term.id);
+  setTimeout(() => session.term.focus(), 50);
+}
+
 function displayNameOf(path: string) {
   return splitExt(basename(path))[0];
 }
 
-/** Menu entry (grayed out when no terminal is open). */
-export function sendToTerminalItem(path: string): MenuItem {
-  const term = targetTerminal();
-  return {
-    label: "Send to terminal",
-    icon: "send",
-    disabled: !term,
-    action: () => sendFileToTerminal(path),
-  };
+/** Menu entry (opens a terminal when none is running). */
+export function sendToTerminalItem(path: string, label = "Send to terminal"): MenuItem {
+  return { label, icon: "send", action: () => sendFileToTerminal(path) };
+}
+
+/** Menu entry that sends the given text (opens a terminal when none is running). */
+export function sendSelectionToTerminalItem(text: string): MenuItem {
+  return { label: "Send this section to the terminal", icon: "send", disabled: !text, action: () => sendTextToTerminal(text) };
 }

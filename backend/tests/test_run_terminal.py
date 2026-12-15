@@ -148,7 +148,7 @@ class FakeRepos:
         self.events = []
         self.terms = None
 
-    def run_in_repo(self, repo_id, command, wait=True, env=None):
+    def run_in_repo(self, repo_id, command, wait=True, env=None, timeout=None, stop=None):
         self.calls.append({"repo_id": repo_id, "command": command, "env": env})
         return {"code": 0, "output": f"ran {command}"}
 
@@ -435,3 +435,20 @@ def test_clean_output_keeps_marker_like_text_and_unicode_printed_by_the_command(
     cmd = "echo " + "y" * 120
     raw = cmd[:60] + "\r\x1b[K" + cmd[60:] + " ; b2done 0f0f0f0f $?\r\n" + "y" * 120 + "\r\n"
     assert R.clean_output(raw, "0f0f0f0f") == "y" * 120
+
+
+def test_e2e_legacy_repo_command_never_hangs(real, monkeypatch):
+    """An older repo.command whose command never ends (a pager, a prompt) is interrupted when the run is stopped,
+    and at the timeout; the workflow is free again afterwards."""
+    wf = flow(real, {"repo_id": real.repo["id"], "command": "sleep 300"}, type_="repo.command")
+    run = real.wf.start(wf["id"])
+    time.sleep(1.5)
+    real.wf.request_stop(wf["id"], run["id"])
+    deadline = time.monotonic() + 20
+    while get_run(real, wf["id"], run["id"])["status"] == "running" and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert get_run(real, wf["id"], run["id"])["status"] == "stopped"
+    monkeypatch.setattr(R, "SECONDS_PER_MINUTE", 0.15)  # the 10 min timeout becomes 1.5 s
+    run = real.wf.start(wf["id"], wait=True)
+    assert run["status"] == "error"
+    assert "did not finish within" in step(run)["error"]

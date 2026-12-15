@@ -373,8 +373,13 @@ def test_origin_manual_vs_automatic(env):
     by_node = {r["trigger_node"]: r for r in runs}
     assert by_node["t1"]["origin"] == "manual" and by_node["t2"]["origin"] == "automatic"
     # the history lines carry the same fields
+    # (the history line is written just after the run ends, so wait for it too)
     import json
-    lines = [json.loads(ln) for f in (env.wf.root / "history").glob("*.jsonl") for ln in f.read_text().splitlines()]
+    for _ in range(100):
+        lines = [json.loads(ln) for f in (env.wf.root / "history").glob("*.jsonl") for ln in f.read_text().splitlines()]
+        if len(lines) >= 2:
+            break
+        time.sleep(0.02)
     assert {(x["trigger_node"], x["origin"]) for x in lines} == {("t1", "manual"), ("t2", "automatic")}
     # events start automatic runs too; a direct start() with the manual label is manual
     assert env.wf.start(wf["id"], "t1", wait=True)["origin"] == "manual"

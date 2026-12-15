@@ -329,6 +329,8 @@ class Terminal:
         self.shell = shell
         self.flavor = shell_flavor(shell)
         self.created_at = time.time()
+        # A background terminal (git syncs) runs out of sight: it is not listed until something shows it.
+        self.background = False
         self.exit_code: int | None = None
         self._buffer = bytearray()
         self._dropped = 0  # bytes trimmed from the front of the buffer
@@ -568,8 +570,9 @@ class TerminalManager:
             self._publish(event)
 
     def list(self) -> list[dict[str, Any]]:
+        """The terminals the app shows (background ones stay out until shown)."""
         with self._lock:
-            return [t.info() for t in sorted(self._terms.values(), key=lambda t: t.created_at)]
+            return [t.info() for t in sorted(self._terms.values(), key=lambda t: t.created_at) if not t.background]
 
     def get(self, tid: str) -> Terminal:
         with self._lock:
@@ -588,12 +591,17 @@ class TerminalManager:
         return None
 
     def create(self, cwd: str | None = None, title: str | None = None, key: str | None = None,
-               shell: list[str] | None = None) -> Terminal:
+               shell: list[str] | None = None, background: bool = False) -> Terminal:
+        """``background``: run out of sight (not listed). Asking for the same key without it shows that terminal."""
         if key:
             existing = self.by_key(key)
             if existing:
+                changed = False
                 if title and existing.title != title:
-                    existing.title = title
+                    existing.title, changed = title, True
+                if existing.background and not background:
+                    existing.background, changed = False, True
+                if changed:
                     self.publish({"type": "terminals.changed"})
                 return existing
         home = str(Path.home())
@@ -601,9 +609,11 @@ class TerminalManager:
         argv = shell or self.shell or default_shell()
         tid = uuid.uuid4().hex[:10]
         term = Terminal(self, tid, title or Path(argv[0]).name.removesuffix(".exe"), cwd, key, argv)
+        term.background = background
         with self._lock:
             self._terms[tid] = term
-        self.publish({"type": "terminals.changed"})
+        if not background:
+            self.publish({"type": "terminals.changed"})
         return term
 
     def cd(self, tid: str, path: str) -> Job:
@@ -611,8 +621,18 @@ class TerminalManager:
         t.cwd = path
         return t.run(["cd", path])
 
-    def ensure(self, key: str, title: str, cwd: str | None = None) -> Terminal:
-        return self.create(cwd=cwd, title=title, key=key)
+    def ensure(self, key: str, title: str, cwd: str | None = None, background: bool = False) -> Terminal:
+        return self.create(cwd=cwd, title=title, key=key, background=background)
+
+    def close_background(self, key: str) -> bool:
+        """Close the terminal of ``key`` if it is still out of sight (a terminal the user is looking at stays)."""
+        t = self.by_key(key)
+        if not t or not t.background:
+            return False
+        with self._lock:
+            self._terms.pop(t.id, None)
+        t.close()
+        return True
 
     def rename(self, tid: str, title: str) -> dict[str, Any]:
         t = self.get(tid)

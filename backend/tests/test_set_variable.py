@@ -179,7 +179,7 @@ class FakeRepos:
     def __init__(self):
         self.calls = []
 
-    def run_in_repo(self, repo_id, command, wait=True, env=None):
+    def run_in_repo(self, repo_id, command, wait=True, env=None, timeout=None, stop=None):
         self.calls.append({"command": command, "env": env})
         return {"code": 0, "output": f"ran {command}"}
 

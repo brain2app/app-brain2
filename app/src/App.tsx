@@ -7,6 +7,8 @@ import { ComingSoon, Dashboard, VaultsHome } from "./components/Dashboard";
 import { Dialogs, Toasts } from "./components/Dialogs";
 import { SettingsModal } from "./components/SettingsModal";
 import { Sidebar } from "./components/Sidebar";
+import { openModule } from "./components/moduleActions";
+import { moduleFromQuery } from "./components/modules";
 import { accountsApi, subscribeEvents } from "./lib/api";
 import { startAccountAutoRefresh } from "./connectors/autoRefresh";
 import { bridge, isElectron, isMac } from "./lib/bridge";
@@ -30,16 +32,18 @@ import type { WfRun } from "./lib/workflowTypes";
 import { SOURCE_CHANGED, useBoards } from "./boards/store";
 import { useCalendars } from "./calendars/store";
 import { TerminalPanel } from "./terminal/TerminalPanel";
-import { SyncConflictDialog } from "./vaultSync";
+import { SyncConflictDialog, SyncLock, useIdleAutoSync, useSyncLocked } from "./vaultSync";
 import { PdfExportDialog } from "./export/pdfExport";
 import { VaultReposDialog } from "./views/VaultRepos";
 import { openTerminalHere, useTerminals } from "./terminal/store";
 import { useBackgroundMode } from "./lib/background";
+import { untilReachable } from "./lib/startup";
 import { handlePauseEvent, openWorkflowMonitor } from "./workflows/pause";
 
 const params = new URLSearchParams(location.search);
 const INITIAL_VAULT = params.get("vault");
 const INITIAL_FILE = params.get("file");
+const INITIAL_MODULE = moduleFromQuery(params.get("module")); // a module opened in a new window
 
 function useTheme() {
   const settings = useApp((s) => s.settings);
@@ -135,6 +139,9 @@ export function App() {
   useTheme();
   useBrowserShortcuts();
   useBackgroundMode();
+  useIdleAutoSync();
+  const lockVault = route.module === "vault" ? route.vaultId : null;
+  const locked = useSyncLocked(lockVault);
 
   useEffect(() => {
     const app = useApp.getState();
@@ -144,9 +151,11 @@ export function App() {
     useEchoes.getState().load().catch(() => undefined);
     useWorkflows.getState().load().catch(() => undefined);
     useTerminals.getState().refresh().catch(() => undefined);
-    Promise.all([app.loadSettings(), app.loadVaults()])
+    untilReachable(() => Promise.all([app.loadSettings(), app.loadVaults()]))
       .then(() => {
-        if (INITIAL_VAULT && useApp.getState().vaults.some((v) => v.id === INITIAL_VAULT)) {
+        if (INITIAL_MODULE) {
+          openModule(INITIAL_MODULE);
+        } else if (INITIAL_VAULT && useApp.getState().vaults.some((v) => v.id === INITIAL_VAULT)) {
           app.navigate({ module: "vault", vaultId: INITIAL_VAULT });
         }
         setReady(true);
@@ -266,7 +275,7 @@ export function App() {
   if (!ready) return null;
 
   return (
-    <div className="app">
+    <div className={`app${locked ? " sync-locked" : ""}`}>
       <Sidebar />
       <main className="main">
         {/* macOS hides the title bar: this strip lets the top of the window be dragged everywhere. */}
@@ -295,6 +304,7 @@ export function App() {
       <SettingsModal />
       <Dialogs />
       <ContextMenu />
+      <SyncLock vaultId={lockVault} />
       <IconPickerHost />
       <SyncConflictDialog />
       <PdfExportDialog />
