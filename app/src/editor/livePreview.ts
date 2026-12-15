@@ -276,9 +276,11 @@ function build(view: EditorView, opts: LivePreviewOptions): DecorationSet {
     const pad = Math.round((offset + w) * 100) / 100;
     // Inside a blockquote the quote's own padding (--quote-pad, see editor.css) comes first.
     const guides = xs.length
-      ? ` background-image: ${xs.map(() => "linear-gradient(var(--list-guide), var(--list-guide))").join(", ")}; background-position: ${xs.map((x) => `calc(var(--quote-pad, 0px) + ${x}em) 0`).join(", ")}; background-size: ${xs.map(() => "1px 100%").join(", ")}; background-repeat: no-repeat;`
+      ? ` background-image: ${xs.map(() => "linear-gradient(var(--list-guide), var(--list-guide))").join(", ")}; background-position: ${xs.map((x) => `calc(var(--quote-pad, 0px) + var(--line-pad) + ${x}em) 0`).join(", ")}; background-size: ${xs.map(() => "1px 100%").join(", ")}; background-repeat: no-repeat;`
       : "";
-    const padStyle = `--list-pad: ${pad}em; padding-left: ${pad}em;`;
+    // --line-pad keeps the editor's own line padding, so markers start where the selection highlight
+    // starts (the selection layer measures from a plain line's padding).
+    const padStyle = `--list-pad: ${pad}em; padding-left: calc(var(--line-pad) + ${pad}em);`;
     decos.push(Decoration.line({ class: "cm-list-line", attributes: { style: `${padStyle} text-indent: -${w}em;${guides}` } }).range(first.from));
     // Raw indentation after the quote prefix ("> ") is hidden; the quote mark itself is handled by QuoteMark.
     const quoteLen = m[1].length;
@@ -788,7 +790,7 @@ class TableWidget extends WidgetType {
     const cellAt = (r: number, c: number) => table.querySelector<HTMLElement>(`[data-r="${r}"][data-c="${c}"]`);
 
     /** Writes the model back to the document. `block` edits (paste, cut, clear) are their own undo step. */
-    const commit = (next: TableModel, focusNext?: { r: number; c: number; caret?: "end" | "start" }, block?: "input.paste" | "delete.cut" | "delete") => {
+    const commit = (next: TableModel, focusNext?: { r: number; c: number; caret?: "end" | "start" }, block?: "input.paste" | "delete.cut" | "delete" | "move.table") => {
       const from = view.posAtDOM(el);
       const text = serializeTable(next);
       if (view.state.doc.sliceString(from, from + st.source.length) !== st.source) return;
@@ -1169,15 +1171,16 @@ class TableWidget extends WidgetType {
       e.preventDefault();
       commit(addColumn(st.model), { r: -1, c: st.model.header.length });
     });
-    // Row / column handles (shown on hover): click selects the whole row or column, Shift extends.
+    // Row / column handles (shown on hover): click selects the whole row or column, Shift extends;
+    // dragging one moves the row or column.
     const colHandle = document.createElement("button");
     colHandle.className = "table-handle table-handle-col";
-    colHandle.title = "Select column (Shift+click to extend)";
+    colHandle.title = "Click to select the column (Shift+click to extend), drag to move it";
     colHandle.setAttribute("aria-label", "Select column");
     colHandle.tabIndex = -1;
     const rowHandle = document.createElement("button");
     rowHandle.className = "table-handle table-handle-row";
-    rowHandle.title = "Select row (Shift+click to extend)";
+    rowHandle.title = "Click to select the row (Shift+click to extend), drag to move it";
     rowHandle.setAttribute("aria-label", "Select row");
     rowHandle.tabIndex = -1;
     let hover: CellPos | null = null;
@@ -1223,8 +1226,62 @@ class TableWidget extends WidgetType {
         setRange(a, { r: n, c: lastCol() });
       }
     };
-    colHandle.addEventListener("mousedown", (e) => selectLine(e, "col"));
-    rowHandle.addEventListener("mousedown", (e) => selectLine(e, "row"));
+    // Dragging a handle moves the row / column (Obsidian style): a line shows where it will land.
+    const dropLine = document.createElement("div");
+    dropLine.className = "table-drop-line";
+    dropLine.hidden = true;
+    const dragLine = (e: MouseEvent, kind: "row" | "col") => {
+      if (e.button !== 0 || e.shiftKey) return;
+      const from = Number(kind === "row" ? rowHandle.dataset.r : colHandle.dataset.c);
+      if (!Number.isFinite(from)) return;
+      const x0 = e.clientX;
+      const y0 = e.clientY;
+      let dragging = false;
+      let slot = from; // insertion index: the line lands before this row / column
+      const cells = () =>
+        kind === "row"
+          ? st.model.rows.map((_, r) => cellAt(r, 0)!.parentElement!.getBoundingClientRect())
+          : st.model.header.map((_, c) => cellAt(-1, c)!.getBoundingClientRect());
+      const move = (ev: MouseEvent) => {
+        if (!(ev.buttons & 1)) return up();
+        if (!dragging && Math.hypot(ev.clientX - x0, ev.clientY - y0) < 4) return;
+        dragging = true;
+        el.classList.add(kind === "row" ? "is-dragging-row" : "is-dragging-col");
+        const rects = cells();
+        const at = kind === "row" ? ev.clientY : ev.clientX;
+        slot = rects.findIndex((b) => at < (kind === "row" ? b.top + b.height / 2 : b.left + b.width / 2));
+        if (slot < 0) slot = rects.length;
+        const box = wrap.getBoundingClientRect();
+        const tb = table.getBoundingClientRect();
+        const edge = slot < rects.length ? (kind === "row" ? rects[slot].top : rects[slot].left) : kind === "row" ? rects.at(-1)!.bottom : rects.at(-1)!.right;
+        if (kind === "row") Object.assign(dropLine.style, { left: `${tb.left - box.left}px`, top: `${edge - box.top - 1}px`, width: `${tb.width}px`, height: "2px" });
+        else Object.assign(dropLine.style, { left: `${edge - box.left - 1}px`, top: `${tb.top - box.top}px`, width: "2px", height: `${tb.height}px` });
+        dropLine.hidden = slot === from || slot === from + 1;
+      };
+      const up = () => {
+        document.removeEventListener("mousemove", move, true);
+        document.removeEventListener("mouseup", up, true);
+        el.classList.remove("is-dragging-row", "is-dragging-col");
+        dropLine.hidden = true;
+        if (!dragging) return;
+        const to = slot > from ? slot - 1 : slot;
+        if (to === from) return;
+        const next = kind === "row" ? moveRow(st.model, from, to) : moveColumn(st.model, from, to);
+        const rg = kind === "row" ? { r0: to, c0: 0, r1: to, c1: lastCol() } : { r0: -1, c0: to, r1: lastRow(), c1: to };
+        st.sel = { anchor: { r: rg.r0, c: rg.c0 }, focus: { r: rg.r1, c: rg.c1 } };
+        commit(next, { r: rg.r0, c: rg.c0 }, "move.table");
+      };
+      document.addEventListener("mousemove", move, true);
+      document.addEventListener("mouseup", up, true);
+    };
+    colHandle.addEventListener("mousedown", (e) => {
+      selectLine(e, "col");
+      dragLine(e, "col");
+    });
+    rowHandle.addEventListener("mousedown", (e) => {
+      selectLine(e, "row");
+      dragLine(e, "row");
+    });
     // Leaving the table (focus elsewhere in the app) drops the cell selection.
     table.addEventListener("focusout", () => {
       setTimeout(() => {
@@ -1232,7 +1289,7 @@ class TableWidget extends WidgetType {
       });
     });
 
-    wrap.append(table, addC, addR, colHandle, rowHandle, rangeBox);
+    wrap.append(table, addC, addR, colHandle, rowHandle, rangeBox, dropLine);
     el.append(wrap);
     paintRange();
 

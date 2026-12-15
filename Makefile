@@ -15,7 +15,7 @@ build:            ## Type-check and build the UI
 	cd app && npm run build
 
 test:             ## Backend tests + UI type-check
-	cd backend && .venv/bin/pytest -q
+	cd backend && .venv/bin/pytest -q -n auto
 	cd app && npm run typecheck
 
 serve:            ## Server mode: API + web UI on http://127.0.0.1:8765 (prints the access token)

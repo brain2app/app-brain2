@@ -3,8 +3,11 @@
 The first **Personal Assistant Harness**: vaults, repos, messaging, calendars, boards and *Echoes*
 (agents acting on your behalf) in one app.
 
-> **Status — Wave 1: Vaults.** The other modules (Repos, Message queues, Calendars, Boards, Echoes)
-> and Options (connectors, prompts, sync) are placeholders and arrive in later waves.
+**Website and downloads: https://brain2app.github.io** · installers for every platform are on
+[GitHub Releases](https://github.com/brain2app/app-brain2/releases/latest).
+
+> **Status:** Vaults, Repos, Calendars, Boards, Echoes and Workflow work today. Message queues is still
+> a placeholder ("coming soon").
 
 ## Quick start
 
@@ -60,7 +63,8 @@ them (Settings → About shows the exact path):
 | Linux | `$XDG_CONFIG_HOME/brain2` (`~/.config/brain2`) |
 
 Override with `BRAIN2_CONFIG_DIR`; a custom `--home` keeps its settings in `<home>/config`.
-Passwords, tokens and API keys are not stored there: they go to the OS keychain.
+Passwords, tokens and API keys are not stored there: on macOS they go to a private `secrets.json`
+(readable only by your user, so the keychain never prompts); on Windows and Linux to the OS keychain.
 
 ## Vaults (Wave 1)
 
@@ -121,26 +125,26 @@ events over WebSocket (`/api/events`), and as MCP tools (`list_vaults`, `read_fi
 ## Releases and installers
 
 Flow: `feature/*` → PR into `develop` → PR into `main` → version tag on `main`.
-Every PR and push to `develop` / `main` runs the checks in `.github/workflows/ci.yml`.
+Every PR into `develop` / `main` runs the tests in `.github/workflows/ci.yml`; installers are only built
+for PRs into `main` and for release tags.
 Only a version tag on `main` publishes a release: it builds every platform and publishes them as a
-GitHub Release (`.github/workflows/release.yml`). The tag may be `0.1.1` or `v0.1.1`:
+GitHub Release (`.github/workflows/release.yml`). The tag may be `0.1.2` or `v0.1.2`:
 
 ```bash
 git checkout main && git pull
-git tag 0.1.1 && git push origin 0.1.1
+git tag 0.1.2 && git push origin 0.1.2
 ```
 
 | Platform | File | Notes |
 | --- | --- | --- |
-| macOS (Apple silicon + Intel) | `BRAIN2.app` (in a `.zip`) | Python is bundled: nothing else to install. Unzip and drag to Applications. |
+| macOS (Apple silicon) | `BRAIN2.app` (in a `.zip`) | Python is bundled: nothing else to install. Unzip and drag to Applications. |
 | Windows | `.exe` installer | Same: Python bundled. |
 | Linux | `.AppImage` | Same. `chmod +x` and run. |
 
 Android isn't part of the release; build it locally (below).
 
-- **Test builds without releasing:** every PR into `main` (and PRs into `develop` that change the
-  pipeline or packaging) builds all installers without publishing; they are attached to the run.
-  Once the workflow is on `main`, GitHub → Actions → *Release* → *Run workflow* does the same.
+- **Test builds without releasing:** every PR into `main` builds all installers without publishing;
+  they are attached to the run. GitHub → Actions → *Release* → *Run workflow* does the same.
 - **Smoke test:** each build starts the bundled backend on scratch data and checks it answers
   (`backend/packaging/smoke_test.py`) before packaging.
 - **Tags must be on `main`:** the workflow refuses a tag that isn't, and stamps the tag's version into

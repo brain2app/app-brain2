@@ -6,6 +6,7 @@ import subprocess
 
 import pytest
 
+from brain2.sync.branchsync import MAIN_README
 from brain2.config import load_config
 from brain2.db import Database
 from brain2.sync.backup import BackupService
@@ -63,7 +64,7 @@ def remote(tmp_path):
     sh(tmp_path, "git", "init", "--bare", "-b", "main", str(bare))
     seed = tmp_path / "seed"
     sh(tmp_path, "git", "clone", str(bare), str(seed))
-    (seed / "README.md").write_text("main content\n")
+    (seed / "README.md").write_text(MAIN_README)  # main is already a BRAIN2 backup README
     sh(seed, "git", "add", "-A")
     sh(seed, "git", "commit", "-m", "seed")
     sh(seed, "git", "push", "origin", "main")

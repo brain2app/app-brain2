@@ -7,6 +7,7 @@ import { useCalendars } from "../calendars/store";
 import { canSync, startVaultSync } from "../vaultSync";
 import { Icon, UserIcon } from "./Icon";
 import { MODULES } from "./modules";
+import { moduleMenu } from "./moduleActions";
 
 const BUILT: Record<string, Route> = {
   vaults: { module: "vaults" },
@@ -35,6 +36,10 @@ export function Dashboard() {
               key={m.id}
               className={`card${m.id in BUILT ? "" : " card-disabled"}`}
               onClick={() => navigate(BUILT[m.id] ?? { module: "coming", name: m.id })}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                useApp.getState().showMenu(e, moduleMenu(m.id));
+              }}
             >
               <Icon name={m.icon} size={26} />
               <strong>{m.label}</strong>

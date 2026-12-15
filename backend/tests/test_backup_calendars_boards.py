@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from brain2.sync.branchsync import MAIN_README
 from brain2.accounts.secrets import MemorySecrets
 from brain2.accounts.service import AccountService
 from brain2.boards.service import BoardService
@@ -70,7 +71,7 @@ def remote(tmp_path):
     sh(tmp_path, "git", "init", "--bare", "-b", "main", str(bare))
     seed = tmp_path / "seed"
     sh(tmp_path, "git", "clone", str(bare), str(seed))
-    (seed / "README.md").write_text("main content\n")
+    (seed / "README.md").write_text(MAIN_README)  # main is already a BRAIN2 backup README
     sh(seed, "git", "add", "-A")
     sh(seed, "git", "commit", "-m", "seed")
     sh(seed, "git", "push", "origin", "main")

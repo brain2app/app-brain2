@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { createNote, openDailyNote, sendToTerminalItem } from "../actions";
 import { Icon, UserIcon } from "../components/Icon";
 import { Spinner } from "../components/Spinner";
+import { api } from "../lib/api";
 import { modKey } from "../lib/bridge";
 import { displayName } from "../lib/links";
 import { type Pane, reportError, useApp, useWorkspace } from "../store";
@@ -33,6 +34,12 @@ export function VaultWorkspace({ vaultId, initialFile }: { vaultId: string; init
   useEffect(() => {
     document.title = vault ? `${vault.name} — BRAIN2` : "BRAIN2";
   }, [vault]);
+
+  // A vault with a repository: start its sync shell now, so the first sync doesn't wait for it.
+  const hasRepo = !!vault?.connections?.git?.length;
+  useEffect(() => {
+    if (hasRepo) api.warmVaultSync(vaultId).catch(() => undefined);
+  }, [vaultId, hasRepo]);
 
   if (vault && !vault.exists) {
     return (

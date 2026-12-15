@@ -8,9 +8,16 @@ const net = require("node:net");
 const path = require("node:path");
 const { createNotifyHandler, registerNotifyIpc } = require("./notify.cjs");
 const { setupBackground } = require("./background.cjs");
+const { createIdleSync } = require("./idleSync.cjs");
 const { detectLinuxTray, setupTray } = require("./tray.cjs");
 const { stopProcess } = require("./backendProcess.cjs");
 const { optionsSubmenu } = require("./optionsMenu.cjs");
+
+// Chromium keeps its own "BRAIN2 Safe Storage" entry in the system keychain; macOS asks for it again after
+// every update of an app without a paid signing identity. BRAIN2 stores nothing in Chromium's encrypted
+// storage (secrets live in the backend's keychain item), so it doesn't need that entry at all.
+if (process.platform === "darwin") app.commandLine.appendSwitch("use-mock-keychain");
+if (process.platform === "linux") app.commandLine.appendSwitch("password-store", "basic");
 
 const isMac = process.platform === "darwin";
 const isWin = process.platform === "win32";
@@ -67,6 +74,23 @@ async function waitForHealth(baseUrl, timeoutMs = app.isPackaged ? 60000 : 20000
   throw lastErr || new Error("Backend did not start in time");
 }
 
+/** Installed builds write the backend's output to <logs>/backend.log (one run per file) so a failure leaves
+ * a trace; dev runs keep it in the terminal. macOS: ~/Library/Logs/BRAIN2/backend.log. */
+let backendLogFd = null;
+function backendLog() {
+  if (!app.isPackaged) return "inherit";
+  if (backendLogFd === null) {
+    try {
+      const dir = app.getPath("logs");
+      fs.mkdirSync(dir, { recursive: true });
+      backendLogFd = fs.openSync(path.join(dir, "backend.log"), "w");
+    } catch {
+      backendLogFd = "ignore";
+    }
+  }
+  return backendLogFd;
+}
+
 async function startBackend() {
   if (process.env.BRAIN2_API_URL) {
     // Connect to an already running backend (e.g. server mode).
@@ -84,7 +108,7 @@ async function startBackend() {
     cwd,
     windowsHide: true,
     env: { ...process.env, PYTHONUNBUFFERED: "1" },
-    stdio: ["ignore", "inherit", "inherit"],
+    stdio: ["ignore", backendLog(), backendLog()],
   });
   backend.on("exit", (code) => {
     if (code && !app.isQuitting) console.error(`[brain2] backend exited with code ${code}`);
@@ -277,6 +301,9 @@ function buildMenu() {
 }
 
 // ---------------------------------------------------------------- IPC
+// Vault auto-sync when idle while no window exists (the windows run it themselves and report activity).
+const idleSync = createIdleSync({ getConfig: () => backendConfig, hasWindows: () => background.windows().length > 0 });
+ipcMain.on("brain2:activity", () => idleSync.activity());
 ipcMain.on("brain2:config", (event) => {
   event.returnValue = { ...backendConfig, platform: process.platform, tray: trayAvailable };
 });
@@ -413,6 +440,7 @@ if (!gotLock) {
     session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(ALLOWED.has(permission)));
     session.defaultSession.setPermissionCheckHandler((_wc, permission) => ALLOWED.has(permission));
     await background.start(backendConfig);
+    idleSync.start();
     await startTray();
     createWindow();
     app.on("activate", () => {
@@ -425,6 +453,7 @@ if (!gotLock) {
   app.on("before-quit", () => {
     app.isQuitting = true;
     background.stop();
+    idleSync.stop();
     if (tray) tray.destroy();
     stopBackend();
   });

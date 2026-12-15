@@ -13,6 +13,7 @@ import { flushSaves } from "./lib/editorRegistry";
 import { attachMessage, branchTakenBy, otherVaultBranches, repoAction, syncSummary } from "./lib/vaultBranches";
 import { confirmDialog, reportError, useApp, useWorkspace } from "./store";
 import { useTerminals } from "./terminal/store";
+import { type AutoSync, autoSyncOf, dueVaults, syncLockOn, withAutoSync } from "./lib/idleSync";
 
 export interface BackupConflictTarget {
   module: string;
@@ -89,12 +90,18 @@ async function startNotionSync(vault: Vault) {
   }
 }
 
-export async function startVaultSync(vaultId: string) {
+export type SyncOutcome = "ok" | "conflicts" | "error" | "skipped";
+
+/** ``quiet``: an automatic sync (idle auto-sync) — no toast when it worked; conflicts and errors still show. */
+export async function startVaultSync(vaultId: string, opts: { quiet?: boolean } = {}): Promise<SyncOutcome> {
   const app = useApp.getState();
   const vault = app.vaults.find((v) => v.id === vaultId);
-  if (!vault) return;
-  if (useVaultSync.getState().busy[vaultId]) return;
-  if (vault.connections?.notion?.length && !vault.connections?.git?.length) return startNotionSync(vault);
+  if (!vault) return "skipped";
+  if (useVaultSync.getState().busy[vaultId]) return "skipped";
+  if (vault.connections?.notion?.length && !vault.connections?.git?.length) {
+    await startNotionSync(vault);
+    return "ok";
+  }
   setBusy(vaultId, true);
   let revealTimer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -110,17 +117,143 @@ export async function startVaultSync(vaultId: string) {
     const r = await api.syncVault(vaultId);
     if (r.state === "conflicts") {
       useVaultSync.getState().set({ conflicts: { vaultId, items: r.conflicts ?? [] } });
-    } else {
-      app.toast(r.pushed ? `${vault.name}: synced and pushed` : `${vault.name}: up to date`);
+      return "conflicts";
     }
+    if (!opts.quiet) app.toast(r.pushed ? `${vault.name}: synced and pushed` : `${vault.name}: up to date`);
+    return "ok";
   } catch (e) {
     reportError(e);
     if (!isVisibleSync(vaultId)) showSyncTerminal(vault).catch(() => undefined); // show what went wrong
+    return "error";
   } finally {
     clearTimeout(revealTimer);
     setBusy(vaultId, false);
     if (useWorkspace.getState().vaultId === vaultId) useWorkspace.getState().refresh().catch(() => undefined);
   }
+}
+
+// ---------------------------------------------------------------------------- editing paused while syncing
+export function setSyncLock(vaultId: string, on: boolean) {
+  const app = useApp.getState();
+  app.updateSettings({ syncLock: { ...app.settings.syncLock, [vaultId]: on } });
+}
+
+/** True while this vault syncs and its edits are paused. */
+export function useSyncLocked(vaultId: string | null | undefined): boolean {
+  const busy = useVaultSync((s) => !!vaultId && !!s.busy[vaultId]);
+  const on = useApp((s) => !!vaultId && syncLockOn(s.settings.syncLock, vaultId));
+  return busy && on;
+}
+
+const LOCKED_AREAS = ".main-content, .vault-sidebar";
+const BLOCKED_EVENTS = ["keydown", "keypress", "beforeinput", "paste", "cut", "drop", "dragover"] as const;
+
+/** While the vault syncs: notes and the file list can't be changed (the terminal stays usable, a sync may
+ *  ask for a password there). Pointer input is blocked with CSS (.app.sync-locked), keys and paste here. */
+export function SyncLock({ vaultId }: { vaultId: string | null | undefined }) {
+  const locked = useSyncLocked(vaultId);
+  const name = useApp((s) => s.vaults.find((v) => v.id === vaultId)?.name ?? "Vault");
+  useEffect(() => {
+    if (!locked) return;
+    // The note you were typing in gets its focus back when the sync is over.
+    const active = document.activeElement as HTMLElement | null;
+    const refocus = active?.closest(LOCKED_AREAS) ? active : null;
+    refocus?.blur();
+    const block = (e: Event) => {
+      const t = e.target as Element | null;
+      if (t?.closest?.(".terminal-panel, .modal, .dialog, .menu")) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    };
+    for (const type of BLOCKED_EVENTS) window.addEventListener(type, block, true);
+    return () => {
+      for (const type of BLOCKED_EVENTS) window.removeEventListener(type, block, true);
+      if (refocus?.isConnected && (!document.activeElement || document.activeElement === document.body)) refocus.focus();
+    };
+  }, [locked]);
+  if (!locked) return null;
+  return (
+    <div className="sync-lock-banner" role="status">
+      <Icon name="sync" size={16} className="spin" />
+      Syncing {name} — editing is paused until it finishes
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------- idle auto-sync
+const ACTIVITY_KEY = "brain2.lastActivity"; // shared by every BRAIN2 window (same origin)
+const AUTOSYNC_KEY = "brain2.autoSync.state";
+const ACTIVITY_EVENTS = ["keydown", "mousedown", "pointermove", "wheel", "touchstart"] as const;
+
+interface AutoSyncState {
+  last: Record<string, number>; // last automatic sync (attempt) per vault
+  failed: Record<string, number>; // last failed one: not retried until the user is back
+}
+
+function readJson<T>(key: string, fallback: T): T {
+  try {
+    return (JSON.parse(localStorage.getItem(key) ?? "") as T) ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+/** Vault auto-sync while BRAIN2 is not used (Settings › Vaults, sidebar switch). Mount once per window. */
+export function useIdleAutoSync() {
+  useEffect(() => {
+    let lastWrite = 0;
+    const mark = (e: Event) => {
+      // Chromium fires a pointermove without movement when the page changes under a still mouse (a toast,
+      // a refresh): that is not the user.
+      if (e.type === "pointermove" && !(e as PointerEvent).movementX && !(e as PointerEvent).movementY) return;
+      const now = Date.now();
+      if (now - lastWrite < 5000) return;
+      lastWrite = now;
+      localStorage.setItem(ACTIVITY_KEY, String(now));
+      window.brain2?.reportActivity?.(); // the main process syncs on its own once no window is left
+    };
+    localStorage.setItem(ACTIVITY_KEY, String(Date.now()));
+    for (const ev of ACTIVITY_EVENTS) window.addEventListener(ev, mark, { passive: true, capture: true });
+    const tick = () => {
+      const now = Date.now();
+      const lastActivity = Number(localStorage.getItem(ACTIVITY_KEY)) || now;
+      const state = readJson<AutoSyncState>(AUTOSYNC_KEY, { last: {}, failed: {} });
+      const conflicts = useVaultSync.getState().conflicts;
+      const busy = { ...useVaultSync.getState().busy };
+      for (const [id, at] of Object.entries(state.failed ?? {})) if (at > lastActivity) busy[id] = true;
+      if (conflicts) busy[conflicts.vaultId] = true;
+      const due = dueVaults({
+        now, lastActivity, busy,
+        vaults: useApp.getState().vaults,
+        autoSync: useApp.getState().settings.autoSync,
+        lastSync: state.last ?? {},
+      });
+      for (const id of due) {
+        // Claim the run first, so other BRAIN2 windows don't start the same sync.
+        const fresh = readJson<AutoSyncState>(AUTOSYNC_KEY, { last: {}, failed: {} });
+        fresh.last = { ...(fresh.last ?? {}), [id]: now };
+        localStorage.setItem(AUTOSYNC_KEY, JSON.stringify(fresh));
+        startVaultSync(id, { quiet: true }).then((outcome) => {
+          const after = readJson<AutoSyncState>(AUTOSYNC_KEY, { last: {}, failed: {} });
+          const failed = { ...(after.failed ?? {}) };
+          if (outcome === "error") failed[id] = Date.now();
+          else delete failed[id];
+          localStorage.setItem(AUTOSYNC_KEY, JSON.stringify({ ...after, failed }));
+        });
+      }
+    };
+    const timer = window.setInterval(tick, 15_000);
+    return () => {
+      window.clearInterval(timer);
+      for (const ev of ACTIVITY_EVENTS) window.removeEventListener(ev, mark, { capture: true });
+    };
+  }, []);
+}
+
+/** Turn a vault's idle auto-sync on or off (sidebar switch, settings). */
+export function setAutoSync(vaultId: string, patch: Partial<AutoSync>) {
+  const app = useApp.getState();
+  app.updateSettings({ autoSync: withAutoSync(app.settings.autoSync, vaultId, patch) });
 }
 
 // ---------------------------------------------------------------------------- conflicts
@@ -367,13 +500,54 @@ function VaultGitRow({ vault }: { vault: Vault }) {
         <span className={`toggle small${visible ? " on" : ""}`}><span /></span>
         Visible sync
       </button>
+      {url && <AutoSyncRow vaultId={vault.id} />}
+      {url && <SyncLockRow vaultId={vault.id} />}
       {msg && <div className={`muted small ${msg.ok ? "ok-text" : "danger-text"}`}>{msg.text}</div>}
       <VaultReposPicker vaultId={vault.id} />
     </div>
   );
 }
 
-/** Commit signing: keep the SSH key's passphrase in the system keychain so syncs never ask for it. */
+/** Settings › Vaults: sync the vault on its own when BRAIN2 was not used for a while. */
+function AutoSyncRow({ vaultId }: { vaultId: string }) {
+  const on = useApp((s) => autoSyncOf(s.settings.autoSync, vaultId).on);
+  const idleMinutes = useApp((s) => autoSyncOf(s.settings.autoSync, vaultId).idleMinutes);
+  const cfg = { on, idleMinutes };
+  const [minutes, setMinutes] = useState(String(cfg.idleMinutes));
+  useEffect(() => setMinutes(String(cfg.idleMinutes)), [cfg.idleMinutes]);
+  const commit = () => setAutoSync(vaultId, { idleMinutes: Number(minutes) });
+  return (
+    <div className="row vault-autosync">
+      <button className="switch-row" role="switch" aria-checked={cfg.on} onClick={() => setAutoSync(vaultId, { on: !cfg.on })}
+        title="Save, commit and push the vault to its repository when you are away; also switchable from the sidebar">
+        <span className={`toggle small${cfg.on ? " on" : ""}`}><span /></span>
+        Auto-sync when idle
+      </button>
+      <label className="muted small vault-autosync-minutes">
+        after
+        <input className="input input-small" type="number" min={1} max={1440} value={minutes} disabled={!cfg.on}
+          aria-label="Minutes without using BRAIN2 before the vault syncs"
+          onChange={(e) => setMinutes(e.target.value)} onBlur={commit} onKeyDown={(e) => e.key === "Enter" && commit()} />
+        minutes without using BRAIN2
+      </label>
+    </div>
+  );
+}
+
+function SyncLockRow({ vaultId }: { vaultId: string }) {
+  const on = useApp((s) => syncLockOn(s.settings.syncLock, vaultId));
+  return (
+    <div className="row vault-autosync">
+      <button className="switch-row" role="switch" aria-checked={on} onClick={() => setSyncLock(vaultId, !on)}
+        title="While the vault syncs, notes and files can't be changed, so nothing is edited half-way through a sync">
+        <span className={`toggle small${on ? " on" : ""}`}><span /></span>
+        Pause editing while syncing
+      </button>
+    </div>
+  );
+}
+
+/** Commit signing: keep the SSH key's passphrase in BRAIN2's secret store so syncs never ask for it. */
 function SigningRow() {
   const [info, setInfo] = useState<GitSigning | null>(null);
   const [editing, setEditing] = useState(false);
@@ -427,7 +601,7 @@ function SigningRow() {
       {!info.remembered && !editing && (
         <div className="muted small">
           {info.supported
-            ? "Git signs every commit with this key, so each sync asks for its passphrase. Save it in your system keychain to stop that."
+            ? "Git signs every commit with this key, so each sync asks for its passphrase. Save it in BRAIN2 to stop that."
             : "Git signs every commit with this key. No system keychain is available, so the terminal will ask for the passphrase."}
         </div>
       )}

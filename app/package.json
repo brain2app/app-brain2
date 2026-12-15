@@ -1,7 +1,7 @@
 {
   "name": "brain2",
   "productName": "BRAIN2",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "BRAIN2 — Personal Assistant Harness",
   "private": true,
   "main": "electron/main.cjs",

@@ -7,8 +7,12 @@ clone per branch under ``<home>/internal-sync/<branch-slug>/`` (see :func:`modul
 
 Flow of one sync of branch ``B`` (all commands typed into a visible terminal tab)::
 
-    git ls-remote --exit-code --heads origin refs/heads/B   # does the remote branch exist?
-    git fetch origin +refs/heads/B:refs/remotes/origin/B
+    git fetch origin +refs/heads/B:refs/remotes/origin/B    # fails when the remote has no B yet
+    git add -A
+      ├─ nothing to do (no edits, origin/B unchanged)     → done (one network call)
+      ├─ only my edits      → git commit && git push origin B   (one commit, no work branch)
+      ├─ only remote edits  → git merge --ff-only origin/B
+      └─ both (or a push rejected) → the full flow below:
     git switch -c sync/<user>-<date>          # work branch
     git add -A && git commit                  # local changes
     git merge origin/B                        # bring in everybody else's work
@@ -18,8 +22,9 @@ Flow of one sync of branch ``B`` (all commands typed into a visible terminal tab
     git push origin B                         # rejected? fetch, rebase, push again
     git branch -D sync/<user>-<date>
 
-Only ``B`` is ever pushed (never ``main`` unless ``B`` is ``main``); it always equals the last
-synced state, so the working tree between syncs is "B + the user's edits". When the remote has
+Besides ``B``, the only branch BRAIN2 writes is ``main``: it holds just a README saying the repository is a
+BRAIN2 backup (see :data:`MAIN_README`). Whatever ``main`` held before is kept on ``brain2-archive/main-<date>``.
+``B`` always equals the last synced state, so the working tree between syncs is "B + the user's edits". When the remote has
 no branch ``B`` yet, the first sync creates it: from the folder's history if it has one,
 otherwise as an orphan branch (a fresh root commit), whatever other branches the remote has.
 """
@@ -40,6 +45,19 @@ MODULES = ("configs", "calendars", "boards", "echoes", "workflows", "monitor")
 MODULE_BRANCHES = {m: f"brain2-{m}/main" for m in MODULES}
 SYNC_DIR = "internal-sync"
 URL_RE = re.compile(r"^(https?://\S+|git@[^\s:]+:\S+|ssh://\S+|file://\S+)$")
+
+MAIN_README = """# BRAIN2 backup
+
+This repository is used by [BRAIN2](https://github.com/brain2app/app-brain2) to back up and sync its data.
+
+Every vault and module lives on its own branch:
+
+- `brain2-vaults/<vault>/main`: a vault's notes and files
+- `brain2-<module>/main`: settings, calendars, boards, echoes, workflows, monitor
+
+The `main` branch only holds this README. Don't add files here: BRAIN2 keeps it this way.
+"""
+README_DONE_KEY = "brain2.readmemain"  # git config (per folder): the remote whose main already holds MAIN_README
 
 _locks: dict[str, threading.Lock] = {}
 _locks_guard = threading.Lock()
@@ -122,7 +140,16 @@ class BranchSync:
     # ---------------------------------------------------------------- helpers
     def terminal(self):
         self.root.mkdir(parents=True, exist_ok=True)
-        return self.terms.ensure(self.terminal_key, self.title, str(self.root))
+        return self.terms.ensure(self.terminal_key, self.title, str(self.root), background=True)
+
+    def _finished(self, result: dict[str, Any]) -> dict[str, Any]:
+        """A sync that ended cleanly closes its background terminal. Conflicts and errors keep it (out of sight),
+        so the app can still show what happened; one the user opened stays open."""
+        if result.get("state") != "conflicts":
+            close = getattr(self.terms, "close_background", None)
+            if close:
+                close(self.terminal_key)
+        return result
 
     def _run(self, term, argv: list[str] | str) -> dict[str, Any]:
         """Run in the terminal; commands that may sign a commit get the keychain passphrase helper."""
@@ -166,6 +193,9 @@ class BranchSync:
 
     # ---------------------------------------------------------------- config
     def validate(self, url: str | None = None) -> dict[str, Any]:
+        return self._finished(self._validate(url))
+
+    def _validate(self, url: str | None = None) -> dict[str, Any]:
         """Check the URL in the visible terminal (so credential prompts show). Any branch layout is fine."""
         url = (url if url is not None else self.url or "").strip()
         if not URL_RE.match(url):
@@ -212,22 +242,101 @@ class BranchSync:
         if not lock.acquire(blocking=False):
             raise SyncError("A sync of this folder is already running")
         try:
-            return self._sync()
+            return self._finished(self._sync())
         finally:
             lock.release()
 
     def _fetch(self, term) -> bool:
         """Fetch only the synced branch; False when the remote doesn't have it (yet)."""
         b = self.branch
+        res = self._run(term, ["git", "fetch", "origin", f"+refs/heads/{b}:refs/remotes/origin/{b}"])
+        if res["code"] == 0:
+            return True
+        # The fetch fails both when the branch is missing and when the remote can't be reached:
+        # only then ask which one it was (git's messages are translated, its exit codes are not).
         res = self._run(term, ["git", "ls-remote", "--exit-code", "--heads", "origin", f"refs/heads/{b}"])
         if res["code"] == 2:  # reachable, no such branch
             if self._has_ref(f"refs/remotes/origin/{b}"):
                 self._step(term, ["git", "update-ref", "-d", f"refs/remotes/origin/{b}"])
             return False
-        if res["code"] != 0:
-            raise SyncError("Could not reach the repository — check the URL and your access (see the terminal).")
-        self._step(term, ["git", "fetch", "origin", f"+refs/heads/{b}:refs/remotes/origin/{b}"])
-        return True
+        raise SyncError("Could not reach the repository — check the URL and your access (see the terminal).")
+
+    def _rev(self, ref: str) -> str:
+        return self._git("rev-parse", "-q", "--verify", f"{ref}^{{commit}}")
+
+    def _is_ancestor(self, a: str, b: str) -> bool:
+        try:
+            run(["git", "merge-base", "--is-ancestor", a, b], self.root)
+            return True
+        except GitError:
+            return False
+
+    def _push(self, term) -> bool:
+        b = self.branch
+        return term.run_wait(["git", "push", "origin", f"{b}:refs/heads/{b}"])["code"] == 0
+
+    def _quick(self, term, user: str, stamp: str) -> dict[str, Any] | None:
+        """The common cases without a work branch (see the module docstring); None: take the full flow."""
+        b = self.branch
+        head, remote = self._rev("HEAD"), self._rev(f"refs/remotes/origin/{b}")
+        if not head or not remote:
+            return None
+        self._step(term, ["git", "add", "-A"])
+        edits = self._run(term, ["git", "diff", "--cached", "--quiet"])["code"] != 0
+        if head == remote and not edits:
+            return {"state": "synced", "pushed": False, "incoming": False, "terminal_id": term.id}
+        if head != remote and self._is_ancestor(head, remote):  # only the remote moved
+            if edits:
+                return None
+            self._step(term, ["git", "merge", "-q", "--ff-only", f"origin/{b}"])
+            return {"state": "synced", "pushed": False, "incoming": True, "from": head, "terminal_id": term.id}
+        if head == remote or self._is_ancestor(remote, head):  # only I moved (or an earlier push failed)
+            if edits:
+                self._step(term, ["git", "commit", "-q", "-m", f"{self.label}: {user} {stamp}"])
+            if self._push(term):
+                return {"state": "synced", "pushed": True, "incoming": False, "terminal_id": term.id}
+            # Somebody pushed in the meantime: bring their work in with the full flow.
+            if not self._fetch(term):
+                raise SyncError(f"The branch {b} disappeared from the remote while syncing. Sync again.")
+        return None
+
+    # ---------------------------------------------------------------- main = README only
+    def _ensure_main_readme(self, term) -> None:
+        """Make the remote's ``main`` hold only :data:`MAIN_README` (once per folder and remote). Never fails the sync."""
+        if self.branch == "main" or self._git("config", README_DONE_KEY) == self.url:
+            return
+        try:
+            res = self._run(term, ["git", "ls-remote", "--exit-code", "--heads", "origin", "refs/heads/main"])
+            if res["code"] not in (0, 2):
+                return
+            parent = None
+            if res["code"] == 0:
+                self._step(term, ["git", "fetch", "origin", "+refs/heads/main:refs/remotes/origin/main"])
+                parent = self._rev("refs/remotes/origin/main")
+            blob = run(["git", "hash-object", "-w", "--stdin"], self.root, input=MAIN_README).strip()
+            tree = run(["git", "mktree"], self.root, input=f"100644 blob {blob}\tREADME.md\n").strip()
+            if parent and self._git("rev-parse", f"{parent}^{{tree}}") == tree:
+                self._git("config", README_DONE_KEY, self.url or "")
+                return
+            if parent:
+                # Keep what main held (e.g. vaults synced before each vault had its own branch).
+                archive = f"brain2-archive/main-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
+                self._step(term, ["git", "push", "origin", f"{parent}:refs/heads/{archive}"])
+            msg = "BRAIN2 backup: main only holds the README"
+            args = ["commit-tree", tree, *(["-p", parent] if parent else []), "-m", msg]
+            sign = self.signing.git_args(self.root) if self.signing else []
+            try:
+                commit = git(self.root, *sign, *args).strip()
+            except GitError:
+                commit = git(self.root, *args, "--no-gpg-sign").strip()
+            if self._run(term, ["git", "push", "origin", f"{commit}:refs/heads/main"])["code"] == 0:
+                self._git("config", README_DONE_KEY, self.url or "")
+        except (GitError, SyncError, OSError):
+            return  # tried again on the next sync
+        finally:
+            # Nothing else here uses origin/main: don't keep a stale copy of it around.
+            if self._has_ref("refs/remotes/origin/main"):
+                self._git("update-ref", "-d", "refs/remotes/origin/main")
 
     def _sync(self) -> dict[str, Any]:
         if not self.url:
@@ -249,7 +358,9 @@ class BranchSync:
         user = self._identity()
 
         has_remote = self._fetch(term)
-        unborn = not self._has_ref("HEAD")
+        self._ensure_main_readme(term)
+        start = self._rev("HEAD") or None
+        unborn = not start
         current = self._git("branch", "--show-current")
 
         if unborn:
@@ -272,6 +383,10 @@ class BranchSync:
             current = b
 
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        if has_remote and current == b and not unborn:
+            quick = self._quick(term, user, stamp)
+            if quick:
+                return quick
         if current.startswith("sync/"):
             work = current  # resume an interrupted sync
         else:
@@ -287,7 +402,7 @@ class BranchSync:
                 self._step(term, ["git", "commit", "-q", "--allow-empty", "-m", f"Initial {self.label.lower()}"])
             self._step(term, ["git", "branch", "-M", b])
             self._step(term, ["git", "push", "-u", "origin", f"{b}:refs/heads/{b}"])
-            return {"state": "synced", "pushed": True, "created": True, "terminal_id": term.id}
+            return {"state": "synced", "pushed": True, "created": True, "incoming": False, "terminal_id": term.id}
 
         res = self._run(term, ["git", "merge", "--no-edit", "--allow-unrelated-histories", f"origin/{b}"])
         if res["code"] != 0:
@@ -296,7 +411,10 @@ class BranchSync:
                 self.on_conflicts()
                 return {"state": "conflicts", "conflicts": conflicts, "terminal_id": term.id, "branch": work}
             raise SyncError("Merging the remote changes failed — see the terminal.")
-        return self._finish(term, work, user, stamp)
+        result = self._finish(term, work, user, stamp)
+        if start and not current.startswith("sync/"):
+            result["from"] = start  # what the folder looked like before: the vault re-indexes only the difference
+        return result
 
     def _new_work_branch(self, name: str) -> str:
         """A work branch name that does not exist yet (two syncs can start within the same second)."""
@@ -334,6 +452,9 @@ class BranchSync:
 
     # ---------------------------------------------------------------- conflicts
     def resolve(self, choices: dict[str, str]) -> dict[str, Any]:
+        return self._finished(self._resolve(choices))
+
+    def _resolve(self, choices: dict[str, str]) -> dict[str, Any]:
         """Resolve conflicts: choice per path is mine | theirs | both | manual (already edited)."""
         root = self.root
         term = self.terminal()
@@ -406,6 +527,9 @@ class BranchSync:
                 return Path(names[0]).read_bytes()
 
     def abort(self) -> dict[str, Any]:
+        return self._finished(self._abort())
+
+    def _abort(self) -> dict[str, Any]:
         """Cancel a sync with conflicts and put the folder back to "B + my edits"."""
         b = self.branch
         term = self.terminal()

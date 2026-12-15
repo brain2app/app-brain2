@@ -25,6 +25,8 @@ interface Bridge {
   onMenu(cb: (action: string, payload?: string) => void): () => void;
   /** Background mode (Settings → Workflow): mirrored to the main process, which decides what closing does. */
   setBackground?(on: boolean): void;
+  /** The user did something (idle auto-sync in the main process, while no window exists). */
+  reportActivity?(): void;
   /** The window was shown again after living in the background. */
   onWindowShown?(cb: () => void): () => void;
 }

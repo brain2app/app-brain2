@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from brain2.sync import BranchSync, SyncError, branch_for, branch_slug, module_workdir
+from brain2.sync.branchsync import MAIN_README
 from brain2.terminals import TerminalManager
 
 BR = "brain2-calendars/main"
@@ -51,7 +52,7 @@ def remote(tmp_path):
     sh(tmp_path, "git", "init", "--bare", "-b", "main", str(bare))
     seed = tmp_path / "seed"
     sh(tmp_path, "git", "clone", str(bare), str(seed))
-    (seed / "README.md").write_text("main content\n")
+    (seed / "README.md").write_text(MAIN_README)  # main is already a BRAIN2 backup README
     sh(seed, "git", "add", "-A")
     sh(seed, "git", "commit", "-m", "seed")
     sh(seed, "git", "push", "origin", "main")
@@ -118,11 +119,13 @@ def test_orphan_branch_on_empty_remote(terms, tmp_path):
     wd = module_workdir(tmp_path / "home", BR)
     res = make(terms, wd, f"file://{bare}").sync()  # nothing to sync yet: an initial empty commit
     assert res["state"] == "synced"
-    assert heads(bare) == [BR]
+    assert heads(bare) == [BR, "main"]  # main: only the BRAIN2 backup README
+    assert sh(bare, "git", "show", "main:README.md") == MAIN_README
     assert sh(bare, "git", "log", "--format=%s", BR).strip() == "Initial calendars sync"
     # a second sync with no changes pushes nothing
-    assert make(terms, wd, f"file://{bare}").sync() == {"state": "synced", "pushed": False,
-                                                        "terminal_id": res["terminal_id"]}
+    again = make(terms, wd, f"file://{bare}").sync()
+    assert {k: v for k, v in again.items() if k != "terminal_id"} == {"state": "synced", "pushed": False,
+                                                                      "incoming": False}
 
 
 def test_two_clones_conflict_resolve_and_main_untouched(terms, remote, tmp_path):
@@ -200,6 +203,7 @@ def test_push_rejection_retries_with_rebase(terms, remote, tmp_path, monkeypatch
         return real_finish(self, term, work, user, stamp)
 
     monkeypatch.setattr(core.BranchSync, "_finish", racing_finish)
+    monkeypatch.setattr(core.BranchSync, "_quick", lambda *a: None)  # the full flow (work branch + squash)
     (a_wd / "one.json").write_text("1 changed\n")
     res = a.sync()
     assert res["state"] == "synced" and res["pushed"]
@@ -220,7 +224,7 @@ def test_folder_with_history_starts_branch_from_it(terms, remote, tmp_path):
     res = make(terms, work, url, branch=branch).sync()
     assert res["state"] == "synced"
     assert rev(remote, "main") == main_before
-    assert sh(remote, "git", "show", f"{branch}:README.md") == "main content\n"
+    assert sh(remote, "git", "show", f"{branch}:README.md") == MAIN_README
     assert sh(remote, "git", "show", f"{branch}:note.md") == "new\n"
     assert sh(work, "git", "rev-parse", "main").strip() == main_before  # local main untouched too
     # on a branch that is neither the synced one nor a work branch, sync refuses
