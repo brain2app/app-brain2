@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_IDLE_MINUTES, autoSyncOf, dueVaults, withAutoSync, syncLockOn } from "./idleSync";
+import { DEFAULT_IDLE_MINUTES, autoSyncOf, dueVaults, withAutoSync, syncLockOn, lastSyncLabel } from "./idleSync";
 
 const MIN = 60_000;
 const git = (id: string) => ({ id, connections: { git: ["https://github.com/me/notes.git"] } });
@@ -48,5 +48,25 @@ describe("syncLockOn", () => {
     expect(syncLockOn({ v: true }, "v")).toBe(true);
     expect(syncLockOn({ v: false }, "v")).toBe(false);
     expect(syncLockOn({ other: false }, "v")).toBe(true);
+  });
+});
+
+describe("lastSyncLabel", () => {
+  const now = new Date(2026, 11, 15, 16, 0);
+  const time = (d: Date) => d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  it("shows only the time for a sync today", () => {
+    const t = new Date(2026, 11, 15, 14, 32);
+    expect(lastSyncLabel(t.toISOString(), now)).toBe(`Last sync ${time(t)}`);
+  });
+  it("shows the weekday within the past week, only the date before that", () => {
+    const t = new Date(2026, 11, 12, 9, 5);
+    const day = t.toLocaleDateString([], { weekday: "short" });
+    expect(lastSyncLabel(t.toISOString(), now)).toBe(`Last sync ${day} ${time(t)}`);
+    expect(lastSyncLabel(new Date(2026, 10, 1, 9, 5).toISOString(), now)).not.toMatch(/:/);
+    expect(lastSyncLabel(new Date(2025, 0, 3, 9, 5).toISOString(), now)).toMatch(/2025/);
+  });
+  it("says never synced without a time", () => {
+    expect(lastSyncLabel(null, now)).toBe("Never synced");
+    expect(lastSyncLabel("garbage", now)).toBe("Never synced");
   });
 });

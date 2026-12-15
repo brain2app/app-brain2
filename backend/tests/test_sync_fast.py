@@ -194,3 +194,19 @@ def test_warm_starts_the_sync_terminal_only_for_connected_vaults(terms, remote, 
     assert r["warm"] and [t["id"] for t in terms.list() if t["key"] == f"vault:{v['id']}"] == [r["terminal_id"]]
     assert gs.warm(v["id"])["terminal_id"] == r["terminal_id"]  # reused, never a second shell
     assert gs.sync(v["id"])["terminal_id"] == r["terminal_id"]  # the sync uses it
+
+
+def test_last_sync_is_when_the_sync_finished_even_with_nothing_to_do(terms, remote, tmp_path):
+    url = f"file://{remote}"
+    svc = make_vault(tmp_path, "a")
+    v = svc.create_vault("Notes", str(tmp_path / "va"))
+    sync = VaultGitSync(svc, terms)
+    (Path(v["path"]) / "One.md").write_text("one\n")
+    sync.attach(v["id"], url)
+    first = sync.sync(v["id"])
+    assert first["last_sync"] and sync.status(v["id"])["last_sync"] == first["last_sync"]
+    # A later sync with nothing to do makes no commit, but it still counts as the last sync.
+    sh(Path(v["path"]), "git", "config", "brain2.lastsync", "2000-01-01T00:00:00+00:00")
+    again = sync.sync(v["id"])
+    assert again["pushed"] is False and again["last_sync"] > "2000"
+    assert sync.status(v["id"])["last_sync"] == again["last_sync"]

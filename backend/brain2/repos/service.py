@@ -13,8 +13,10 @@ import os
 import re
 import shutil
 import threading
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -418,14 +420,34 @@ class RepoService:
         return self.terminal_for(repo_id, r["path"], r["name"]).info()
 
     def run_in_repo(self, repo_id: str, argv: list[str] | str, wait: bool = True,
-                    env: dict[str, str] | None = None) -> dict[str, Any]:
-        """Run a command in the repo's terminal; ``env``: variables exported for this command only."""
+                    env: dict[str, str] | None = None, timeout: float | None = None,
+                    stop: threading.Event | None = None) -> dict[str, Any]:
+        """Run a command in the repo's terminal; ``env``: variables exported for this command only.
+
+        ``timeout`` (seconds) / ``stop``: a command still running then is interrupted (Ctrl+C) and the result
+        says ``"interrupted": "timeout" | "stopped"`` (code 130 if the shell never reports its end)."""
         r = self._row(repo_id)
         term = self.terminal_for(repo_id, r["path"], r["name"])
         job = term.run(argv, env=env)
         if not wait:
             return {"terminal_id": term.id, "job_id": job.id}
-        res = job.future.result()
+        deadline = None if timeout is None else time.monotonic() + timeout
+        interrupted = None
+        while True:
+            try:
+                res = job.future.result(timeout=0.25 if (deadline or stop) else None)
+                break
+            except FutureTimeout:
+                if stop is not None and stop.is_set():
+                    interrupted = "stopped"
+                elif deadline is not None and time.monotonic() >= deadline:
+                    interrupted = "timeout"
+                else:
+                    continue
+                res = _interrupt(term, job)
+                break
+        if interrupted:
+            res["interrupted"] = interrupted
         res["terminal_id"] = term.id
         res["job_id"] = job.id
         if res["code"] != 0:
@@ -724,3 +746,17 @@ def _tail_error(output: str, lines: int = 6) -> str:
 def _force_remove(func, path, _exc):  # pragma: no cover - windows read-only files in .git
     os.chmod(path, 0o700)
     func(path)
+
+
+def _interrupt(term: Any, job: Any, grace: float = 10.0) -> dict[str, Any]:
+    """Ctrl+C a running command (twice if needed); a job whose end the shell never reports ends here as 130."""
+    for _ in range(2):
+        try:
+            term.write("\x03")
+        except Exception:  # noqa: BLE001 - the terminal is gone
+            break
+        try:
+            return job.future.result(timeout=grace / 2)
+        except Exception:  # noqa: BLE001 - still running
+            pass
+    return {"code": 130, "output": ""}

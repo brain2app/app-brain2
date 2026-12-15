@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import functools
 import re
+from datetime import datetime, timezone
 from typing import Any
 
 from ..gitcli import git
@@ -52,6 +53,7 @@ def _vault_errors(fn):
 
 
 BRANCH_KEY = "git_branch"  # vault.connections key holding the vault's sync branch (a one-item list)
+LAST_SYNC_KEY = "brain2.lastsync"  # vault repo config (local, never pushed): when the last sync finished
 LEGACY_BRANCH = "main"  # the branch vaults synced to before wave 4
 
 
@@ -217,6 +219,9 @@ class VaultGitSync:
         out["interrupted"] = current.startswith("sync/") and out["state"] != "conflicts"
         out["legacy_last_sync"] = (git(root, "log", "-1", "--format=%cI", f"refs/heads/{LEGACY_BRANCH}",
                                        check=False).strip() or None) if out["migration_pending"] and legacy else None
+        # When the last sync finished (a sync with nothing to do makes no commit, so the commit time is older).
+        if out["is_repo"]:
+            out["last_sync"] = git(root, "config", "--get", LAST_SYNC_KEY, check=False).strip() or out["last_sync"]
         return out
 
     # ---------------------------------------------------------------- sync
@@ -231,6 +236,10 @@ class VaultGitSync:
             self.publish({"type": "vault.sync", "vault_id": vault_id})
 
     def _done(self, vault_id: str, result: dict[str, Any]) -> dict[str, Any]:
+        if result.get("state") == "synced":
+            stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            git(self.vaults.root(vault_id), "config", LAST_SYNC_KEY, stamp, check=False)
+            result["last_sync"] = stamp
         if result.get("state") != "synced" or result.get("incoming") is False:
             return result  # nothing came in: the index already has every local edit
         paths = self._changed_since(vault_id, result.get("from"))

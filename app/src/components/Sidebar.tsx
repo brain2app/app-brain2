@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { BrandIcon } from "./BrandIcon";
 import { revealVault, vaultMenu } from "../vaultActions";
 import { isElectron, isMac } from "../lib/bridge";
@@ -10,8 +11,9 @@ import { useBoards } from "../boards/store";
 import { useEchoes } from "../echoes/store";
 import { useWorkflows } from "../workflows/store";
 import { useTerminals } from "../terminal/store";
-import { canSync, setAutoSync, startVaultSync } from "../vaultSync";
-import { autoSyncOf, hasRepo } from "../lib/idleSync";
+import { canSync, setAutoSync, startVaultSync, useVaultSync } from "../vaultSync";
+import { autoSyncOf, hasRepo, lastSyncLabel } from "../lib/idleSync";
+import { api } from "../lib/api";
 import { Icon, UserIcon } from "./Icon";
 import { Resizer } from "./Resizer";
 import { MODULES } from "./modules";
@@ -162,11 +164,48 @@ function AutoSyncSwitch() {
     ? `Auto-sync on: ${vault.name} syncs with its repository after ${cfg.idleMinutes} min without using BRAIN2. Click to turn off.`
     : `Auto-sync off. Click to sync ${vault.name} with its repository after ${cfg.idleMinutes} min without using BRAIN2.`;
   return (
-    <button className={`icon-button autosync-switch${cfg.on ? " on" : ""}`} role="switch" aria-checked={cfg.on} title={title}
-      onClick={() => setAutoSync(vault.id, { on: !cfg.on })}>
-      <Icon name="autorenew" size={18} />
-      <span className={`toggle small${cfg.on ? " on" : ""}`}><span /></span>
-    </button>
+    <>
+      <button className={`icon-button autosync-switch${cfg.on ? " on" : ""}`} role="switch" aria-checked={cfg.on} title={title}
+        onClick={() => setAutoSync(vault.id, { on: !cfg.on })}>
+        <Icon name="autorenew" size={18} />
+        <span className={`toggle small${cfg.on ? " on" : ""}`}><span /></span>
+      </button>
+      <LastSync vaultId={vault.id} />
+    </>
+  );
+}
+
+/** "Last sync 14:32" beside the auto-sync switch: reloaded after every sync (any window) and each minute. */
+function LastSync({ vaultId }: { vaultId: string }) {
+  const busy = useVaultSync((s) => !!s.busy[vaultId]);
+  const vaultsVersion = useApp((s) => s.vaults); // a sync anywhere ("vault.sync") reloads the vault list
+  const [last, setLast] = useState<string | null | undefined>(undefined);
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (busy) return;
+    let live = true;
+    api.vaultGit(vaultId).then((s) => live && setLast(s.last_sync), () => undefined);
+    return () => {
+      live = false;
+    };
+  }, [vaultId, busy, vaultsVersion]);
+  useEffect(() => {
+    const t = window.setInterval(() => tick((n) => n + 1), 60_000);
+    return () => window.clearInterval(t);
+  }, []);
+  if (last === undefined && !busy) return null;
+  const label = busy ? "Syncing…" : lastSyncLabel(last);
+  return (
+    <span className="last-sync" title={last ? `Last synced ${new Date(last).toLocaleString()}` : "This vault has not synced yet"}>
+      {label.startsWith("Last sync ") ? (
+        <>
+          <span>Last sync</span>
+          <span>{label.slice("Last sync ".length)}</span>
+        </>
+      ) : (
+        label
+      )}
+    </span>
   );
 }
 

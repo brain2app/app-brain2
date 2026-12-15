@@ -557,5 +557,7 @@ body.resizing-row, body.resizing-row * { cursor: row-resize !important; user-sel
 .vault-repos-heading { display: flex; align-items: center; gap: 6px; font-weight: 600; color: var(--text-muted); }
 .vault-repos-picker .vault-repos-list { margin-top: 4px; max-height: 220px; }
 .vault-repos-picker .vault-repos-row { padding: 3px 6px; }
-.sidebar-footer .autosync-switch { width: auto; gap: 6px; padding: 0 6px; display: inline-flex; align-items: center; }
+.sidebar-footer .autosync-switch { width: auto; gap: 4px; padding: 0 3px; display: inline-flex; align-items: center; }
 .sidebar-footer .autosync-switch.on { color: var(--accent); }
+.sidebar-footer .last-sync { align-self: center; margin-left: 2px; display: flex; flex-direction: column; font-size: 10px; line-height: 1.2; color: var(--text-faint, var(--text-muted)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.sidebar-footer .last-sync > span { overflow: hidden; text-overflow: ellipsis; }

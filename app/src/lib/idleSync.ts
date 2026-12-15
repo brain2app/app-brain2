@@ -57,3 +57,15 @@ export function dueVaults(o: {
 
 /** "Pause editing while syncing" (Settings › Vaults): on unless switched off for the vault. */
 export const syncLockOn = (all: Record<string, boolean> | undefined, vaultId: string) => all?.[vaultId] !== false;
+
+/** Sidebar label next to the auto-sync switch (narrow, the full time is in its tooltip): "Last sync 2:32 PM"
+ *  today, "Last sync Mon 9:05 AM" within the past week, "Last sync Dec 1" before that. */
+export function lastSyncLabel(iso: string | null | undefined, now = new Date()): string {
+  const t = iso ? new Date(iso) : null;
+  if (!t || Number.isNaN(t.getTime())) return "Never synced";
+  const time = t.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  if (t.toDateString() === now.toDateString()) return `Last sync ${time}`;
+  if (now.getTime() - t.getTime() < 6 * 86_400_000) return `Last sync ${t.toLocaleDateString([], { weekday: "short" })} ${time}`;
+  const year = t.getFullYear() !== now.getFullYear() ? { year: "numeric" as const } : {};
+  return `Last sync ${t.toLocaleDateString([], { month: "short", day: "numeric", ...year })}`;
+}
