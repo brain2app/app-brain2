@@ -7,11 +7,11 @@ export interface SyncResult {
   warnings: string[];
 }
 
-/** Same order as the Repos home (and the API): sort order, then name. Does not mutate. */
-export function sortRepos(repos: Repo[]): Repo[] {
-  return [...repos].sort(
-    (a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0) || a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),
-  );
+const byNickname = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
+
+/** Repos by nickname, A to Z: the order of every repo list in the app. Does not mutate. */
+export function sortRepos<T extends Pick<Repo, "name">>(repos: T[]): T[] {
+  return [...repos].sort((a, b) => byNickname.compare(a.name, b.name));
 }
 
 /** The checked-out branch, or why there is none. */

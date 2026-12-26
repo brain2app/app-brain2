@@ -8,6 +8,8 @@ import { Modal } from "../components/Modal";
 import { api } from "../lib/api";
 import { flushSaves } from "../lib/editorRegistry";
 import { displayName } from "../lib/links";
+import { SKIN_DEFS } from "../lib/skins";
+import { currentDocumentTheme, documentTheme, type DocumentTheme } from "../lib/theme";
 import { DEFAULT_SETTINGS } from "../lib/types";
 import { renderDefaults, renderMarkdown } from "../markdown/render";
 import { reportError, useApp, useWorkspace } from "../store";
@@ -16,8 +18,16 @@ import { hydrateEmbeds } from "../views/ReadingView";
 export type PageSize = "A3" | "A4" | "A5" | "Legal" | "Letter" | "Tabloid";
 export type Margin = "none" | "small" | "default" | "large";
 
+/**
+ * How the note looks on paper: the theme notes are shown in now, another theme, plain
+ * Markdown styling (light page, default fonts) or plain text without any formatting.
+ */
+export type PdfStyle = "current" | "theme" | "markdown" | "text";
+
 export interface PdfOptions {
-  useTheme: boolean;
+  style: PdfStyle;
+  theme: string; // style "theme": skin id or "custom:<id>"
+  dark: boolean; // style "theme": its dark colors
   includeTitle: boolean;
   includeProperties: boolean;
   pageSize: PageSize;
@@ -37,11 +47,15 @@ const STORAGE_KEY = "brain2.pdfExport";
 function defaults(): PdfOptions {
   const fontSize = useApp.getState().settings.fontSize || 16;
   const base: PdfOptions = {
-    useTheme: false, includeTitle: true, includeProperties: false, pageSize: "A4", landscape: false,
+    style: "current", theme: DEFAULT_SETTINGS.skin, dark: false, includeTitle: true, includeProperties: false, pageSize: "A4", landscape: false,
     margin: "default", scale: 100, fontSize, pageNumbers: false, outline: true,
   };
   try {
-    return { ...base, ...JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}") };
+    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}") as Partial<PdfOptions> & { useTheme?: boolean };
+    delete saved.useTheme; // replaced by "style" (the old default left the theme out)
+    const o = { ...base, ...saved };
+    if (!["current", "theme", "markdown", "text"].includes(o.style)) o.style = "current";
+    return o;
   } catch {
     return base;
   }
@@ -62,18 +76,39 @@ function appStyles(): string {
   return out.join("\n");
 }
 
-function resolvedColor(cssVar: string, fallback: string): string {
-  const probe = document.createElement("span");
-  probe.style.color = `var(${cssVar}, ${fallback})`;
-  document.body.appendChild(probe);
-  const c = getComputedStyle(probe).color;
-  probe.remove();
-  return c || fallback;
+/** The theme the page is printed in; null = plain (light default skin, white paper). */
+export function pdfTheme(o: PdfOptions): DocumentTheme | null {
+  const s = useApp.getState().settings;
+  if (o.style === "current") return currentDocumentTheme(s);
+  if (o.style === "theme") return documentTheme(s, themeChoices(s.customThemes).some((t) => t.id === o.theme) ? o.theme : s.skin, o.dark);
+  return null;
 }
 
-/** Page background the header/footer strips are painted with. */
-export function pageBackground(o: PdfOptions) {
-  return o.useTheme ? resolvedColor("--bg-primary", "#ffffff") : "#ffffff";
+/** Built-in skins, then the user's own themes. */
+export function themeChoices(custom: { id: string; name: string }[]): { id: string; name: string }[] {
+  return [...SKIN_DEFS.map((d) => ({ id: d.id as string, name: d.name })), ...custom.map((t) => ({ id: `custom:${t.id}`, name: t.name }))];
+}
+
+/** The rendered note as plain text: no markup, lists keep a bullet or number, tasks a box. */
+export function plainText(html: string): string {
+  const host = document.createElement("div");
+  host.style.cssText = "position:fixed;left:-10000px;top:0;width:800px;white-space:normal";
+  host.innerHTML = html;
+  host.querySelectorAll("input[type=checkbox]").forEach((c) => c.replaceWith((c as HTMLInputElement).checked ? "[x] " : "[ ] "));
+  host.querySelectorAll("li").forEach((li) => {
+    if (/^\s*\[[ x]\] /.test(li.textContent ?? "")) return;
+    const list = li.parentElement;
+    const mark = list?.tagName === "OL" ? `${Array.from(list.children).indexOf(li) + Number(list.getAttribute("start") || 1)}. ` : "• ";
+    li.prepend(mark);
+  });
+  host.querySelectorAll("img").forEach((i) => i.replaceWith(i.alt ? `[${i.alt}]` : ""));
+  host.querySelectorAll(".callout-icon, .copy-code-button, .code-lang, .heading-collapse-indicator, svg").forEach((e) => e.remove());
+  document.body.appendChild(host);
+  try {
+    return host.innerText.replace(/\n{3,}/g, "\n\n").trim();
+  } finally {
+    host.remove();
+  }
 }
 
 /** Render the note to HTML with embeds (images, transclusions, drawings) resolved. */
@@ -105,15 +140,15 @@ async function renderBody(vaultId: string, path: string, includeProperties: bool
 }
 
 export function exportDocument(body: string, title: string, o: PdfOptions): string {
-  const root = document.documentElement;
-  // With the theme: the app's exact look (skin, light/dark, custom theme variables).
-  // Without: the default light skin on white paper.
-  const attrs = o.useTheme
-    ? Array.from(root.attributes).filter((a) => a.name !== "style").map((a) => `${a.name}="${esc(a.value)}"`).join(" ")
-    : `data-theme="light" data-skin="${esc(String(DEFAULT_SETTINGS.skin))}"`;
-  const vars = o.useTheme ? root.getAttribute("style") ?? "" : "";
+  // A theme: its skin, color scheme and custom variables. Plain: the default light skin on white paper.
+  const theme = pdfTheme(o);
+  const attrs = Object.entries(theme?.attrs ?? { "data-theme": "light", "data-skin": String(DEFAULT_SETTINGS.skin) })
+    .map(([k, v]) => `${k}="${esc(v)}"`).join(" ");
+  const vars = Object.entries(theme?.vars ?? {}).map(([k, v]) => `${k}: ${v};`).join(" ");
   const side = MARGINS[o.margin]; // left/right
-  const bg = pageBackground(o);
+  const bg = theme?.bg ?? "#ffffff";
+  const ink = theme?.faint ?? "#888888";
+  const text = o.style === "text";
   return `<!doctype html>
 <html ${attrs} style="${esc(vars)}">
 <head>
@@ -125,11 +160,11 @@ ${appStyles()}
 <style>
   html, body { height: auto !important; min-height: 100%; overflow: visible !important; margin: 0; padding: 0;
     background: ${bg} !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-  ${o.useTheme ? "" : `:root { --bg-primary: #ffffff !important; --h1-size: 1.9em !important; --h2-size: 1.55em !important;
+  ${theme ? "" : `:root { --bg-primary: #ffffff !important; --h1-size: 1.9em !important; --h2-size: 1.55em !important;
     --h3-size: 1.3em !important; --h4-size: 1.15em !important; --h5-size: 1.05em !important; --h6-size: 1em !important; }`}
   /* The page box itself carries the background, so margins are painted too (no white bands). */
   @page { size: ${o.pageSize} ${o.landscape ? "landscape" : "portrait"}; margin: ${pageMargin(o)}in 0; background: ${bg};
-    ${o.pageNumbers ? `@bottom-center { content: counter(page) " / " counter(pages); color: ${pageInk(o)}; font: 9px system-ui, sans-serif; }` : ""} }
+    ${o.pageNumbers ? `@bottom-center { content: counter(page) " / " counter(pages); color: ${ink}; font: 9px system-ui, sans-serif; }` : ""} }
   :root { --font-text-size: ${o.fontSize}px; }
   .pdf-page { padding: 0 ${side}in; }
   .pdf-title { margin: 0 0 0.6em; }
@@ -140,19 +175,19 @@ ${appStyles()}
   .markdown-rendered img { max-width: 100%; }
   .markdown-rendered pre { white-space: pre-wrap; }
   .flash { animation: none !important; }
+  .pdf-text { font: var(--font-text-size) / 1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color: #111111;
+    white-space: pre-wrap; overflow-wrap: break-word; margin: 0; }
 </style>
 </head>
 <body>
-<div class="pdf-page markdown-rendered">
+${text
+    ? `<div class="pdf-page"><p class="pdf-text">${esc(`${o.includeTitle ? `${title}\n\n` : ""}${plainText(body)}`)}</p></div>`
+    : `<div class="pdf-page markdown-rendered">
 ${o.includeTitle ? `<h1 class="pdf-title">${esc(title)}</h1>` : ""}
 ${body}
-</div>
+</div>`}
 </body>
 </html>`;
-}
-
-function pageInk(o: PdfOptions) {
-  return o.useTheme ? resolvedColor("--text-faint", "#888888") : "#888888";
 }
 
 /** Top/bottom page margin; page numbers need room even with "None". */
@@ -211,6 +246,7 @@ function PdfExportModal({ vaultId, path }: { vaultId: string; path: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const title = displayName(path);
+  const themes = themeChoices(useApp((s) => s.settings.customThemes) ?? []);
   const desktop = !!window.brain2?.renderPdf;
   const urlRef = useRef<string | null>(null);
   const close = () => usePdfExport.getState().close();
@@ -300,10 +336,33 @@ function PdfExportModal({ vaultId, path }: { vaultId: string; path: string }) {
     >
       <div className="pdf-export">
         <div className="pdf-options">
-          <label className="pdf-opt pdf-opt-check">
-            <input type="checkbox" checked={o.useTheme} onChange={(e) => patch({ useTheme: e.target.checked })} />
-            <span>Use app theme<small>Colors, fonts and dark mode of BRAIN2. Off: clean light page.</small></span>
+          <label className="pdf-opt">
+            <span>Style</span>
+            <select
+              className="input"
+              value={o.style === "theme" ? `theme:${o.theme}` : o.style}
+              onChange={(e) => {
+                const v = e.target.value;
+                patch(v.startsWith("theme:") ? { style: "theme", theme: v.slice(6) } : { style: v as PdfStyle });
+              }}
+            >
+              <option value="current">Current theme</option>
+              <optgroup label="Theme">
+                {themes.map((t) => <option key={t.id} value={`theme:${t.id}`}>{t.name}</option>)}
+              </optgroup>
+              <option value="markdown">Simple Markdown</option>
+              <option value="text">Plain text</option>
+            </select>
           </label>
+          {o.style === "theme" && (
+            <label className="pdf-opt">
+              <span>Colors</span>
+              <select className="input" value={o.dark ? "dark" : "light"} onChange={(e) => patch({ dark: e.target.value === "dark" })}>
+                <option value="light">Light</option>
+                <option value="dark">Dark</option>
+              </select>
+            </label>
+          )}
           <label className="pdf-opt pdf-opt-check">
             <input type="checkbox" checked={o.includeTitle} onChange={(e) => patch({ includeTitle: e.target.checked })} />
             <span>Include file name as title</span>

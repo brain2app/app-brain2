@@ -1,5 +1,5 @@
 // Repos module home: every repository known to BRAIN2, with a terminal docked below.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Icon, UserIcon } from "../components/Icon";
 import { Spinner } from "../components/Spinner";
 import { api } from "../lib/api";
@@ -58,6 +58,74 @@ export async function showRepoTerminal(repo: Repo) {
   await useTerminals.getState().reveal(term.id);
 }
 
+/** Save a new nickname; blank or unchanged keeps the old one. */
+async function renameRepo(repo: Repo, value: string) {
+  const name = value.trim();
+  if (!name || name === repo.name) return;
+  await api.updateRepo(repo.id, { name }).then(() => useRepos.getState().load()).catch(reportError);
+}
+
+/** The repo's nickname. Double-click it, or click the pencil, to change it: Enter saves, Escape cancels. */
+function RepoNickname({ repo }: { repo: Repo }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const editing = useRef(false); // closing the field can also blur it: finish only once
+  const start = () => {
+    editing.current = true;
+    setDraft(repo.name);
+  };
+  const finish = (save: boolean) => {
+    if (draft === null || !editing.current) return;
+    editing.current = false;
+    setDraft(null);
+    if (save) renameRepo(repo, draft);
+  };
+  if (draft !== null)
+    return (
+      <input
+        className="input repo-name-input"
+        aria-label="Repo nickname"
+        autoFocus
+        value={draft}
+        onFocus={(e) => e.target.select()}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={() => finish(true)}
+        onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing) return;
+          if (e.key === "Enter") finish(true);
+          if (e.key === "Escape") {
+            e.stopPropagation();
+            finish(false);
+          }
+        }}
+        // The row itself opens the repo on double-click and has its own right-click menu.
+        onDoubleClick={(e) => e.stopPropagation()}
+        onContextMenu={(e) => e.stopPropagation()}
+      />
+    );
+  return (
+    <>
+      <strong
+        title="Double-click to change the nickname"
+        onDoubleClick={(e) => {
+          e.stopPropagation();
+          start();
+        }}
+      >
+        {repo.name}
+      </strong>
+      <button
+        className="icon-button"
+        title="Change nickname"
+        aria-label={`Change the nickname of ${repo.name}`}
+        onClick={start}
+        onDoubleClick={(e) => e.stopPropagation()}
+      >
+        <Icon name="edit" size={15} />
+      </button>
+    </>
+  );
+}
+
 export function repoMenu(repo: Repo, onRemove: () => void) {
   const app = useApp.getState();
   return [
@@ -67,11 +135,11 @@ export function repoMenu(repo: Repo, onRemove: () => void) {
     ...(repo.web_url ? [{ label: "Open on the web", icon: "open_in_new", action: () => bridge.openExternal(repo.web_url!) }] : []),
     { separator: true },
     {
-      label: "Rename…",
+      label: "Change nickname…",
       icon: "edit",
       action: async () => {
-        const name = await promptDialog("Rename repo", { value: repo.name, okLabel: "Rename" });
-        if (name) await api.updateRepo(repo.id, { name }).then(() => useRepos.getState().load()).catch(reportError);
+        const name = await promptDialog("Repo nickname", { value: repo.name, okLabel: "Save" });
+        if (name) await renameRepo(repo, name);
       },
     },
     {
@@ -139,7 +207,7 @@ export function ReposHome() {
               <span className="repo-field repo-name">
                 <span className="repo-field-label">Repo:</span>
                 <UserIcon value={repo.icon} fallback="account_tree" size={18} />
-                <strong>{repo.name}</strong>
+                <RepoNickname repo={repo} />
               </span>
               <span className="repo-field repo-location" title={repo.path}>
                 <span className="repo-field-label">Location:</span>
