@@ -5,13 +5,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { create } from "zustand";
 import { flushSaves } from "../lib/editorRegistry";
-import { Icon } from "../components/Icon";
+import { Icon, UserIcon } from "../components/Icon";
 import { Modal } from "../components/Modal";
 import { api } from "../lib/api";
 import { bridge } from "../lib/bridge";
 import { basename } from "../lib/links";
 import type { TreeFolder, TreeNode } from "../lib/types";
 import { type MenuItem, reportError, useApp, useWorkspace } from "../store";
+import { sortRepos } from "../repos/settingsList";
 import { useRepos } from "../repos/store";
 import { useTerminals } from "../terminal/store";
 
@@ -131,7 +132,7 @@ export function VaultReposDialog() {
       setBusy(false);
     }
   };
-  const sorted = [...repos].sort((a, b) => collator.compare(a.name, b.name));
+  const sorted = sortRepos(repos);
   return (
     <Modal
       title={`Repos in ${vault?.name ?? "the vault"}`}
@@ -157,7 +158,7 @@ export function VaultReposDialog() {
                 checked={chosen.includes(r.id)}
                 onChange={(e) => setChosen(e.target.checked ? [...chosen, r.id] : chosen.filter((x) => x !== r.id))}
               />
-              <Icon name="folder_code" size={16} />
+              <UserIcon value={r.icon} fallback="folder_code" size={16} />
               <span className="vault-repos-name">{r.name}</span>
               <span className="muted tiny">{r.branch ?? ""}</span>
             </label>
@@ -191,7 +192,7 @@ export function VaultReposPicker({ vaultId }: { vaultId: string }) {
       reportError(e);
     }
   };
-  const sorted = [...repos].sort((a, b) => collator.compare(a.name, b.name));
+  const sorted = sortRepos(repos);
   return (
     <div className="vault-repos-picker">
       <div className="small vault-repos-heading">
@@ -202,6 +203,7 @@ export function VaultReposPicker({ vaultId }: { vaultId: string }) {
           {sorted.map((r) => (
             <label key={r.id} className="check vault-repos-row">
               <input type="checkbox" checked={chosen.includes(r.id)} onChange={(e) => toggle(r.id, e.target.checked)} />
+              <UserIcon value={r.icon} fallback="folder_code" size={16} />
               <span className="vault-repos-name">{r.name}/{r.branch ?? "detached"}</span>
             </label>
           ))}
@@ -230,7 +232,7 @@ export function RepoSection({ vaultId }: { vaultId: string }) {
   const version = useRepos((s) => s.version);
   const [height, setHeight] = useState(storedHeight);
   const pane = useRef<HTMLDivElement>(null);
-  const shown = repoIds.map((id) => repos.find((r) => r.id === id)).filter((r) => !!r);
+  const shown = sortRepos(repos.filter((r) => repoIds.includes(r.id)));
   const key = repoIds.join(",");
 
   useEffect(() => {
@@ -303,7 +305,7 @@ export function RepoSection({ vaultId }: { vaultId: string }) {
         </div>
         <div className="panel-body tree repo-tree">
           {shown.map((r) => (
-            <RepoRoot key={r.id} vaultId={vaultId} repoId={r.id} label={`${r.name}/${r.branch ?? "detached"}`} path={r.path} />
+            <RepoRoot key={r.id} vaultId={vaultId} repoId={r.id} label={`${r.name}/${r.branch ?? "detached"}`} icon={r.icon} path={r.path} />
           ))}
           {!repoIds.length && (
             <div className="empty small repo-empty">
@@ -322,7 +324,7 @@ export function RepoSection({ vaultId }: { vaultId: string }) {
   );
 }
 
-function RepoRoot({ vaultId, repoId, label, path }: { vaultId: string; repoId: string; label: string; path: string }) {
+function RepoRoot({ vaultId, repoId, label, icon, path }: { vaultId: string; repoId: string; label: string; icon: string | null; path: string }) {
   const tree = useRepoTrees((s) => s.trees[repoId]);
   const open = useRepoTrees((s) => !!s.expanded[`${repoId}:`]);
   const [over, setOver] = useState(false);
@@ -338,7 +340,7 @@ function RepoRoot({ vaultId, repoId, label, path }: { vaultId: string; repoId: s
         {...dropProps(repoId, "", setOver)}
       >
         <Icon name={open ? "expand_more" : "chevron_right"} size={16} className="tree-chevron" />
-        <Icon name="folder_code" size={16} />
+        <UserIcon value={icon} fallback="folder_code" size={16} />
         <span className="tree-label">{label}</span>
       </div>
       {open && (

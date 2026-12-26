@@ -116,3 +116,15 @@ def test_status_checks_never_take_optional_locks(monkeypatch, tmp_path):
     monkeypatch.setattr(gitcli, "run", lambda argv, *a, **k: seen.append(argv) or "")
     gitcli.git(tmp_path, "status", "--porcelain=v2")
     assert seen[0][:2] == ["git", "--no-optional-locks"]
+
+
+def test_list_is_ordered_by_nickname_and_follows_a_rename(client, tmp_path):
+    ids = {}
+    for folder, nickname in (("one", "zebra"), ("two", "Mango"), ("three", "apple")):
+        path = local_repo(tmp_path, folder)
+        ids[nickname] = client.post("/api/repos/locate", json={"path": str(path), "name": nickname}).json()["id"]
+    names = lambda: [r["name"] for r in client.get("/api/repos").json()]  # noqa: E731
+    assert names() == ["apple", "Mango", "zebra"]
+    renamed = client.patch(f"/api/repos/{ids['zebra']}", json={"name": " Banana "}).json()
+    assert renamed["name"] == "Banana" and renamed["path"].endswith("one")
+    assert names() == ["apple", "Banana", "Mango"]

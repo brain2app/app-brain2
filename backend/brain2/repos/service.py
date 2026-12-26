@@ -214,7 +214,7 @@ class RepoService:
         return str(self._row(repo_id)["name"])
 
     def list_repos(self, status: bool = True) -> list[dict[str, Any]]:
-        rows = [dict(r) for r in self.db.query("SELECT * FROM repos ORDER BY sort_order, name COLLATE NOCASE")]
+        rows = [dict(r) for r in self.db.query("SELECT * FROM repos ORDER BY name COLLATE NOCASE")]
         if status and rows:
             with ThreadPoolExecutor(max_workers=8) as pool:
                 stats = list(pool.map(lambda r: self.status(r["path"]), rows))

@@ -195,6 +195,40 @@ function themeVars(target: VarTarget, s: Settings, dark: boolean) {
   if (s.accentColor) applyAccent(root, s.accentColor, dark);
 }
 
+/** How a document looks in one theme and color scheme, for pages outside the app window (PDF export). */
+export interface DocumentTheme {
+  /** Attributes for the page's <html> element (the skin stylesheet keys on them). */
+  attrs: Record<string, string>;
+  /** Inline CSS variables: custom theme colors, fonts, accent. */
+  vars: Record<string, string>;
+  /** Page background and faint ink (page numbers), as colors. */
+  bg: string;
+  faint: string;
+}
+
+/** ``skin`` is a built-in skin id or "custom:<id>"; the user's font and accent choices apply as in the app. */
+export function documentTheme(s: Settings, skin: string, dark: boolean): DocumentTheme {
+  const t: Settings = { ...s, skin: skin as Settings["skin"] };
+  const custom = activeCustomTheme(t);
+  const base = custom ? custom.base : migrateSkinId(skin.startsWith("custom:") ? null : skin);
+  const vars: Record<string, string> = {};
+  themeVars({ style: { setProperty: (n, v) => (vars[n] = v) } }, t, dark);
+  const def = SKIN_DEFS.find((d) => d.id === base) ?? SKIN_DEFS[0];
+  const tokens = skinTokens(dark ? def.dark : def.light, dark);
+  return {
+    attrs: { "data-skin": base, "data-custom-theme": custom?.id ?? "", "data-theme": dark ? "dark" : "light" },
+    vars,
+    bg: vars["--bg-primary"] ?? tokens["--bg-primary"],
+    faint: vars["--text-faint"] ?? tokens["--text-faint"],
+  };
+}
+
+/** The theme notes are shown in right now ("Documents always light" turns a dark app's notes light). */
+export function currentDocumentTheme(s: Settings): DocumentTheme {
+  const dark = document.documentElement.dataset.theme === "dark" && !s.documentsAlwaysLight;
+  return documentTheme(s, s.skin, dark);
+}
+
 export function applyAppearance(s: Settings, dark: boolean) {
   const root = document.documentElement;
   for (const p of PROPS) root.style.removeProperty(p);

@@ -33,9 +33,9 @@ afterEach(() => {
 
 describe("Settings → Repos list", () => {
   it("sorts like the Repos home without mutating", () => {
-    const list = [repo("b", { sort_order: 2 }), repo("Z", { sort_order: 1 }), repo("a", { sort_order: 2 })];
-    expect(L.sortRepos(list).map((r) => r.id)).toEqual(["Z", "a", "b"]);
-    expect(list.map((r) => r.id)).toEqual(["b", "Z", "a"]);
+    const list = [repo("b", { sort_order: 1 }), repo("Z", { sort_order: 2 }), repo("app 10"), repo("a", { sort_order: 3 }), repo("App 2")];
+    expect(L.sortRepos(list).map((r) => r.id)).toEqual(["a", "App 2", "app 10", "b", "Z"]);
+    expect(list.map((r) => r.id)).toEqual(["b", "Z", "app 10", "a", "App 2"]);
   });
 
   it("shows the branch or why there is none", () => {
