@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { api } from "../lib/api";
 import type { Repo } from "../lib/repoTypes";
+import { sortRepos } from "./settingsList";
 
 interface ReposState {
   repos: Repo[];
@@ -16,7 +17,7 @@ export const useRepos = create<ReposState>((set, get) => ({
   loaded: false,
   version: 0,
   async load() {
-    const repos = await api.repos();
+    const repos = sortRepos(await api.repos());
     set({ repos, loaded: true });
   },
   bump() {

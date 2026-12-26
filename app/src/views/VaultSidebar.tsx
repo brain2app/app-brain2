@@ -132,7 +132,7 @@ function RepoTerminalButton() {
     const anchor = { clientX: e.clientX, clientY: e.clientY, preventDefault() {}, stopPropagation() {} } as React.MouseEvent;
     const repos = useRepos.getState();
     if (!repos.loaded) await repos.load().catch(reportError);
-    const list = [...useRepos.getState().repos].sort((a, b) => a.name.localeCompare(b.name));
+    const list = useRepos.getState().repos;
     const app = useApp.getState();
     app.showMenu(
       anchor,
