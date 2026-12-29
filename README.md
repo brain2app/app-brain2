@@ -128,11 +128,11 @@ Flow: `feature/*` → PR into `develop` → PR into `main` → version tag on `m
 Every PR into `develop` / `main` runs the tests in `.github/workflows/ci.yml`; installers are only built
 for PRs into `main` and for release tags.
 Only a version tag on `main` publishes a release: it builds every platform and publishes them as a
-GitHub Release (`.github/workflows/release.yml`). The tag may be `0.1.2` or `v0.1.2`:
+GitHub Release (`.github/workflows/release.yml`). The tag may be `0.1.3` or `v0.1.3`:
 
 ```bash
 git checkout main && git pull
-git tag 0.1.2 && git push origin 0.1.2
+git tag 0.1.3 && git push origin 0.1.3
 ```
 
 | Platform | File | Notes |
